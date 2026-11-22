@@ -10,6 +10,7 @@ package server
 //
 // AG-UI events used:
 //   RUN_STARTED / RUN_FINISHED       — one connection's replay+follow window
+//   RUN_RESUMED                      — 30-minute window rolled over; reconnect, task may still run
 //   TEXT_MESSAGE_START/CONTENT/END   — kind=text and kind=thinking
 //   TOOL_CALL_START/ARGS/END/RESULT  — kind=tool_use paired with kind=tool_result
 //   STEP_STARTED/STEP_FINISHED       — turn boundaries (one step per turn)
@@ -49,6 +50,9 @@ const (
 	// aguiMaxFollow bounds one connection's lifetime so a forgotten tab cannot
 	// hold a handler forever; the client reconnects and resumes from `since`.
 	aguiMaxFollow = 30 * time.Minute
+	// aguiRunResumed tells the client to open a fresh connection. It is NOT a
+	// terminal event: only taskIsLive==false produces RUN_FINISHED.
+	aguiRunResumed = "RUN_RESUMED"
 )
 
 type aguiEvent struct {
@@ -299,11 +303,14 @@ func (s *Server) aguiAgent(w http.ResponseWriter, r *http.Request) {
 		case <-r.Context().Done():
 			return
 		case <-deadline:
-			// Not an error: the client resumes with since=cursor on a fresh socket.
+			// Not a terminal task state: the client resumes with since=cursor on
+			// a fresh socket. Calling this RUN_FINISHED made long tasks silently
+			// stop updating in the console after 30 minutes.
 			if open {
 				closeStep()
 			}
-			send(aguiEvent{Type: "RUN_FINISHED", ThreadD: threadID, RunID: runID, Seq: cursor})
+			send(aguiEvent{Type: aguiRunResumed, ThreadD: threadID, RunID: runID,
+				Seq: cursor, Err: "connection window rolled over; resume from since"})
 			return
 		case <-hb.C:
 			if !heartbeat() {

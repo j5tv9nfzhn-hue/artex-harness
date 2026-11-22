@@ -3,6 +3,7 @@ import { createRoot } from "react-dom/client";
 import "./tokens.css";
 import "./styles.css";
 import App from "./App.jsx";
+import ErrorBoundary from "./ErrorBoundary.jsx";
 
 /* The design tokens in tokens.css are switched by `data-theme` on <html>:
  * `dark` selects the near-black ladder, anything else the light one. The
@@ -38,5 +39,5 @@ window.matchMedia("(prefers-color-scheme: dark)").addEventListener("change", () 
 window.addEventListener("artex:appearance", (e) => applyTheme(e.detail || "inherit"));
 
 createRoot(document.getElementById("root")).render(
-  <StrictMode><App /></StrictMode>,
+  <StrictMode><ErrorBoundary><App /></ErrorBoundary></StrictMode>,
 );

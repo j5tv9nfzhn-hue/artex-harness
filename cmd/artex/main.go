@@ -1,6 +1,5 @@
-// Command artex-harness runs the artex-harness backend: the dual SQLite graph stores,
-// the event-driven exploration engine, and the JSON HTTP API consumed by the
-// shadcn/ui frontend.
+// Command artex-harness runs the artex-harness backend: a PostgreSQL-backed
+// agent engine, the HTTP API, and the embedded React console.
 package main
 
 import (
@@ -88,6 +87,11 @@ func run() int {
 	} else {
 		log.Printf("[config] 配置文件: %s (不存在 — 将仅尝试环境变量 HARNESS_PG_DSN)", cfgPath)
 	}
+	// Fail fast on a broken config file. Continuing with an empty Config made the
+	// symptom "database not configured", hiding the actual JSON syntax error.
+	if _, err := config.LoadStrict(); err != nil {
+		log.Fatalf("[config] 配置不可用: %v", err)
+	}
 
 	sigCtx, stop := signal.NotifyContext(context.Background(), os.Interrupt, syscall.SIGTERM)
 	defer stop()
@@ -137,16 +141,20 @@ func run() int {
 	code := 0
 	select {
 	case <-sigCtx.Done():
-		// 收尾：等在跑的 LLM 轮次结束（有上限），再取消。窗口内完成的轮次会把正文和
-		// 活动写都落库，重启不再截断任何一句话。
+		// 收尾：等待 task 轮次、conversation 轮次和委派全部结束（有上限），再取消。
+		// 窗口内完成的轮次会把正文和活动写都落库，重启不再截断任何一句话。
 		if !srv.DrainAgents(drainTimeout()) {
 			log.Println("[shutdown] 收尾窗口已到，仍在运行的轮次将被取消")
 		}
-		shutdown(agent.AbortShutdown)
 	case <-server.RestartRequested():
 		code = selfupdate.ExitRestart
 		srv.DrainAgents(drainTimeout())
-		shutdown(agent.AbortShutdown)
+	}
+	// Server-derived contexts cover task/conversation turns; detached delegations
+	// need their own cancel path or they can outlive the process's graceful stop.
+	shutdown(agent.AbortShutdown)
+	if n := server.CancelAllDelegations(); n > 0 {
+		log.Printf("[shutdown] 已取消 %d 个仍在运行的委派", n)
 	}
 
 	log.Println("shutting down...")

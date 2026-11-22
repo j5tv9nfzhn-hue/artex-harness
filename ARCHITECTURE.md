@@ -17,7 +17,7 @@
 
 ```
 ┌──────────────────────────────────────────────────────────────┐
-│  web/            React 19 + Vite 控制台（约 6.8k 行）          │
+│  web/            React 19 + Vite 控制台（约 8k 行，Node 内置测试在 web/tests/）  │
 │                  构建产物 → server/console-app/ → go:embed     │
 ├──────────────────────────────────────────────────────────────┤
 │  server/         HTTP 层：路由、鉴权、DTO、SSE/AG-UI、引擎调度  │
@@ -79,16 +79,17 @@
    继承同一份 hooks（否则就等于没有 gate）。
 2. **上下文是工作台，不是档案柜**：资产/事实/发现落图谱，每轮 `graph_overview` 重新注入；
    压缩阈值按窗口比例（默认 auto 0.7 / micro 0.5），不是固定 token 数。
-3. **失败必须可见**：不允许静默吞异常；前端每个失败态都要有原因 + 重试入口。
-   错误信封统一由 `web/src/lib/auth.js` 的 `errorText` 解析成一句话——**不要把
-   `{"error":"…"}` 原始 JSON 直接显示给操作者**。
+3. **失败必须可见**：不允许静默吞异常；前端非 2xx 统一走 `lib/auth.js` 的 `assertOk/errorText`，
+   失败态要给原因 + 重试入口，不要把 `{"error":"…"}` 原始 JSON 直接显示给操作者。
 4. **不做假控件**：后端没有的能力，界面上禁用并写明原因，不要伪造开关。
    典型例子：F12 的 network 表后端没有建模，面板就直接写"不在此版本"，不画空表格。
 5. **界面只有一个视觉来源**：`web/src/tokens.css`。新控件从这里取令牌，不要再引入
    带自己调色板/半径/阴影的组件库——每一次引入都要在 `styles.css` 里逐条打回去，
    这也是"零散库观感"的来源。
-6. **进程内状态要么落盘、要么标注**：委派注册表现在有 journal（重启仍可审计），
-   但仍不可跨进程停止；浏览器会话是纯内存（重启即失）。新增这类状态时二选一。
+6. **进程内状态要么落盘、要么标注**：委派注册表有 journal；关停 drain 必须同时覆盖
+   task LLM 调用、conversation 轮次和运行中委派，超时后 kill 脱离父上下文的子代理。
+7. **鉴权不留旁门**：令牌只走 Bearer 头或 cookie；CORS 是同源 + `ARTEX_CORS_ORIGINS`
+   白名单，没有 `*`；改密轮换 JWT 密钥使旧会话立即失效。
 
 ## 运行期子系统（`harness/browser`）
 
@@ -105,7 +106,9 @@
 ## 构建与产物
 
 - `server/console-app/` 是**被提交进仓库的构建产物**，因为 `go:embed` 需要它在编译时存在，
-  这样纯 Go 构建不需要 node_modules。改前端后必须 `make web` 再提交。
+  这样纯 Go 构建不需要 node_modules。改前端后必须 `make web && npm --prefix web test` 再提交。
+- 前端测试用 Node 内置 `node --test`，不需要额外测试依赖；CI 的 `frontend` 作业会先跑
+  `npm test`，再 `npm run build`，最后校验提交的产物与源码一致。
 - `web/node_modules/`、`data-harness/`、`harness-jwt.key`、`*.log`、编译出的 `artex-harness` 一律不进版本库。
 
 ## 相关文档

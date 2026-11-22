@@ -3,6 +3,8 @@ import {
   useMemo, useRef, useState,
 } from "react";
 import { createPortal } from "react-dom";
+import { useModalFocus } from "./hooks/useModalFocus.js";
+import ThemeSelect from "./ThemeSelect.jsx";
 
 /* ─────────────────────────────────────────────────────────────────────────
  * UI primitives — hand-written, no component library.
@@ -247,9 +249,9 @@ export const Avatar = forwardRef(function Avatar({ fallback, size, radius, color
 });
 
 /* ── Table ───────────────────────────────────────────────────────────────── */
-const T = (tag, cls) => forwardRef(function Cell(props, ref) {
+const T = (Tag, cls) => forwardRef(function Cell(props, ref) {
   const { style, className = "", children, ...rest } = props;
-  return <tag ref={ref} className={cls + " " + className} style={style} {...rest}>{children}</tag>;
+  return <Tag ref={ref} className={cls + " " + className} style={style} {...rest}>{children}</Tag>;
 });
 export const Table = {
   Root: forwardRef(function Root({ children, className = "", style, ...rest }, ref) {
@@ -278,18 +280,18 @@ export const Tooltip = ({ content, children, side = "top" }) => {
 };
 
 /* ── Popover surface shared by the menu/select/dialog primitives ─────────── */
-function useDismiss(open, onClose, ref) {
+function useDismiss(open, onClose, ref, anchor) {
   useEffect(() => {
     if (!open) return;
-    const onDown = (e) => { if (ref.current && !ref.current.contains(e.target)) onClose?.(); };
-    const onKey = (e) => { if (e.key === "Escape") onClose?.(); };
-    document.addEventListener("mousedown", onDown);
+    const onDown = (e) => { if (ref.current && !ref.current.contains(e.target) && !anchor?.contains(e.target)) onClose?.(); };
+    const onKey = (e) => { if (e.key === "Escape" && !e.defaultPrevented) { e.preventDefault(); onClose?.(); } };
+    document.addEventListener("pointerdown", onDown);
     document.addEventListener("keydown", onKey);
     return () => {
-      document.removeEventListener("mousedown", onDown);
+      document.removeEventListener("pointerdown", onDown);
       document.removeEventListener("keydown", onKey);
     };
-  }, [open, onClose, ref]);
+  }, [open, onClose, ref, anchor]);
 }
 
 /* ── DropdownMenu / ContextMenu ────────────────────────────────────────────
@@ -301,10 +303,28 @@ function useDismiss(open, onClose, ref) {
  *     左键行为完全不受影响。
  * 此前两者共用同一个左键触发：右键什么都不发生，左键点行反而弹菜单——
  * 那不是右键菜单。3.28 修掉。菜单面按需做视口内收敛（光标贴边时不溢出）。 */
-function MenuSurface({ open, onClose, anchor, pos, align = "start", side = "bottom", children }) {
+function MenuSurface({ open, onClose, anchor, trigger, pos, align = "start", side = "bottom", children }) {
   const ref = useRef(null);
   const [shift, setShift] = useState({ x: 0, y: 0 });
-  useDismiss(open, onClose, ref);
+  useDismiss(open, onClose, ref, trigger);
+  useEffect(() => {
+    if (!open) return;
+    const previous = document.activeElement;
+    const frame = requestAnimationFrame(() => ref.current?.querySelector('[role="menuitem"]:not(:disabled)')?.focus());
+    return () => { cancelAnimationFrame(frame); if (previous?.isConnected) previous.focus(); };
+  }, [open]);
+  const onKey = (e) => {
+    const items = [...ref.current.querySelectorAll('[role="menuitem"]:not(:disabled)')];
+    const i = items.indexOf(document.activeElement);
+    let next;
+    if (e.key === "ArrowDown") next = (i + 1) % items.length;
+    else if (e.key === "ArrowUp") next = (i - 1 + items.length) % items.length;
+    else if (e.key === "Home") next = 0;
+    else if (e.key === "End") next = items.length - 1;
+    else if (e.key === "Tab") { onClose(); return; }
+    else return;
+    e.preventDefault(); e.stopPropagation(); items[next]?.focus();
+  };
   useLayoutEffect(() => {
     if (!open || !ref.current) { setShift({ x: 0, y: 0 }); return; }
     const r = ref.current.getBoundingClientRect();
@@ -324,7 +344,7 @@ function MenuSurface({ open, onClose, anchor, pos, align = "start", side = "bott
       : { left: 0, top: 0 };
   const style = { ...base, marginLeft: shift.x, marginTop: shift.y };
   return createPortal(
-    <div ref={ref} className="ui-menu" role="menu" style={style}>{children}</div>,
+    <div ref={ref} className="ui-menu" role="menu" onKeyDown={onKey} style={style}>{children}</div>,
     document.body,
   );
 }
@@ -355,7 +375,13 @@ function MenuTrigger({ children }) {
     ctx.anchorRef.current = e.currentTarget;
     ctx.setOpen(!ctx.open);
   };
-  return cloneElement(child, { onClick });
+  return cloneElement(child, { onClick, "aria-haspopup": "menu", "aria-expanded": ctx.open,
+    onKeyDown: (e) => {
+      child.props.onKeyDown?.(e);
+      if (!e.defaultPrevented && (e.key === "ArrowDown" || e.key === "ArrowUp")) {
+        e.preventDefault(); ctx.anchorRef.current = e.currentTarget; ctx.setOpen(true);
+      }
+    } });
 }
 
 /* 右键触发：只接 onContextMenu；左键点行照常打开会话。 */
@@ -365,17 +391,28 @@ function ContextTrigger({ children }) {
   if (!child || typeof child !== "object") return child;
   const onContextMenu = (e) => {
     child.props.onContextMenu?.(e);
-    e.preventDefault();
+    if (e.defaultPrevented) return;
+    e.preventDefault(); e.stopPropagation();
+    ctx.anchorRef.current = e.currentTarget;
     ctx.setOpen(true, { x: e.clientX, y: e.clientY });
   };
-  return cloneElement(child, { onContextMenu });
+  return cloneElement(child, { onContextMenu,
+    onKeyDown: (e) => {
+      child.props.onKeyDown?.(e);
+      if (!e.defaultPrevented && (e.key === "ContextMenu" || (e.shiftKey && e.key === "F10"))) {
+        e.preventDefault(); e.stopPropagation();
+        ctx.anchorRef.current = e.currentTarget;
+        const rect = e.currentTarget.getBoundingClientRect();
+        ctx.setOpen(true, { x: rect.left + 12, y: rect.bottom });
+      }
+    } });
 }
 
 function MenuContent({ children, align, side, onClose, ...rest }) {
   const ctx = useContext(MenuCtx);
   const anchor = ctx.anchorRef.current?.getBoundingClientRect?.() ?? null;
   return (
-    <MenuSurface open={ctx.open} onClose={() => { ctx.setOpen(false); onClose?.(); }} anchor={anchor} pos={ctx.pos} align={align} side={side}>
+    <MenuSurface open={ctx.open} onClose={() => { ctx.setOpen(false); onClose?.(); }} anchor={anchor} trigger={ctx.anchorRef.current} pos={ctx.pos} align={align} side={side}>
       {children}
     </MenuSurface>
   );
@@ -404,51 +441,28 @@ export const ContextMenu = {
   Separator: MenuSeparator,
 };
 
-/* ── Select (a native <select> styled to the ladder) ─────────────────────────
- * The reference uses a popover list; a native select keeps keyboard and
- * platform behaviour correct and is visually identical at rest, which is what
- * the console needs (model picker, effort picker, sort order). */
-const SelectCtx = createContext(null);
-
-function SelectRoot({ children, value, onValueChange, disabled, placeholder }) {
-  return (
-    <SelectCtx.Provider value={{ value, onValueChange, disabled, placeholder }}>
-      <span className="ui-select">{children}</span>
-    </SelectCtx.Provider>
-  );
-}
-function SelectTrigger({ children, placeholder, ...rest }) {
-  const ctx = useContext(SelectCtx);
-  return (
-    <span className="ui-select__face" data-disabled={ctx.disabled ? "true" : undefined}>
-      {children || placeholder || "选择"}
-      <svg width="10" height="10" viewBox="0 0 10 10" aria-hidden="true">
-        <path d="M2 4l3 3 3-3" fill="none" stroke="currentColor" strokeWidth="1.2" strokeLinecap="round" />
-      </svg>
-    </span>
-  );
-}
-function SelectContent({ children }) {
-  const ctx = useContext(SelectCtx);
+/* Compatibility adapter: every existing Select uses the same themed listbox. */
+const SelectTrigger = () => null;
+const SelectContent = () => null;
+const SelectItem = () => null;
+function SelectRoot({ children, value, onValueChange, disabled, placeholder, ...rest }) {
   const options = [];
-  const walk = (nodes) => {
-    for (const n of Array.isArray(nodes) ? nodes : [nodes]) {
-      if (!n) continue;
-      if (n.type === SelectItem) options.push(n);
-      else if (n.props?.children) walk(n.props.children);
+  let triggerProps = {};
+  const walk = nodes => {
+    for (const node of Array.isArray(nodes) ? nodes : [nodes]) {
+      if (!node || typeof node !== "object") continue;
+      if (Array.isArray(node)) { walk(node); continue; }
+      if (node.type === SelectTrigger) triggerProps = node.props;
+      else if (node.type === SelectItem) options.push({ value: node.props.value, label: node.props.children, disabled: node.props.disabled });
+      else if (node.props?.children) walk(node.props.children);
     }
   };
   walk(children);
-  return (
-    <select className="ui-select__native" value={ctx.value ?? ""} disabled={ctx.disabled}
-            onChange={(e) => ctx.onValueChange?.(e.target.value)} aria-label="选择">
-      {options.map((o, i) => (
-        <option key={i} value={o.props.value}>{o.props.children}</option>
-      ))}
-    </select>
-  );
+  const { children: label, placeholder: triggerPlaceholder, ...triggerRest } = triggerProps;
+  return <ThemeSelect {...rest} {...triggerRest} className={`ui-select ${triggerRest.className || ""}`}
+    value={value} onValueChange={onValueChange} options={options} disabled={disabled}
+    placeholder={triggerPlaceholder || placeholder}>{label}</ThemeSelect>;
 }
-const SelectItem = ({ children }) => null;
 export const Select = { Root: SelectRoot, Trigger: SelectTrigger, Content: SelectContent, Item: SelectItem };
 
 /* ── Dialog ──────────────────────────────────────────────────────────────── */
@@ -458,13 +472,9 @@ function DialogRoot({ children, open: openProp, onOpenChange }) {
   const [openState, setOpenState] = useState(false);
   const open = openProp ?? openState;
   const setOpen = (v) => { setOpenState(v); onOpenChange?.(v); };
-  useEffect(() => {
-    if (!open) return;
-    const onKey = (e) => { if (e.key === "Escape") setOpen(false); };
-    document.addEventListener("keydown", onKey);
-    return () => document.removeEventListener("keydown", onKey);
-  }, [open]);
-  return <DialogCtx.Provider value={{ open, setOpen }}>{children}</DialogCtx.Provider>;
+  const titleId = useId();
+  const descriptionId = useId();
+  return <DialogCtx.Provider value={{ open, setOpen, titleId, descriptionId }}>{children}</DialogCtx.Provider>;
 }
 
 function DialogTrigger({ children }) {
@@ -476,6 +486,8 @@ function DialogTrigger({ children }) {
 
 function DialogContent({ children, maxWidth, className, ...rest }) {
   const ctx = useContext(DialogCtx);
+  const ref = useRef(null);
+  useModalFocus(ref, ctx.open, () => ctx.setOpen(false));
   if (!ctx.open) return null;
   return createPortal(
     <div className="ui-dialog__backdrop" onMouseDown={(e) => { if (e.target === e.currentTarget) ctx.setOpen(false); }}>
@@ -484,7 +496,7 @@ function DialogContent({ children, maxWidth, className, ...rest }) {
           className (e.g. SettingsView's "settings-dialog") silently drop
           every .ui-dialog rule — background included — so the dialog rendered
           transparent over the backdrop. */}
-      <div className={"ui-dialog" + (className ? " " + className : "")} role="dialog" aria-modal="true" style={maxWidth ? { maxWidth } : undefined} {...rest}>
+      <div ref={ref} tabIndex={-1} className={"ui-dialog" + (className ? " " + className : "")} role="dialog" aria-modal="true" aria-labelledby={ctx.titleId} style={maxWidth ? { maxWidth } : undefined} {...rest}>
         {children}
       </div>
     </div>,
@@ -492,8 +504,8 @@ function DialogContent({ children, maxWidth, className, ...rest }) {
   );
 }
 
-const DialogTitle = ({ children, size }) => <h2 className="ui-dialog__title">{children}</h2>;
-const DialogDescription = ({ children, size, color }) => <p className="ui-dialog__desc">{children}</p>;
+const DialogTitle = ({ children, size }) => { const ctx = useContext(DialogCtx); return <h2 id={ctx.titleId} className="ui-dialog__title">{children}</h2>; };
+const DialogDescription = ({ children, size, color }) => { const ctx = useContext(DialogCtx); return <p id={ctx.descriptionId} className="ui-dialog__desc">{children}</p>; };
 function DialogClose({ children }) {
   const ctx = useContext(DialogCtx);
   const child = Array.isArray(children) ? children[0] : children;
@@ -522,31 +534,26 @@ export const useAnchorRect = () => {
 export { useMemo, useId };
 
 /* ── BrandMark ───────────────────────────────────────────────────────────────
- * artex-harness's own mark — a bold geometric "H" (for harness), drawn for
- * this product and shipped as `web/public/harness-mark.png`.
- *
- * It replaces the upstream ARTEX infinity glyph (`artex-mark.png`, deleted):
- * that mark is ARTEX's identity, and it kept showing up in the sidebar and
- * the top band next to our own wordmark. The reference project's starburst
- * was never used for the same reason — that mark is Anthropic's brand
- * identity, and drawing it in our own product would be a trademark use we
- * have no licence for. The visual language we took from it (palette,
- * geometry, type) is design, not identity; the mark is identity.
- *
- * The PNG is used as a CSS mask so the mark takes whatever ink the surrounding
- * text does, in either appearance. */
+ * ARTEX infinity glyph, restored as the product mark. Source asset is
+ * `web/public/artex-mark.png` (copied from `.github/assets/artex-mark-on-light.png`).
+ * It appears in the sidebar wordmark and the top band; both use this component
+ * so the mark stays identical. Rendered as a CSS mask so it inherits
+ * `currentColor` in light and dark themes. Source ratio is 96x45, so `size` is
+ * the visual height and width follows the ratio instead of squashing the glyph.
+ */
 export function BrandMark({ size = 18 }) {
+  const width = Math.round(size * (96 / 45));
   return (
     <span
       aria-hidden="true"
       style={{
         display: "inline-block",
-        width: size,
+        width,
         height: size,
         flex: "none",
         background: "currentColor",
-        WebkitMaskImage: "url(/app/harness-mark.png)",
-        maskImage: "url(/app/harness-mark.png)",
+        WebkitMaskImage: "url(/app/artex-mark.png)",
+        maskImage: "url(/app/artex-mark.png)",
         WebkitMaskSize: "contain",
         maskSize: "contain",
         WebkitMaskRepeat: "no-repeat",

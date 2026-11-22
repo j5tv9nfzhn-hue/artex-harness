@@ -2,6 +2,7 @@
 
 > 本文记录「抓取参考 → 提炼 → 落成设计系统」的完整推导。凡界面决策都能在此找到依据。
 > 静态 Demo 已随上游界面移除；当前界面见 `web/`（`/app/`）。
+> 当前工作区已按本页理念升级：实际令牌以 `web/src/tokens.css` 为准；本轮模块重构与验收范围见 [FRONTEND-UPGRADE.md](FRONTEND-UPGRADE.md)。
 >
 > **关于参考图**：分析时抓取过 Claude Code 产品页的 hero 物料
 > （`assets.claude.com/f6607107…jpg`，2400×1260）用于取色与字阶，**未随仓库分发**——
@@ -17,7 +18,7 @@
 |---|---|---|
 | 配色、字阶、间距、圆角、动效曲线 | **采用**（实测自参考截图） | 这是设计方法，不受商标保护 |
 | 排版层级、控件形态、信息架构 | **采用** | 同上 |
-| Anthropic 的星芒标记 | **不采用**，换成本仓库自己的双环标记（`web/public/artex-mark.png`） | 星芒是 Anthropic 的品牌标识，使用需授权 |
+| Anthropic 的星芒标记 | **不采用**；界面使用同源上游 ARTEX 的无穷大标记（`web/public/artex-mark.png`，侧栏与顶栏共用） | 星芒是 Anthropic 的品牌标识，使用需授权；无穷大标是本项目继承的 ARTEX 身份 |
 | Anthropic Sans / Serif / Mono 字体名 | **不写进 font stack** | 不指名他人商标；改用同比例的开源字（Noto Serif / Inter / JetBrains Mono） |
 | 参考产品的人物/吉祥物形象（Clawd、Deepy） | **不采用** | 参考项目自己在 LICENSE 里写明「all rights remain with Anthropic」 |
 | 用户可见文案里的 "Claude" | **不出现** | 产品名与第三方品牌无关 |

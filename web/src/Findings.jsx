@@ -1,3 +1,4 @@
+import ThemeSelect from "./ThemeSelect.jsx";
 // Findings page (S6): the console's findings list + detail.
 //
 // The console previously had no findings page — the only place a finding
@@ -186,12 +187,8 @@ export default function Findings({ initialTaskId, onOpenTask, onClose }) {
           <Text size="3" weight="medium">发现</Text>
           <Badge size="1" variant="soft">{data ? `${total} 条` : "…"}</Badge>
           <Box style={{ marginLeft: "auto" }} />
-          <select value={exportFmt} onChange={(e) => setExportFmt(e.target.value)} className="traffic-select" aria-label="导出格式">
-            <option value="md-single">Markdown</option>
-            <option value="csv">CSV</option>
-            <option value="json">JSON</option>
-            <option value="md-zip">Markdown 压缩包</option>
-          </select>
+          <ThemeSelect value={exportFmt} onValueChange={setExportFmt} className="traffic-select" aria-label="导出格式"
+            options={[{ value: "md-single", label: "Markdown" }, { value: "csv", label: "CSV" }, { value: "json", label: "JSON" }, { value: "md-zip", label: "Markdown 压缩包" }]} />
           <Button size="1" variant="soft" onClick={doExport} disabled={exportBusy || !total}>
             <Download size={12} /> {exportBusy ? "导出中…" : "导出当前筛选"}
           </Button>
@@ -220,30 +217,16 @@ export default function Findings({ initialTaskId, onOpenTask, onClose }) {
         )}
 
         <Flex gap="2" wrap="wrap" align="center">
-          <select value={severity} onChange={(e) => setSeverity(e.target.value)} className="traffic-select" aria-label="严重程度过滤">
-            <option value="">全部严重程度</option>
-            {Object.entries(SEVERITY).map(([k, v]) => <option key={k} value={k}>{v.label}</option>)}
-          </select>
-          <select value={status} onChange={(e) => setStatus(e.target.value)} className="traffic-select" aria-label="状态过滤">
-            <option value="">全部状态</option>
-            {Object.entries(STATUS).map(([k, v]) => <option key={k} value={k}>{v.label}</option>)}
-          </select>
-          <select value={taskId} onChange={(e) => setTaskId(e.target.value)} className="traffic-select" aria-label="任务过滤">
-            <option value="">全部任务</option>
-            {(stats?.tasks || []).map((t) => (
-              <option key={t.id} value={String(t.id)}>
-                {(t.description || t.name || `任务 #${t.id}`)}（{t.count}）
-              </option>
-            ))}
-          </select>
-          <select value={vulnclass} onChange={(e) => setVulnclass(e.target.value)} className="traffic-select" aria-label="漏洞类型过滤">
-            <option value="">全部类型</option>
-            {(stats?.vulnclasses || []).map((v) => <option key={v} value={v}>{v}</option>)}
-          </select>
-          <select value={sort} onChange={(e) => setSort(e.target.value)} className="traffic-select" aria-label="排序">
-            <option value="severity">按严重程度</option>
-            <option value="time">按时间</option>
-          </select>
+          <ThemeSelect value={severity} onValueChange={setSeverity} className="traffic-select" aria-label="严重程度过滤"
+            options={[{ value: "", label: "全部严重程度" }, ...Object.entries(SEVERITY).map(([value, entry]) => ({ value, label: entry.label }))]} />
+          <ThemeSelect value={status} onValueChange={setStatus} className="traffic-select" aria-label="状态过滤"
+            options={[{ value: "", label: "全部状态" }, ...Object.entries(STATUS).map(([value, entry]) => ({ value, label: entry.label }))]} />
+          <ThemeSelect value={taskId} onValueChange={setTaskId} className="traffic-select" aria-label="任务过滤"
+            options={[{ value: "", label: "全部任务" }, ...(stats?.tasks || []).map(t => ({ value: String(t.id), label: `${t.description || t.name || `任务 #${t.id}`}（${t.count}）` }))]} />
+          <ThemeSelect value={vulnclass} onValueChange={setVulnclass} className="traffic-select" aria-label="漏洞类型过滤"
+            options={[{ value: "", label: "全部类型" }, ...(stats?.vulnclasses || []).map(value => ({ value, label: value }))]} />
+          <ThemeSelect value={sort} onValueChange={setSort} className="traffic-select" aria-label="排序"
+            options={[{ value: "severity", label: "按严重程度" }, { value: "time", label: "按时间" }]} />
           <RTextField.Root size="1" placeholder="搜索名称 / 摘要…" value={q}
                       onChange={(e) => setQ(e.target.value)}
                       onKeyDown={(e) => { if (e.key === "Enter") load(1); }} style={{ width: 170 }} />

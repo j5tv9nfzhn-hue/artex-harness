@@ -89,3 +89,8 @@ harness-jwt.key
 
 # 评测门禁的输出（harness-gate 每次运行都会重写；只保留场景规格，不提交运行产物）
 /eval/reports/
+
+# 本机开发产物：Go 模块/构建缓存、后端二进制与运行时密钥，绝不入库
+/Temp/
+# 本机运行数据目录（transcript、证据、截图、任务目录）
+/data-harness/

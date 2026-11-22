@@ -1,6 +1,11 @@
-import { authHeaders, authedFetch, errorText, tokenCandidates } from "./lib/auth.js";
+import { UNAUTHORIZED_EVENT, authHeaders, authedFetch, devAuthBypass, errorText, tokenCandidates } from "./lib/auth.js";
+import { requestJSON } from "./lib/request.js";
+import { useActivityFeed } from "./hooks/useActivityFeed.js";
+import ErrorBoundary from "./ErrorBoundary.jsx";
+import { ConnectionNotice, WorkspaceEmptyState } from "./WorkspaceFeedback.jsx";
+import { updateConversations, updateConversationTabs } from "./lib/conversations.js";
 import LoginGate, { clearToken } from "./LoginGate.jsx";
-import { useCallback, useEffect, useMemo, useRef, useState } from "react";
+import { lazy, Suspense, useCallback, useEffect, useMemo, useRef, useState } from "react";
 import { Badge, Box, Button, Card, Code, Dialog, Flex, Heading, IconButton, ScrollArea, Separator, Switch, Text, TextArea, TextField as RTextField, Theme, Tooltip } from "./ui.jsx";
 import { motion, AnimatePresence } from "motion/react";
 import Markdown from "react-markdown";
@@ -8,20 +13,19 @@ import remarkGfm from "remark-gfm";
 import { Toaster, toast } from "./toast.jsx";
 import Sparkline from "./Sparkline.jsx";
 import Palette from "./Palette.jsx";
-import { Copy, Pause, Play, Plus } from "lucide-react";
+import { Copy, Menu, Pause, Play, Plus } from "lucide-react";
 import Sidebar from "./Sidebar.jsx";
 import Composer from "./Composer.jsx";
-import SettingsView from "./SettingsView.jsx";
-import Subagents from "./Subagents.jsx";
-import Trajectory from "./Trajectory.jsx";
-import Checkpoints from "./Checkpoints.jsx";
-import Findings from "./Findings.jsx";
+const SettingsView = lazy(() => import("./SettingsView.jsx"));
+const Subagents = lazy(() => import("./Subagents.jsx"));
+const Trajectory = lazy(() => import("./Trajectory.jsx"));
+const Checkpoints = lazy(() => import("./Checkpoints.jsx"));
+const Findings = lazy(() => import("./Findings.jsx"));
 import WorkspaceTabs from "./WorkspaceTabs.jsx";
-import Workbench from "./Workbench.jsx";
-import Browser from "./Browser.jsx";
-import System from "./System.jsx";
+const Workbench = lazy(() => import("./Workbench.jsx"));
+const Browser = lazy(() => import("./Browser.jsx"));
+const System = lazy(() => import("./System.jsx"));
 import HeatGrid from "./HeatGrid.jsx";
-import { BrandMark } from "./ui.jsx";
 import { useVirtualizer } from "@tanstack/react-virtual";
 import {
   Activity, CheckCircle2, ChevronRight, CircleDot, Command as CommandIcon,
@@ -42,29 +46,16 @@ import {
 // and on the 401-retry order. Reading a single key here used to leave whole
 // screens unauthenticated when the session had logged in through the other one.
 const token = () => tokenCandidates()[0] || "";
+const DEV_AUTH_BYPASS = devAuthBypass();
 
-// 令牌失效时回到登录门：一处 401 就够，不要让每个面板各自报错。
-// 用 window 事件解耦：api() 是模块级函数，拿不到 Console 的 state。
-const UNAUTHORIZED_EVENT = "artex:unauthorized";
-function notifyUnauthorized() {
-  try { window.dispatchEvent(new Event(UNAUTHORIZED_EVENT)); } catch { /* ignore */ }
-}
-
-async function api(path) {
-  const r = await authedFetch(path, { headers: authHeaders(), credentials: "include" });
-  if (r.status === 401) notifyUnauthorized();
-  if (!r.ok) throw new Error(await errorText(r));
-  return r.json();
-}
+// 401 由 authedFetch 统一派发 UNAUTHORIZED_EVENT：裸 fetch 面板和 api() 行为一致。
+const api = requestJSON;
 
 export default function App() {
-  // 登录门：没有令牌就渲染 LoginGate，拿到令牌后才挂载整个工作台。
-  // 之前控制台根本没有登录入口，首次部署打开 /app/ 只会看到满屏 401。
-  const [authed, setAuthed] = useState(() => tokenCandidates().length > 0);
-  // main.jsx owns the `data-theme` attribute; this mirrors it into React so the
-  // Radix Theme (and every Radix component inside it) re-renders on a flip.
-  // Without it the wrapper keeps the class it first rendered with — Radix's own
-  // scale stayed light while the token ladder had already gone dark.
+  // 登录门：生产环境必须有令牌；Vite 开发态默认直接进入 HARNESS，方便只启动前端
+  // 或调 UI 时不被 /api/auth/status 与密码表单挡住。VITE_DEV_NO_AUTH=0 可恢复。
+  const [authed, setAuthed] = useState(() => DEV_AUTH_BYPASS || tokenCandidates().length > 0);
+  // main.jsx owns the theme attribute; React mirrors it for themed controls.
   const [theme, setTheme] = useState(themeAppearance);
   useEffect(() => {
     const onTheme = () => setTheme(themeAppearance());
@@ -79,13 +70,10 @@ export default function App() {
       </Theme>
     );
   }
-  return <Console theme={theme} onLogout={() => { clearToken(); setAuthed(false); }} />;
+  return <Console theme={theme} onLogout={() => { clearToken(); setAuthed(DEV_AUTH_BYPASS); }} />;
 }
 
-/* The token ladder in tokens.css is switched by `data-theme` on <html> (set in
- * main.jsx). Radix Themes keeps its own appearance prop, so it is told the same
- * answer; "inherit" means the OS decides, which is also what the attribute does
- * while the reader has not picked a scheme. */
+// main.jsx applies the token theme before the first render.
 function themeAppearance() {
   const choice = document.documentElement.dataset.themeChoice || "inherit";
   if (choice === "light" || choice === "dark") return choice;
@@ -95,9 +83,17 @@ function themeAppearance() {
 function Console({ theme, onLogout }) {
   const [tasks, setTasks] = useState([]);
   const [taskId, setTaskId] = useState(null);
-  const [rows, setRows] = useState([]);
-  const [live, setLive] = useState("idle");
-  const [err, setErr] = useState("");
+  const [convs, setConvs] = useState([]);
+  const [convId, setConvId] = useState(null);
+  const [convTitle, setConvTitle] = useState("");
+  const { rows, live, error: feedError, retry: retryNow } = useActivityFeed(taskId, convId);
+  const [dataErrors, setDataErrors] = useState({});
+  const [loading, setLoading] = useState(true);
+  const selection = useRef({ taskId, convId });
+  selection.current = { taskId, convId };
+  const autoSelected = useRef(false);
+  const listRequest = useRef(null);
+  const createPending = useRef(false);
   const [budget, setBudget] = useState(null);
   const [palette, setPalette] = useState(false);
   const [view, setView] = useState("chat"); // chat | trajectory | checkpoints | settings | findings | usage
@@ -119,7 +115,7 @@ function Console({ theme, onLogout }) {
     try { window.dispatchEvent(new CustomEvent("artex:appearance", { detail: v })); } catch { /* ignore */ }
   };
   const [profiles, setProfiles] = useState([]);
-  const abort = useRef(null);
+  const searchRequest = useRef(null);
   const scroller = useRef(null);
   const stick = useRef(true);
   // 长任务的事件上千条，全量渲染会拖死主线程；虚拟化只渲染视口内的行。
@@ -130,11 +126,9 @@ function Console({ theme, onLogout }) {
     getScrollElement: () => scroller.current,
     estimateSize: () => 96,
     overscan: 10,
+    getItemKey: (index) => displayRows[index]?.key ?? index,
   });
-  const retryNow = useCallback(() => setRetryNonce((n) => n + 1), []);
   const [showJump, setShowJump] = useState(false);
-  const sinceRef = useRef(0);          // AG-UI 续传游标（= 最后一条事件的活动 id）
-  const [retryNonce, setRetryNonce] = useState(0);
   // 右栏是互斥的单一面板：子代理 / 工作台 / 浏览器 / 系统。
   // 用一张表而不是四个布尔量——四个布尔量能同时为 true，之前的代码就得在每个
   // 按钮的 onClick 里手动关掉另一个，漏一处就出现两个面板叠在一起。
@@ -144,9 +138,6 @@ function Console({ theme, onLogout }) {
   const benchOpen = aside === "workbench";
   const [newOpen, setNewOpen] = useState(false);   // 新建对话：侧栏/标题栏/命令面板共用一个
   const [stale, setStale] = useState(false);       // 页面跑的是旧包 → 提示刷新
-  const [convs, setConvs] = useState([]);          // 对话（无目标，首条消息才开跑）
-  const [convId, setConvId] = useState(null);
-  const [convTitle, setConvTitle] = useState("");
 
   // 任何面板拿到 401（令牌过期、harness-jwt.key 被换过）都回到登录门，
   // 而不是让每个面板各显示一遍"事件流不可用"。
@@ -157,103 +148,50 @@ function Console({ theme, onLogout }) {
   }, [onLogout]);
 
   const loadTasks = useCallback(async () => {
-    try {
-      const d = await api("/api/tasks");
-        const list = Array.isArray(d) ? d : (d.tasks || d.items || []);
-        setTasks(list);      if (list.length && !taskId) setTaskId(String(list[0].id));
-      // 把当前任务加入标签（只加不删，切换标签不中断运行）
-      setTabs((prev) => {
-        const next = [...prev];
-        for (const t of list.filter((x) => x.harness_mode).slice(0, 12)) {
-          const id = String(t.id);
-          if (!next.some((x) => x.type === "task" && String(x.id) === id)) {
-            next.push({ type: "task", id, title: t.goal || t.description || "运行 #" + id, status: t.status });
-          } else {
-            const i = next.findIndex((x) => x.type === "task" && String(x.id) === id);
-            next[i] = { ...next[i], status: t.status };
+    listRequest.current?.abort();
+    const ac = new AbortController();
+    listRequest.current = ac;
+    setLoading(true);
+    const results = await Promise.allSettled([
+      api("/api/tasks", { signal: ac.signal }),
+      api("/api/conversations", { signal: ac.signal }),
+      api("/api/health", { signal: ac.signal }),
+      api("/api/llm/profiles", { signal: ac.signal }),
+    ]);
+    if (ac.signal.aborted) return;
+    const errors = {};
+    const [taskResult, convResult, healthResult, modelResult] = results;
+    const listOf = (data, fields) => Array.isArray(data) ? data : fields.map(f => data?.[f]).find(Array.isArray);
+    if (taskResult.status === "fulfilled") {
+      const list = listOf(taskResult.value, ["tasks", "items"]);
+      if (list) {
+        setTasks(list);
+        if (!autoSelected.current && !selection.current.taskId && !selection.current.convId) {
+          const first = list.find(t => t.harness_mode);
+          if (first) {
+            setTaskId(String(first.id));
+            setTabs(prev => prev.length ? prev : [{ type: "task", id: String(first.id), title: first.name || first.goal || "运行", status: first.status }]);
           }
+          autoSelected.current = true;
         }
-        return next;
-      });
-    } catch (e) { setErr("加载任务失败：" + e.message); }
-  }, [taskId]);
-
-  useEffect(() => { loadTasks(); }, []); // eslint-disable-line react-hooks/exhaustive-deps
-
-  // 换任务时游标归零；同一个任务内重连沿用 since，只补缺口。
-  useEffect(() => { sinceRef.current = 0; }, [taskId]);
-
-  useEffect(() => {
-    if (!taskId) return;
-    abort.current?.abort();
-    const ac = new AbortController(); abort.current = ac;
-    let cursor = sinceRef.current;
-    let attempt = 0;
-    let timer = null;
-    let stopped = false;
-    if (cursor === 0) setRows([]);
-    setLive(cursor ? "reconnecting" : "connecting");
-    setErr("");
-
-    const schedule = (msg) => {
-      if (stopped) return;
-      attempt += 1;
-      const delay = Math.min(15000, 600 * Math.pow(1.8, Math.min(attempt, 6)));
-      setLive("reconnecting");
-      setErr(`${msg}｜第 ${attempt} 次重连，${(delay / 1000).toFixed(1)}s 后`);
-      timer = setTimeout(connect, delay);
-    };
-
-    const connect = async () => {
-      if (stopped) return;
-      try {
-        const r = await authedFetch(
-          `/api/agui/agent?task=${encodeURIComponent(taskId)}&since=${cursor}&follow=1`,
-          { headers: authHeaders(), credentials: "include", signal: ac.signal });
-        if (!r.ok || !r.body) {
-          const detail = (await r.text().catch(() => "")).slice(0, 160);
-          throw new Error(`事件流不可用（HTTP ${r.status}）${detail ? "：" + detail : ""}`);
-        }
-        setLive("streaming"); setErr(""); attempt = 0;
-        const reader = r.body.pipeThrough(new TextDecoderStream()).getReader();
-        let buf = "";
-        let sawFinish = false;
-        for (;;) {
-          const { value, done } = await reader.read();
-          if (done) break;
-          buf += value;
-          let i;
-          while ((i = buf.indexOf("\n\n")) >= 0) {
-            const chunk = buf.slice(0, i); buf = buf.slice(i + 2);
-            const data = chunk.split("\n").filter((l) => l.startsWith("data:")).map((l) => l.slice(5).trim()).join("");
-            if (!data) continue; // 注释帧（心跳）
-            let ev; try { ev = JSON.parse(data); } catch { continue; }
-            if (typeof ev.seq === "number" && ev.seq > cursor) { cursor = ev.seq; sinceRef.current = cursor; }
-            if (ev.type === "RUN_FINISHED") sawFinish = true;
-            if (ev.type === "RUN_ERROR") { schedule("服务端读取活动失败：" + (ev.message || "未知")); return; }
-            if (ev.type === "TEXT_MESSAGE_CONTENT" && ev.delta) {
-              window.dispatchEvent(new CustomEvent("agui:text", { detail: ev.delta }));
-            }
-            setRows((prev) => applyEvent(prev, ev));
-          }
-        }
-        if (stopped) return;
-        if (sawFinish) { setLive("done"); return; }
-        schedule("连接被服务端或网络中断");
-      } catch (e) {
-        if (stopped || e.name === "AbortError") return;
-        schedule(e.message || "连接失败");
-      }
-    };
-
-    connect();
-    return () => { stopped = true; clearTimeout(timer); ac.abort(); };
-  }, [taskId, retryNonce]);
-
-  useEffect(() => {
-    api("/api/health").then((d) => { setVersion(d.version || ""); setHealth(d); }).catch(() => {});
-    api("/api/llm/profiles").then((d) => setProfiles(Array.isArray(d) ? d : (d.profiles || []))).catch(() => {});
+      } else errors.tasks = "任务列表格式无效";
+    } else errors.tasks = taskResult.reason.message;
+    if (convResult.status === "fulfilled") {
+      const list = listOf(convResult.value, ["conversations", "items"]);
+      if (list) setConvs(list); else errors.convs = "对话列表格式无效";
+    } else errors.convs = convResult.reason.message;
+    if (healthResult.status === "fulfilled") { setHealth(healthResult.value); setVersion(healthResult.value?.version || ""); }
+    else errors.health = healthResult.reason.message;
+    if (modelResult.status === "fulfilled") {
+      const list = listOf(modelResult.value, ["profiles", "items"]);
+      if (list) setProfiles(list); else errors.models = "模型列表格式无效";
+    } else errors.models = modelResult.reason.message;
+    setDataErrors(errors);
+    setLoading(false);
   }, []);
+
+  useEffect(() => { void loadTasks(); return () => listRequest.current?.abort(); }, [loadTasks]);
+
 
   // 待处理审批的全局徽标：长任务切到别的标签也不丢"有人在等我"。
   useEffect(() => {
@@ -277,16 +215,23 @@ function Console({ theme, onLogout }) {
   const runSearch = useCallback(async () => {
     const q = searchQ.trim();
     if (!q || !taskId) { setSearchHits([]); return; }
+    searchRequest.current?.abort();
+    const ac = new AbortController(); searchRequest.current = ac;
     try {
-      const d = await api(`/api/harness/search?task=${encodeURIComponent(taskId)}&q=${encodeURIComponent(q)}&limit=50`);
-      setSearchHits(d.results || []);
-    } catch (e) { toast.error("搜索失败：" + e.message); }
+      const d = await api(`/api/harness/search?task=${encodeURIComponent(taskId)}&q=${encodeURIComponent(q)}&limit=50`, { signal: ac.signal });
+      if (!ac.signal.aborted) setSearchHits(d.results || []);
+    } catch (e) { if (!ac.signal.aborted) toast.error("搜索失败：" + e.message); }
   }, [searchQ, taskId]);
 
   useEffect(() => {
-    if (!taskId) { setBudget(null); return; }
-    api(`/api/harness/budget/${encodeURIComponent(taskId)}`).then(setBudget).catch(() => setBudget(null));
-  }, [taskId, live]);
+    setBudget(null);
+    if (!taskId || convId) return;
+    const ac = new AbortController();
+    api(`/api/harness/budget/${encodeURIComponent(taskId)}`, { signal: ac.signal })
+      .then(d => { if (!ac.signal.aborted) setBudget(d); })
+      .catch(() => { /* Budget is supplemental; the main connection reports failures. */ });
+    return () => ac.abort();
+  }, [taskId, convId, live]);
 
   // 粘底：内容一变（含流式追加）就跟到底；用户主动上滑则不打断，只提示"回到底部"。
   useEffect(() => {
@@ -311,15 +256,6 @@ function Console({ theme, onLogout }) {
     el.scrollTo({ top: el.scrollHeight, behavior: "smooth" });
   }, []);
 
-  useEffect(() => {
-    const onKey = (e) => {
-      if ((e.metaKey || e.ctrlKey) && e.key.toLowerCase() === "k") { e.preventDefault(); setPalette((v) => !v); }
-      if ((e.metaKey || e.ctrlKey) && e.key.toLowerCase() === "n") { e.preventDefault(); newConversation(); }
-      if (e.key === "Escape") setPalette(false);
-    };
-    window.addEventListener("keydown", onKey);
-    return () => window.removeEventListener("keydown", onKey);
-  }, []);
 
   // 已经打开的标签页会一直跑旧包（入口 HTML 是 no-store，但已加载的 JS 不会自己换）。
   // 每次重建后行为都会变，用户却看不到，于是把"已经修好"当成"没修"。这里比对入口
@@ -356,12 +292,6 @@ function Console({ theme, onLogout }) {
   // ── 对话（conversation）───────────────────────────────────────────────
   // 后端本来就有这个实体：无 goal，发第一条消息才开始跑。它与「任务」（goal 驱动、
   // 有目标判定/子代理/预算）是两种东西，不能共用一个创建流程。
-  useEffect(() => {
-    authedFetch("/api/conversations")
-      .then((r) => (r.ok ? r.json() : null))
-      .then((d) => setConvs(d?.conversations || (Array.isArray(d) ? d : [])))
-      .catch(() => {});
-  }, []);
 
   const openTab = useCallback((tab) => {
     setTabs((prev) => prev.some((x) => x.type === tab.type && String(x.id) === String(tab.id))
@@ -376,10 +306,19 @@ function Console({ theme, onLogout }) {
   }, []);
 
   const closeTab = useCallback((tab) => {
-    setTabs((prev) => prev.filter((x) => !(x.type === tab.type && String(x.id) === String(tab.id))));
-  }, []);
+    const remaining = tabs.filter(x => !(x.type === tab.type && String(x.id) === String(tab.id)));
+    setTabs(remaining);
+    const active = tab.type === "conv" ? String(convId) === String(tab.id) : !convId && String(taskId) === String(tab.id);
+    if (active) {
+      const next = remaining.at(-1);
+      if (next) pickTab(next);
+      else { setTaskId(null); setConvId(null); setAside(""); }
+    }
+  }, [tabs, convId, taskId, pickTab]);
 
   const newConversation = useCallback(async () => {
+    if (createPending.current) return;
+    createPending.current = true;
     try {
       const r = await authedFetch("/api/conversations", {
         method: "POST", credentials: "include",
@@ -392,6 +331,7 @@ function Console({ theme, onLogout }) {
       setConvId(String(c.id)); setConvTitle(c.title || "新对话"); setTaskId(null); setView("chat");
       openTab({ type: "conv", id: String(c.id), title: c.title || "新对话", status: "done" });
     } catch (e) { toast.error("新建对话失败：" + e.message); }
+    finally { createPending.current = false; }
   }, [openTab]);
 
   const pickConversation = useCallback((id) => {
@@ -401,31 +341,60 @@ function Console({ theme, onLogout }) {
     openTab({ type: "conv", id: String(id), title: c?.title || "对话", status: "done" });
   }, [convs, openTab]);
 
-  // 对话用轮询（后端提供 ?since= 增量），不走 AG-UI SSE：它没有 task 活动流。
+  const conversationChanged = useCallback((conversation, { removed = false } = {}) => {
+    listRequest.current?.abort(); setLoading(false);
+    setConvs(previous => updateConversations(previous, conversation, removed));
+    const remaining = updateConversationTabs(tabs, conversation, removed);
+    setTabs(remaining);
+    if (String(convId) === String(conversation.id)) {
+      if (removed || conversation.archived) {
+        const next = remaining.at(-1);
+        if (next) pickTab(next);
+        else { setConvId(null); setTaskId(null); setConvTitle(""); }
+      } else setConvTitle(conversation.title || "对话");
+    }
+  }, [tabs, convId, pickTab]);
+
+  const conversationForked = useCallback(conversation => {
+    listRequest.current?.abort(); setLoading(false);
+    setConvs(previous => updateConversations(previous, conversation));
+    const tab = { type: "conv", id: String(conversation.id), title: conversation.title || "对话分支", status: "done" };
+    openTab(tab); pickTab(tab);
+  }, [openTab, pickTab]);
+
   useEffect(() => {
-    if (!convId) return;
-    let dead = false, cursor = 0, timer = null;
-    setRows([]); setLive("connecting"); setErr("");
-    const tick = async () => {
-      try {
-        const r = await authedFetch(`/api/conversations/${encodeURIComponent(convId)}/messages?since=${cursor}`);
-        if (!r.ok) throw new Error(`事件流不可用（HTTP ${r.status}）${await errorText(r)}`);
-        const d = await r.json();
-        if (dead) return;
-        if (Array.isArray(d.items) && d.items.length) {
-          cursor = d.cursor ?? cursor;
-          setRows((prev) => d.items.reduce(applyActivity, prev));
-        }
-        setLive(d.running ? "streaming" : "done");
-        setErr("");
-      } catch (e) {
-        if (!dead) { setErr(e.message || "连接失败"); setLive("error"); }
-      }
-      if (!dead) timer = setTimeout(tick, 1200);
+    const current = convs.find(c => String(c.id) === String(convId));
+    if (current) setConvTitle(current.title || "对话");
+    setTabs(previous => previous.map(tab => {
+      if (tab.type !== "conv") return tab;
+      const conversation = convs.find(c => String(c.id) === String(tab.id));
+      return conversation ? { ...tab, title: conversation.title || tab.title } : tab;
+    }));
+  }, [convs, convId]);
+
+  const pickTask = useCallback((id) => {
+    const task = tasks.find(t => String(t.id) === String(id));
+    setTaskId(String(id)); setConvId(null); setView("chat");
+    openTab({ type: "task", id: String(id), title: task?.name || task?.goal || `运行 #${id}`, status: task?.status });
+  }, [tasks, openTab]);
+
+  useEffect(() => {
+    stick.current = true; setShowJump(false);
+    setSearchOpen(false); setSearchQ(""); setSearchHits([]);
+    searchRequest.current?.abort();
+    setAside("");
+  }, [taskId, convId]);
+
+  useEffect(() => {
+    const onKey = (e) => {
+      if (e.isComposing || e.defaultPrevented) return;
+      if ((e.metaKey || e.ctrlKey) && e.key.toLowerCase() === "k") { e.preventDefault(); setPalette(v => !v); }
+      if ((e.metaKey || e.ctrlKey) && e.key.toLowerCase() === "n" && !document.querySelector('[role="dialog"]')) { e.preventDefault(); void newConversation(); }
     };
-    tick();
-    return () => { dead = true; clearTimeout(timer); };
-  }, [convId]);
+    window.addEventListener("keydown", onKey);
+    return () => window.removeEventListener("keydown", onKey);
+  }, [newConversation]);
+
 
   // HARNESS 的产品面只有两类对象：自由对话（conversation）与 HARNESS 运行
   // （task 且 harness_mode=true）。旧 ARTeX 控制台的 planner/worker 任务单列一组，
@@ -438,33 +407,35 @@ function Console({ theme, onLogout }) {
   return (
     <Theme appearance={theme} accentColor="tomato" grayColor="sand" radius="large">
       <Toaster position="bottom-center" richColors closeButton />
-      <SettingsView open={view === "settings"} onOpenChange={(o) => setView(o ? "settings" : "chat")}
-                    initialSection={settingsSection}
-                    appearance={appearance} onAppearance={changeAppearance}
-                    version={version} health={health} toast={toast} />
+      {view === "settings" ? <ErrorBoundary resetKey={view} onClose={() => setView("chat")}>
+        <Suspense fallback={<Dialog.Root open onOpenChange={() => setView("chat")}><Dialog.Content><Dialog.Title>设置</Dialog.Title><Dialog.Description>正在加载设置…</Dialog.Description></Dialog.Content></Dialog.Root>}>
+          <SettingsView open onOpenChange={(o) => setView(o ? "settings" : "chat")}
+            initialSection={settingsSection} appearance={appearance} onAppearance={changeAppearance}
+            version={version} health={health} toast={toast} />
+        </Suspense>
+      </ErrorBoundary> : null}
       <NewTaskDialog open={newOpen} onOpenChange={setNewOpen}
-                     onCreated={(t) => { setTasks((prev) => [t, ...prev]); setTaskId(String(t.id)); }} />
+                     onCreated={(t) => { setTasks(prev => [t, ...prev]); pickTab({ type: "task", id: String(t.id), title: t.name || t.goal || "新运行" }); openTab({ type: "task", id: String(t.id), title: t.name || t.goal || "新运行" }); }} />
       <div className="app">
-        <Sidebar tasks={harnessRuns} legacy={legacyRuns} taskId={taskId} onPick={setTaskId}
-                 convs={convs} convId={convId} onPickConv={pickConversation}
+        <Sidebar tasks={harnessRuns} legacy={legacyRuns} taskId={taskId} onPick={pickTask}
+                 convs={convs} convId={convId} onPickConv={pickConversation} onConversationChange={conversationChanged} onConversationFork={conversationForked}
                  onNew={newConversation}
                  onPalette={() => setPalette(true)} profiles={profiles} version={version}
                  toast={toast} onFilter={() => setPalette(true)} onReload={loadTasks}
                  appearance={appearance} onAppearance={changeAppearance}
                  onOpenSettings={() => openSettings()} onLogout={onLogout} />
 
-        <div className="main">
+        <main className="main" id="main-content" tabIndex={-1}>
           <WorkspaceTabs open={tabs} active={convId ? { type: "conv", id: convId } : taskId ? { type: "task", id: taskId } : null}
                          onPick={pickTab} onClose={closeTab} onNew={newConversation}
                          pendingByTask={pendingCount ? { [String(taskId)]: pendingCount } : {}} />
           <Flex align="center" gap="3" px="4" py="2" className="topband">
-            {/* Header: the product mark before the title, and a quiet cluster of icon
-                controls on the right. Nothing here carries a word label — the band is
-                chrome, the words live in the tooltips. */}
-            <span className="topband-mark"><BrandMark size={15} /></span>
-            <Text className="title" truncate style={{ maxWidth: "34vw", flex: "0 1 auto", minWidth: 0 }}>
+            <IconButton className="mobile-nav-toggle" aria-label="打开侧栏" onClick={() => window.dispatchEvent(new CustomEvent("artex:sidebar-toggle"))}><Menu size={18} /></IconButton>
+            {/* Title is the first element in the band, so it sits flush left.
+                The brand mark lives only in the sidebar. */}
+            <Text className="title" truncate title={convId ? convTitle : cur?.name || cur?.goal || "HARNESS"}>
               {convId ? (convTitle || "对话")
-                : cur ? (cur.name || cur.goal || cur.description || "task " + cur.id) : "未选择对话或任务"}
+                : cur ? (cur.name || cur.goal || cur.description || "task " + cur.id) : "HARNESS"}
             </Text>
             {!convId && cur ? <StatusBadge status={cur.status} /> : null}
             <Box style={{ marginLeft: "auto" }}>
@@ -535,33 +506,27 @@ function Console({ theme, onLogout }) {
             </Box>
           ) : null}
 
+          <ErrorBoundary key={`${taskId}:${convId}:${view}`} resetKey={`${taskId}:${convId}:${view}`}>
+          <Suspense fallback={<div className="empty-state" role="status"><p className="empty-state__description">正在加载视图…</p></div>}>
           {view === "findings" ? (
             <Findings initialTaskId={taskId}
-                      onOpenTask={(id) => { setTaskId(String(id)); setConvId(null); setView("chat"); }}
+                      onOpenTask={pickTask}
                       onClose={() => setView("chat")} />
           ) : view === "trajectory" && taskId && !convId ? (
             <Trajectory taskId={taskId} onClose={() => setView("chat")} onLocate={() => setView("chat")} />
           ) : view === "checkpoints" && taskId && !convId ? (
-            <Box style={{ flex: 1, minHeight: 0 }}><Checkpoints taskId={taskId} onRestored={() => setRetryNonce((n) => n + 1)} /></Box>
+            <Box style={{ flex: 1, minHeight: 0 }}><Checkpoints taskId={taskId} onRestored={retryNow} /></Box>
           ) : view === "usage" ? (
             <UsageView budget={budget} task={cur} live={live} />
           ) : (
           <>
           <div className="stream" ref={scroller} onScroll={onStreamScroll}>
-            {err ? (
-              <Card size="1" style={{ borderColor: "var(--red-7)" }}>
-                <Flex gap="3" align="center" wrap="wrap">
-                  <XCircle size={14} />
-                  <Text size="2" color="red" style={{ flex: 1, minWidth: 220 }}>{err}</Text>
-                  <Button size="1" variant="soft" color="red" onClick={retryNow}>立即重连</Button>
-                </Flex>
-              </Card>
+            {Object.keys(dataErrors).length ? (
+              <ConnectionNotice title="部分数据暂时不可用" message={[...new Set(Object.values(dataErrors))].join("；")} onRetry={loadTasks} busy={loading} />
             ) : null}
-            {!rows.length && !err ? (
-              <Text size="2" color="gray">
-                {convId ? "发第一条消息开始这段对话。" : "选择任务后，这里按轮次显示 AG-UI 事件流。"}
-              </Text>
-            ) : null}
+            {feedError ? <ConnectionNotice title="会话连接中断" message={feedError} onRetry={retryNow} /> : null}
+            {!rows.length ? <WorkspaceEmptyState selected={!!(taskId || convId)} conversation={!!convId}
+              loading={loading} live={live} onNew={newConversation} onSettings={() => openSettings("models")} /> : null}
             <div style={{ height: rowVirtualizer.getTotalSize(), position: "relative", width: "100%" }}>
               {rowVirtualizer.getVirtualItems().map((vi) => {
                 const r = displayRows[vi.index];
@@ -581,17 +546,23 @@ function Console({ theme, onLogout }) {
               回到底部 ↓
             </motion.button>
           ) : null}
-          <Composer taskId={taskId} convId={convId} live={live} budget={budget} task={cur}
-                    onSent={() => setRetryNonce((n) => n + 1)} onTuned={loadTasks}
-                    onOpenWorkbench={() => setAside("workbench")} onOpenPermissions={() => openSettings("perm")} />
+          <Composer key={convId ? `conv:${convId}` : `task:${taskId}`} taskId={taskId} convId={convId} live={live} budget={budget} task={cur} archived={!!convs.find(c => String(c.id) === String(convId))?.archived}
+                    onSent={retryNow} onTuned={loadTasks}
+                    onOpenPermissions={() => openSettings("perm")} />
           </>
           )}
-        </div>
+          </Suspense>
+          </ErrorBoundary>
+        </main>
 
-        {subOpen ? <Subagents taskId={taskId} live={live} onClose={() => setAside("")} /> : null}
-        {benchOpen ? <Workbench taskId={taskId} onClose={() => setAside("")} projectDir={cur?.project_dir || ""} onProjectDir={loadTasks} /> : null}
-        {aside === "browser" ? <Browser taskId={taskId} onClose={() => setAside("")} /> : null}
-        {aside === "system" ? <System taskId={taskId} onClose={() => setAside("")} /> : null}
+        {aside ? <ErrorBoundary key={`${taskId}:${aside}`} panel resetKey={`${taskId}:${aside}`} onClose={() => setAside("")}>
+          <Suspense fallback={<div className="subpanel"><div className="empty-state" role="status">正在加载面板…</div></div>}>
+          {subOpen ? <Subagents taskId={taskId} live={live} onClose={() => setAside("")} /> : null}
+          {benchOpen ? <Workbench taskId={taskId} onClose={() => setAside("")} /> : null}
+          {aside === "browser" ? <Browser taskId={taskId} onClose={() => setAside("")} /> : null}
+          {aside === "system" ? <System taskId={taskId} onClose={() => setAside("")} /> : null}
+          </Suspense>
+        </ErrorBoundary> : null}
 
         <Flex className="statusbar" align="center" gap="3">
           <Flex align="center" gap="1"><LiveDot live={live} /><Text size="1" color="gray">{liveLabel(live)}</Text></Flex>
@@ -600,6 +571,7 @@ function Console({ theme, onLogout }) {
           <Text size="1" color="gray">·</Text>
           <Text size="1" color="gray">{rows.length} 条事件</Text>
           {budget ? (<><Text size="1" color="gray">·</Text><Text size="1" color="gray">{series.length} 轮 · 压缩 {compactionCount(budget).n}</Text></>) : null}
+          {DEV_AUTH_BYPASS ? (<><Text size="1" color="amber">开发旁路：未校验令牌</Text><Text size="1" color="gray">·</Text></>) : null}
           <Box style={{ marginLeft: "auto" }}><Text size="1" color="gray">artex-harness</Text></Box>
         </Flex>
 
@@ -611,7 +583,7 @@ function Console({ theme, onLogout }) {
         ) : null}
 
         {palette ? (
-          <CommandPalette tasks={harnessRuns} onPick={(id) => { setTaskId(id); setConvId(null); setPalette(false); }}
+          <CommandPalette tasks={harnessRuns} onPick={(id) => { pickTask(id); setPalette(false); }}
                    onNew={newConversation} onNewTask={() => setNewOpen(true)}
                    onOpenFindings={() => { setView("findings"); setPalette(false); }}
                    onClose={() => setPalette(false)} />
@@ -775,7 +747,7 @@ function SegmentedView({ view, onChange, disabled }) {
     { key: "usage", label: "用量" },
   ];
   return (
-    <Flex gap="1" className="view-seg" role="tablist" aria-label="工作区视图">
+    <Flex gap="1" className="view-seg" role="tablist" aria-label="会话视图">
       {items.map((it) => (
         <button key={it.key} role="tab" aria-selected={view === it.key}
                 className={"view-seg-btn" + (view === it.key ? " active" : "")}
@@ -1061,9 +1033,6 @@ function NewTaskDialog({ open: openProp, onOpenChange, onCreated }) {
 
   return (
     <Dialog.Root open={open} onOpenChange={setOpen}>
-      <Dialog.Trigger>
-        <IconButton size="1" variant="soft" aria-label="新建任务"><Plus size={13} /></IconButton>
-      </Dialog.Trigger>
       <Dialog.Content maxWidth="520px">
         <Dialog.Title size="4">新建任务</Dialog.Title>
         <Dialog.Description size="1" color="gray">目标决定 agent 做什么；创建后会自动生成一个短标题。</Dialog.Description>
@@ -1122,77 +1091,3 @@ const liveLabel = (s) => ({
 }[s] || s);
 const clip = (s, n) => (String(s).length > n ? String(s).slice(0, n) + "…" : String(s));
 
-function applyEvent(rows, ev) {
-  const key = (n) => rows.length + "-" + n;
-  switch (ev.type) {
-    case "STEP_STARTED": return [...rows, { type: "turn", key: key("t"), label: ev.stepName || "turn" }];
-    case "TEXT_MESSAGE_START": return [...rows, { type: "msg", key: key("m"), role: ev.role || "assistant", text: "", msgId: ev.messageId }];
-    case "TEXT_MESSAGE_CONTENT": {
-      const i = findLast(rows, (r) => r.type === "msg" && r.msgId === ev.messageId);
-      if (i < 0) return [...rows, { type: "msg", key: key("m"), role: "assistant", text: ev.delta || "", msgId: ev.messageId }];
-      const next = rows.slice(); next[i] = { ...next[i], text: (next[i].text || "") + (ev.delta || "") }; return next;
-    }
-    case "TOOL_CALL_START": return [...rows, { type: "tool", key: key("x"), callId: ev.toolCallId, name: ev.toolCallName, args: "", done: false }];
-    case "TOOL_CALL_ARGS": {
-      const i = findLast(rows, (r) => r.callId === ev.toolCallId); if (i < 0) return rows;
-      const next = rows.slice(); next[i] = { ...next[i], args: (next[i].args || "") + (ev.delta || "") }; return next;
-    }
-    case "TOOL_CALL_END": {
-      const i = findLast(rows, (r) => r.callId === ev.toolCallId); if (i < 0) return rows;
-      const next = rows.slice(); next[i] = { ...next[i], done: true }; return next;
-    }
-    case "TOOL_CALL_RESULT": {
-      const i = findLast(rows, (r) => r.callId === ev.toolCallId); if (i < 0) return rows;
-      const next = rows.slice(); next[i] = { ...next[i], done: true, result: ev.content ?? "", isError: ev.status === "error" }; return next;
-    }
-    case "INTERCEPT_REQUEST": {
-      let p = {};
-      try { p = JSON.parse(ev.content || "{}"); } catch { /* 保留原文 */ }
-      return [...rows, {
-        type: "approval", key: key("ap"), pendingId: p.pending_id,
-        tool: p.tool || "", input: typeof p.input === "string" ? p.input : JSON.stringify(p.input ?? {}, null, 2),
-        decided: false,
-      }];
-    }
-    default: return rows;
-  }
-}
-
-function findLast(arr, pred) { for (let i = arr.length - 1; i >= 0; i--) if (pred(arr[i])) return i; return -1; }
-
-// 把一条 activity DTO 折成一行。对话（conversation）用轮询拿 ?since= 增量，字段与
-// AG-UI 那条路的来源是同一张 activity 表，所以行模型可以共用。
-function applyActivity(rows, a) {
-  const key = "a" + a.seq;
-  const callId = a.tool_use_id || key;
-  // detail 才是正文；summary 只是 firstLine(…,200/400) 的索引行。
-  const body = a.detail && String(a.detail).trim() ? a.detail : (a.summary || "");
-  switch (a.kind) {
-    case "text": return [...rows, { type: "msg", key, role: "assistant", text: body }];
-    // 对话里助手的最终回复是 kind=result（不是 text）；漏了它，界面上就只剩用户自己说的话。
-    case "result": return [...rows, { type: "msg", key, role: "assistant", text: body }];
-    // 对话里用户自己的话也是一条 activity（kind=user），不渲染就等于自己的输入消失了。
-    case "user": return [...rows, { type: "msg", key, role: "user", text: body }];
-    case "thinking": return [...rows, { type: "msg", key, role: "thinking", text: body }];
-    case "tool_use": return [...rows, { type: "tool", key, callId, name: a.tool || "", args: body, done: false }];
-    case "tool_result": {
-      const i = findLast(rows, (r) => r.type === "tool" && r.callId === callId);
-      if (i < 0) {
-        return [...rows, { type: "tool", key, callId, name: "", args: "", done: true, result: body, isError: !!a.is_error }];
-      }
-      const next = rows.slice();
-      next[i] = { ...next[i], done: true, result: body, isError: !!a.is_error };
-      return next;
-    }
-    case "intercept_request": {
-      let p = {};
-      try { p = JSON.parse(body || "{}"); } catch { /* 保留原文 */ }
-      return [...rows, {
-        type: "approval", key, pendingId: p.pending_id,
-        tool: p.tool || "", input: typeof p.input === "string" ? p.input : JSON.stringify(p.input ?? {}, null, 2),
-        decided: false,
-      }];
-    }
-    default: return rows;
-  }
-}

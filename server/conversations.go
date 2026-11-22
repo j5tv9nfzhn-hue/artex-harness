@@ -176,14 +176,15 @@ func (s *Server) pgRenameConversation(w http.ResponseWriter, r *http.Request) {
 		return
 	}
 	var req struct {
-		Title  *string `json:"title"`
-		Pinned *bool   `json:"pinned"`
+		Title    *string `json:"title"`
+		Pinned   *bool   `json:"pinned"`
+		Archived *bool   `json:"archived"`
 	}
 	if !decodeConversationRequest(w, r, &req) {
 		return
 	}
-	if req.Title == nil && req.Pinned == nil {
-		writeErr(w, 400, "至少需要提供 title 或 pinned")
+	if req.Title == nil && req.Pinned == nil && req.Archived == nil {
+		writeErr(w, 400, "至少需要提供 title、pinned 或 archived")
 		return
 	}
 	if req.Title != nil {
@@ -198,7 +199,14 @@ func (s *Server) pgRenameConversation(w http.ResponseWriter, r *http.Request) {
 		}
 		req.Title = &title
 	}
-	updated, err := pg.UpdateConversation(c.ID, db.ConversationPatch{Title: req.Title, Pinned: req.Pinned})
+	if req.Archived != nil {
+		if !s.reserveConversation(c.ID) {
+			writeErr(w, 409, "该会话正在运行或处理其他操作，请先停止并等待完成后再归档")
+			return
+		}
+		defer s.releaseConversation(c.ID)
+	}
+	updated, err := pg.UpdateConversation(c.ID, db.ConversationPatch{Title: req.Title, Pinned: req.Pinned, Archived: req.Archived})
 	if err != nil {
 		writeErr(w, 500, err.Error())
 		return
@@ -425,24 +433,37 @@ func (s *Server) pgSendConversationMessage(w http.ResponseWriter, r *http.Reques
 	if !ok {
 		return
 	}
-	// Same resolution as the background runner: honour the agent binding / this
-	// conversation's chosen profile before falling back to the global config, so a
-	// conversation that picked a valid LLM is not rejected just because no global
-	// config is active.
+	busyKey := s.convBusyKey(c.ID)
+	if !s.reserveConversation(c.ID) {
+		writeErr(w, 409, "该会话正在处理上一条消息或其他操作，请稍候")
+		return
+	}
+	handedOff := false
+	defer func() {
+		if !handedOff {
+			s.releaseConversation(c.ID)
+		}
+	}()
+	// The operation reservation is taken under chatMu, just like archive/fork.
+	// Re-read AFTER reserving: the earlier lookup may predate an archive commit.
+	fresh, err := pg.GetConversation(c.ID)
+	if err != nil {
+		writeErr(w, 500, err.Error())
+		return
+	}
+	if fresh == nil {
+		writeErr(w, 404, "conversation not found")
+		return
+	}
+	c = fresh
+	if c.Archived {
+		writeErr(w, 409, "该会话已归档，请先恢复后再发送消息")
+		return
+	}
 	if s.resolveChatAgent(c) == nil {
 		writeErr(w, 503, s.chatUnavailableReason())
 		return
 	}
-
-	busyKey := s.convBusyKey(c.ID)
-	s.chatMu.Lock()
-	if s.chatBusy[busyKey] {
-		s.chatMu.Unlock()
-		writeErr(w, 409, "该会话正在处理上一条消息，请稍候")
-		return
-	}
-	s.chatBusy[busyKey] = true
-	s.chatMu.Unlock()
 
 	// persist + float the human turn; auto-title the thread from the first message.
 	// Worker is the agent key (not "user") so the transcript stays a single lane
@@ -473,6 +494,7 @@ func (s *Server) pgSendConversationMessage(w http.ResponseWriter, r *http.Reques
 	// — busyKey == convBusyKey(c.ID) == "conv-<id>" == that session id.
 	baseDir := filepath.Join(s.m.dir, "sessions", busyKey)
 	s.runConversation(c, composeAgentMessage(agentMessage, req.Attachments, baseDir), busyKey, msg)
+	handedOff = true
 	writeJSON(w, 202, map[string]any{"status": "accepted"})
 }
 

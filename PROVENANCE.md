@@ -480,7 +480,7 @@ Julie 2026-11-21 18:08 CST 指示：不再重跑整轮真实任务，只确保�
 
 ### 3.28 侧栏：会话按工作目录分两区 + 真正的右键菜单
 
-**问题**（2026-11-21 Julie）：侧栏要区分清楚“工作目录选择后下的会话记录”和“默认目录的会话记录”，且两者必须实现鼠标右键选项菜单。
+**问题**（2026-11-21 Julie）：侧栏要区分清楚“工作目录选择后下的会话记录”和“默认目录的会话记录”，且两者必须实现鼠标右键选项菜单。（**该分区已在 3.32 撤销**：界面不再提供任何目录归属概念。）
 
 **根因**（核查属实，两层）：
 - 分区缺失：侧栏此前只按日期分组（置顶/今天/昨天/本组/更早），`project_dir` 字段根本没进分组逻辑——选过工作目录的会话和没选过的混在同一列表里。数据上两者是分明的：`project_dir` 非空 = 绑定了工作目录（绝对路径，一任务一目录，projectGuard 保证），空 = 任务自有目录 `<数据目录>/tasks/<id>`（即默认目录）。
@@ -491,6 +491,55 @@ Julie 2026-11-21 18:08 CST 指示：不再重跑整轮真实任务，只确保�
 - 右键菜单（`web/src/ui.jsx`）：DropdownMenu 与 ContextMenu 分家。ContextMenu 的 Trigger 只接 onContextMenu——preventDefault 后在光标处打开，左键点行照常打开会话；DropdownMenu 的 Trigger 把切换并进触发子元素的 onClick（克隆合并），子元素原有的 stopPropagation 只拦冒泡、不拦合并后的切换，行内 "…" 菜单随之恢复。菜单面加视口内收敛（光标贴边时不溢出）。右键菜单的操作与 "…" 下拉菜单同款：打开、复制 ID、置顶/取消置顶、重命名、归档、删除。
 
 **验证**：`npm run build` 通过（新产物 `index-DJUFt12W.js` / `index-CTkw2qWW.css`）。浏览器点按验证未做（沿用 3.25 的环境原因：PG 未恢复、隧道未拿到域名），部署后目视确认，重点看两区分组与右键菜单（尤其行内 "…" 是否恢复、右键是否在光标处打开、左键点行是否不再弹菜单）。
+
+
+### 3.29 恢复 ARTEX 无穷大品牌标（2026-11-21，本仓库新增）
+
+**问题**：3.25 把无穷大标换成了自有几何 “H”，但侧栏品牌行与顶栏现在要求恢复原无穷大标。
+
+**修复**：`web/public/artex-mark.png` 从 `.github/assets/artex-mark-on-light.png` 恢复（透明底黑色 alpha，适合 CSS mask）；`web/src/ui.jsx` 的 `BrandMark` 改回 `/app/artex-mark.png`，并按源图 96×45 比例渲染（`size` 作为高度，宽度按比例计算），避免把宽图压成正方形。组件调用点不变，因此侧栏 `rail-brand` 与顶栏 `topband-mark` 同时恢复。`harness-mark.png` 保留在仓库中但未再被界面引用。
+
+**验证**：`npm test` 与 `npm run build` 通过；构建产物包含 `artex-mark.png`，HTML/JS 中只引用该路径，不再引用 `harness-mark.png`。
+
+### 3.30 顶栏去重复品牌标（2026-11-21，本仓库新增）
+
+**问题**：侧栏品牌行与主视窗顶栏同时出现无穷大标，标题被顶栏图标挤离左边缘。
+
+**修复**：`web/src/App.jsx` 移除 `topband-mark` 与对应 `BrandMark` import，标题成为 `topband` 的第一个元素并靠左显示；`web/src/styles.css` 删除 `.topband-mark` 规则。侧栏品牌行的无穷大标保留。
+
+**验证**：`npm test` 与 `npm run build` 通过；构建后 JS 不再包含 `topband-mark`，CSS 不再包含 `.topband-mark`。
+
+### 3.31 供应商命名、主题选择器与 DTO 回存修复（2026-11-22，本仓库新增）
+
+**问题**（2026-11-22 Julie）：① 供应商只显示 OpenAI 端点名，没有自定义供应商名称，多账号/多中转无法区分；② 思考强度等展开选择器仍是浏览器原生控件，与全站主题不一致，且不限于供应商面板。
+
+**核查**：
+- 后端与数据库早已有 `llm_profiles.provider_name`（`db/schema.sql`、`db/config.go`、`server/dto.go`），前端 `lib/providers.js` 也已按名称分组；问题出在**运行中的二进制与 `server/console-app` 产物落后于源码**——旧产物不返回该字段，也没有 `ThemeSelect`。
+- 源码里所有下拉都走 `ThemeSelect`（`ui.jsx` 的 `Select` 兼容适配层），但旧构建用的是透明原生 `<select>` 覆盖层。
+- 另一个真实缺陷：设置页把 DTO 原样回存时 `id` 是字符串，而 `saveProfileRequest` 内嵌的 `db.LLMProfile.ID` 是 `int64`，`POST /api/llm/profiles` 直接 400，导致重命名与模型参数保存全部失败。
+
+**修复**：
+- `web/src/ModelProviderPanels.jsx`：新建供应商必须填写名称（页脚提示 + 禁用提交），编辑面板改名“编辑供应商”并同屏提供名称、端点、密钥、代理；思考强度选项改为中文档位（极低/低/中/高/极高/最高），值仍是后端的 `minimal/low/medium/high/xhigh/max`。
+- `web/src/SettingsView.jsx`：供应商卡片在缺名时显示“未命名”，按钮随状态变“命名供应商/编辑供应商”；回存时 `id: Number(...)`。
+- `server/server_mgmt.go`：新增 `profileID` 反序列化，同时接受数字与字符串 id（旧客户端不受影响）。
+- `web/tests/select-providers.test.mjs`：新增“全站不得出现原生 `<select>/<option>/<datalist>`”的源码级回归。
+
+**验证**：`npm test` 35/35、`npm run build`、`go build ./cmd/artex`、`go test -c ./server` 通过；内置构建与 Vite 开发态实测 `document.querySelectorAll('select').length === 0`；用临时 profile 验证 provider_name 写入/改名/删除后清理，未触碰现有供应商。
+
+### 3.32 移除“工作区”概念与目录选择入口（2026-11-22，本仓库新增；撤销 3.28 的目录分区）
+
+**问题**（2026-11-22 Julie）：原版 ARTEX 没有“工作区/选择区”这套东西，它是 HARNESS 自建界面从 Claude Code 参考里借来的词。既然只是命名与入口，就一并去掉，避免目录归属带来的数据库与互斥状态问题。
+
+**改动**（只动前端与文档，不动后端协议）：
+- `web/src/Sidebar.jsx`：撤销 3.28 的“工作目录 / 默认目录”分区与目录头分组，改为「会话」→「对话 / HARNESS 运行 / 旧管线任务」的日期与置顶分组；`aria-label` 从“工作区导航”改“会话导航”，分组标题从“工作区”改“会话”。
+- `web/src/Composer.jsx`：删除目录芯片（`FolderClosed` + 目录尾名 / “工作区”），芯片行只保留“标准模式”；`@` 提示文案改“任务文件”。
+- `web/src/Workbench.jsx`：删除「项目」页签与 `ProjectPane`，不再调用 `PUT /api/tasks/{id}/project`；面板只剩文件 / DIFF / 终端，文案改“任务目录”。
+- `web/src/App.jsx`：顶栏标题回落与错误提示去掉“HARNESS 工作区/工作区部分数据”，页签 `aria-label` 改“会话视图”。
+- `web/src/WorkspaceFeedback.jsx`、`ErrorBoundary.jsx`、`Checkpoints.jsx`、`System.jsx`、`SettingsView.jsx`：文案里的“工作区”改为“会话/任务目录”。
+- `web/tests/workspace-removal.test.mjs`：新增源码级回归，禁止 `工作区`、`project_dir`、目录选择/改绑文案与 `/api/tasks/*/project` 调用出现在前端。
+- 后端 `tasks.project_dir`、`PUT /api/tasks/{id}/project`、`projectGuard` 互斥与基线迁移逻辑**保持不变**，仍可由 API 使用；`data-harness` 与数据库未做任何迁移或清理。
+
+**验证**：`npm test`、`npm run build`、`go build ./cmd/artex` 通过；浏览器实测侧栏无“工作区”标题、composer 无目录芯片、工作台无「项目」页签。
 
 ## 4. Go module 路径为什么保持不变
 

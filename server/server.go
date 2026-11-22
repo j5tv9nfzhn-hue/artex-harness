@@ -45,6 +45,8 @@ type Server struct {
 	ctx    context.Context
 
 	skillDir string // root directory for skill subdirectories
+	keyDir   string // where harness-jwt.key lives; needed to rotate sessions on password change
+	jwtMu    sync.RWMutex
 	jwtKey   []byte // HS256 signing key loaded from / generated into keyDir/harness-jwt.key
 
 	// concMu serializes concurrency-cap decisions (admission + reconcile) so a
@@ -155,7 +157,10 @@ func New(ctx context.Context, m *Manager, skillDir string, dataDir string, keyDi
 	if err != nil {
 		log.Fatalf("[auth] JWT key: %v", err)
 	}
-	s := &Server{m: m, engine: NewEngine(m), ctx: ctx, skillDir: skillDir, jwtKey: key, chatBusy: map[string]bool{},
+	if devAuthBypassEnabled() {
+		log.Printf("[auth] 警告：ARTEX_DEV_NO_AUTH 已启用，所有 API 将跳过令牌校验；仅限本机调试")
+	}
+	s := &Server{m: m, engine: NewEngine(m), ctx: ctx, skillDir: skillDir, keyDir: keyDir, jwtKey: key, chatBusy: map[string]bool{},
 		chatCancel: map[string]context.CancelCauseFunc{}, triggerQ: map[string][]triggeredRun{},
 		triggerActive: map[string]int{}, triggerCfg: map[string]triggerBehavior{},
 		profChatAgents: map[int64]*agent.ChatAgent{},
@@ -906,6 +911,7 @@ func (s *Server) Handler() http.Handler {
 	mux.HandleFunc("PATCH /api/conversations/{id}", s.pgRenameConversation)
 	mux.HandleFunc("PATCH /api/conversations/{id}/profile", s.pgUpdateConversation)
 	mux.HandleFunc("DELETE /api/conversations/{id}", s.pgDeleteConversation)
+	mux.HandleFunc("POST /api/conversations/{id}/fork", s.pgForkConversation)
 	mux.HandleFunc("GET /api/conversations/{id}/messages", s.pgConversationMessages)
 	mux.HandleFunc("POST /api/conversations/{id}/messages", s.pgSendConversationMessage)
 	mux.HandleFunc("POST /api/conversations/{id}/stop", s.pgStopConversation)
@@ -1201,20 +1207,42 @@ func (s *Server) resolvedTaskStatus(t *Task) string {
 	}
 }
 
+// activeChatRuns reports whether any conversation/task chat turn is still in
+// flight. The engine counter only tracks task LLM calls; conversation turns are
+// launched by runConversation and are invisible to it.
+func (s *Server) activeChatRuns() bool {
+	s.chatMu.Lock()
+	defer s.chatMu.Unlock()
+	return len(s.chatBusy) > 0
+}
+
+// quiet reports whether all known in-process agent work has finished. The three
+// counters cover different execution paths: task LLM calls, conversation turns,
+// and detached delegations (including non-background subagents).
+func (s *Server) quiet() bool {
+	if s.engine.AnyActiveCalls() {
+		return false
+	}
+	if s.activeChatRuns() {
+		return false
+	}
+	return !activeDelegations()
+}
+
 // DrainAgents waits (bounded) until no agent turn is in flight, so a restart or
-// stop does not cut a reply off mid-sentence or lose the activity write that
+// shutdown does not cut a reply off mid-sentence or lose the activity write that
 // follows it. Returns true when the engine went quiet in time.
 //
 // Why bounded: an in-flight turn can legitimately run for minutes (a long tool
-// call), and a shutdown must still finish. The window is the trade-off between
-// "never truncate" and "never hang"; after it, the turn is cancelled deliberately.
+// call), and a shutdown must still finish. After the window, cmd/artex cancels
+// the server context and kills detached delegations explicitly.
 func (s *Server) DrainAgents(timeout time.Duration) bool {
 	if s == nil || s.engine == nil {
 		return true
 	}
 	deadline := time.Now().Add(timeout)
 	for {
-		if !s.engine.AnyActiveCalls() {
+		if s.quiet() {
 			return true
 		}
 		if time.Now().After(deadline) {
@@ -3364,19 +3392,68 @@ func (s *Server) gc(w http.ResponseWriter, r *http.Request) {
 
 // --- utils ---
 
-func cors(next http.Handler) http.Handler {
+// corsOriginsEnv lists additional origins allowed to call the API from a browser.
+// Same-origin requests are always allowed; there is deliberately no wildcard.
+const corsOriginsEnv = "ARTEX_CORS_ORIGINS"
+
+func configuredCORSOrigins() map[string]bool {
+	out := map[string]bool{}
+	for _, part := range strings.Split(os.Getenv(corsOriginsEnv), ",") {
+		if o := strings.ToLower(strings.TrimSpace(part)); o != "" {
+			out[o] = true
+		}
+	}
+	return out
+}
+
+// sameOrigin compares an Origin header against the request's own host. Requests
+// from the embedded console carry Origin on POST but need no CORS allowlist.
+func sameOrigin(r *http.Request, origin string) bool {
+	u, err := url.Parse(origin)
+	if err != nil || u.Scheme == "" || u.Host == "" {
+		return false
+	}
+	scheme := "http"
+	if r.TLS != nil {
+		scheme = "https"
+	}
+	return strings.EqualFold(u.Scheme, scheme) && strings.EqualFold(u.Host, r.Host)
+}
+
+func cors(next http.Handler) http.Handler { return corsWithOrigins(configuredCORSOrigins(), next) }
+
+func corsWithOrigins(allowed map[string]bool, next http.Handler) http.Handler {
 	return http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
-		w.Header().Set("Access-Control-Allow-Origin", "*")
-		// PATCH 必须列出：任务元数据、任务分类、漏洞等接口都是 PATCH
-		// （PATCH /api/tasks/{id}、/api/task-categories/{id}、/api/exploration/findings/{id} 等）。
-		// 漏掉它时，浏览器预检会直接拦掉这些请求——表现为"同源部署一切正常、
-		// 跨域部署下部分操作静默失败"。
+		origin := r.Header.Get("Origin")
+		if origin == "" {
+			next.ServeHTTP(w, r)
+			return
+		}
+		o := strings.ToLower(strings.TrimSpace(origin))
+		if !sameOrigin(r, o) && !allowed[o] {
+			// No ACAO header: browsers block the response. Non-browser clients
+			// using a Bearer token are unaffected, so no need to reject the
+			// actual request — only the preflight.
+			if r.Method == http.MethodOptions {
+				w.WriteHeader(http.StatusForbidden)
+			} else {
+				next.ServeHTTP(w, r)
+			}
+			return
+		}
+		// Reflect the origin instead of "*": the API also accepts a cookie, and
+		// wildcard + credentials is both invalid and unsafe.
+		w.Header().Set("Access-Control-Allow-Origin", origin)
+		w.Header().Add("Vary", "Origin")
+		w.Header().Set("Access-Control-Allow-Credentials", "true")
+		// PATCH must be listed: task metadata/categories/findings use it, and a
+		// missing method only fails in cross-origin deployments (silent in dev).
 		w.Header().Set("Access-Control-Allow-Methods", "GET,POST,PUT,PATCH,DELETE,OPTIONS")
-		// Authorization 必须列出：全部受保护接口都用 `Authorization: Bearer <jwt>`，
-		// 而它属于非简单头，预检不放行就等于所有跨域写操作都过不去。
+		// Authorization is a non-simple header; omitting it breaks every API call
+		// from a cross-origin console.
 		w.Header().Set("Access-Control-Allow-Headers", "Content-Type,Authorization")
 		if r.Method == http.MethodOptions {
-			w.WriteHeader(204)
+			w.WriteHeader(http.StatusNoContent)
 			return
 		}
 		next.ServeHTTP(w, r)

@@ -249,7 +249,7 @@ export default function System({ taskId, onClose }) {
             </Text>
             {ready?.workspace ? (
               <Text size="1" color="gray" className="mono" style={{ display: "block", marginTop: 6 }}>
-                工作区根：{ready.workspace}
+                任务目录：{ready.workspace}
               </Text>
             ) : null}
           </Box>

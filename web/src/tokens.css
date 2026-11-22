@@ -1,50 +1,16 @@
-/* ─────────────────────────────────────────────────────────────────────────
- * Console design tokens — measured, not approximated.
- *
- * Every value below was read off the reference product's own screenshots
- * (`dsh-claude-style/docs/screenshots/claude-{home,conversation}-{light,dark}.png`,
- * 1440×900 / 1440×1240) with a pixel sampler, then cross-checked against that
- * project's `theme/tokens.json`. Where the two disagreed the screenshot won: it
- * is the rendered result, tokens.json is the input.
- *
- * Measured anchors (light):
- *   canvas #fcfcfb · sidebar #fbfbf9 · hairline #e8e6dc · card/table head #f2f2f0
- *   selected row #e7e7e5 · ink #141413 · heat ramp #ced8e9 → #3b6ecf
- * (dark): canvas #141413 · sidebar #141413 · raised #1c1b1a · surface #2d2c29
- *   hairline #262626 · ink #fdfdfd
- *
- * The palette model is the reference's: five seeds (accent / canvas / text /
- * code / link) with one shared tone ladder, a canvas pair read as one family,
- * dark edges drawn as a highlight rather than a contour, and separators one
- * rung below the lightest border.
- * ───────────────────────────────────────────────────────────────────────── */
-
-/* ── bundled type ────────────────────────────────────────────────────────
- * The console ships its own type instead of naming fonts and hoping the
- * reader's machine has them: until now "Inter" / "JetBrains Mono" were only
- * names in the stack, so on most machines everything fell back to the OS
- * default sans/mono — which is why the interface read as sharp system type.
- *
- *   Nunito — the UI sans: round terminals, friendly but still a work face
- *     (variable weight 200–1000, latin subset only; Chinese falls through
- *     to the system faces in --font-sans, where Yuanti SC leads on Apple
- *     hardware — it is a round face, PingFang SC is not).
- *   JetBrains Mono — terminal / browser-console / code: the mono the tokens
- *     already named, now actually present instead of falling back to
- *     Consolas / Menlo.
- *
- * Both are variable woff2, latin subset only (~40KB each), copied from
- * @fontsource-variable/* into web/public/fonts/ and served from the same
- * binary as the rest of the console — no CDN, no network dependency at
- * runtime. A full round Chinese face would cost megabytes and is not
- * bundled: on Windows/Android Chinese still renders in the system face
- * (YaHei / Noto Sans SC). */
+/* ARTEX workspace design contract — docs/design/DESIGN.md is the source.
+ * Mission: a calm paper workspace with clear, verifiable execution state.
+ * Serif establishes hierarchy; sans carries reading; mono identifies commands.
+ * Use one terracotta accent, warm neutral layers, 4px spacing and quiet borders.
+ * Keep status colours semantic. Never use colour alone or clip controls to fit.
+ * Motion only explains a change; respect prefers-reduced-motion.
+ */
 @font-face {
   font-family: "Nunito";
   font-style: normal;
   font-display: swap;
   font-weight: 200 1000;
-  src: url(/app/fonts/nunito-latin-wght-normal.woff2) format("woff2-variations");
+  src: url(/fonts/nunito-latin-wght-normal.woff2) format("woff2-variations");
   unicode-range: U+0000-00FF,U+0131,U+0152-0153,U+02BB-02BC,U+02C6,U+02DA,U+02DC,U+0304,U+0308,U+0329,U+2000-206F,U+20AC,U+2122,U+2191,U+2193,U+2212,U+2215,U+FEFF,U+FFFD;
 }
 @font-face {
@@ -52,197 +18,164 @@
   font-style: normal;
   font-display: swap;
   font-weight: 100 800;
-  src: url(/app/fonts/jetbrains-mono-latin-wght-normal.woff2) format("woff2-variations");
+  src: url(/fonts/jetbrains-mono-latin-wght-normal.woff2) format("woff2-variations");
   unicode-range: U+0000-00FF,U+0131,U+0152-0153,U+02BB-02BC,U+02C6,U+02DA,U+02DC,U+0304,U+0308,U+0329,U+2000-206F,U+20AC,U+2122,U+2191,U+2193,U+2212,U+2215,U+FEFF,U+FFFD;
 }
 
 :root {
   color-scheme: light;
+  --c-accent: #bd5334;
+  --c-canvas: #f6f4ee;
+  --c-text: #1b1a17;
+  --c-link: #a74329;
+  --c-code: #35312a;
+  --c-surface-1: #fffefb;
+  --c-surface-2: #f0ede5;
+  --c-surface-3: #eae6dc;
+  --c-overlay: #fffefb;
+  --c-inset: #efebe2;
+  --c-card: #fffefb;
+  --c-table-head: #f0ede5;
+  --c-hover-plate: #eae6dc;
+  --c-selected: #e9e2d6;
+  --c-chip: #f0ede5;
+  --c-sidebar: #eeebe3;
+  --c-ink: #1b1a17;
+  --c-ink-2: #59554d;
+  --c-ink-3: #706a60;
+  --c-ink-4: #797267;
+  --c-canvas-ink: #35312a;
+  --c-border-1: #ded9ce;
+  --c-border-2: #d0c9bc;
+  --c-border-3: #a69c8d;
+  --c-divider: rgba(53, 49, 42, .1);
+  --c-accent-hover: #a74329;
+  --c-accent-active: rgba(189, 83, 52, .2);
+  --c-accent-tint: #f5e5dc;
+  --c-on-accent: #fffaf6;
+  --c-focus: #a74329;
+  --c-scrim: rgba(27, 26, 23, .38);
+  --shadow-surface: 0 8px 24px -16px rgba(53, 38, 22, .24), 0 1px 3px rgba(53, 38, 22, .04);
+  --shadow-overlay: 0 24px 72px -24px rgba(33, 27, 20, .3);
 
-  /* ── seeds ───────────────────────────────────────────────────────────── */
-  --c-accent: #d97757;          /* clay — the single emphasis colour */
-  --c-canvas: #fcfcfb;          /* measured, NOT pure white */
-  --c-text: #141413;            /* measured, NOT pure black */
-  --c-link: #184f95;
-  --c-code: #141413;
+  /* Charts retain their categorical palette; UI emphasis stays terracotta. */
+  --c-data-ink: #bd5334;
+  --c-data-0: #557a9b;
+  --c-data-1: #b07945;
+  --c-data-2: #4b8261;
+  --c-data-3: #8570a2;
+  --c-data-4: #47858c;
+  --c-data-5: #a9687f;
+  --c-data-6: #9a7d28;
+  --c-data-7: #ba584e;
+  --c-data-8: #788348;
+  --c-data-9: #85827c;
+  --c-status-running: #bd5334;
+  --c-status-awaiting: #946313;
+  --c-status-unread: #bd5334;
+  --c-status-ok: #38704b;
+  --c-status-bad: #ad3e35;
+  --c-bubble: #eae6dc;
 
-  /* ── canvas family ───────────────────────────────────────────────────── */
-  --c-surface-1: #ffffff;       /* the composer card: pure white, one step up */
-  --c-surface-2: #f7f7f5;
-  --c-surface-3: #f2f2f0;       /* measured: card / table head */
-  --c-overlay: #ffffff;
-  --c-inset: #f5f5f3;
-  --c-card: #f2f2f0;
-  --c-table-head: #f2f2f0;
-  --c-hover-plate: #f2f2f0;
-  --c-selected: #e7e7e5;        /* measured: the selected sidebar row */
-  --c-chip: #f2f2f0;
-  --c-sidebar: #fbfbf9;         /* measured */
-
-  /* ── ink ladder ──────────────────────────────────────────────────────── */
-  --c-ink: #141413;             /* measured */
-  --c-ink-2: #5c5a55;
-  --c-ink-3: #8b8880;
-  --c-ink-4: #b3afa6;
-  --c-canvas-ink: #2f2f2d;
-
-  /* ── borders: measured hairline, 0.5px on screen ─────────────────────── */
-  --c-border-1: #e8e6dc;        /* measured: the sidebar split */
-  --c-border-2: #dedcd2;
-  --c-border-3: #cfcdc3;
-  --c-divider: rgba(20, 20, 19, .08);
-
-  /* ── accent family ───────────────────────────────────────────────────── */
-  --c-accent-hover: #c96844;
-  --c-accent-active: rgba(217, 119, 87, .26);
-  --c-accent-tint: #fbeae4;
-  --c-on-accent: #faf9f5;
-
-  /* ── data colours: the heat grid's single blue + the categorical set ─── */
-  --c-data-ink: #3b6ecf;        /* measured: the darkest heat cell */
-  --c-data-0: #3b7ddd;
-  --c-data-1: #ec7a2c;
-  --c-data-2: #25a06b;
-  --c-data-3: #8a63d8;
-  --c-data-4: #13a5bd;
-  --c-data-5: #df4d8f;
-  --c-data-6: #e0a514;
-  --c-data-7: #e2504f;
-  --c-data-8: #7aae24;
-  --c-data-9: #8b91a0;
-
-  /* ── status: literal, never derived from the accent ──────────────────── */
-  --c-status-running: #898781;
-  --c-status-awaiting: #fab219;
-  --c-status-unread: #2a78d6;
-  --c-status-ok: #3f8f5f;
-  --c-status-bad: #c4453f;
-
-  /* ── bubble ──────────────────────────────────────────────────────────── */
-  --c-bubble: #f4f2f3;
-
-  /* ── type ────────────────────────────────────────────────────────────────
-   * Three faces, each an open-licensed look-alike chosen for the same
-   * proportions (serif display / sans UI / mono data). No vendor face is named
-   * here: the families this interface is modelled on are not redistributable,
-   * and naming them would be a brand reference the product does not need.
-   *
-   * The sans and mono are bundled (see the @font-face rules at the top of
-   * this file), so they render the same on every machine. The first Chinese
-   * fallback is Yuanti SC — the round face — where the OS has it; the sharp
-   * system defaults (-apple-system / Segoe UI) are deliberately NOT in the
-   * stack anymore: they were what the interface fell back to before, and
-   * they are exactly the sharp look this file is trying to avoid. */
-  --font-serif: "Noto Serif", "Source Han Serif SC", Georgia, "Songti SC", serif;
-  --font-sans: "Nunito", "Yuanti SC", "PingFang SC", "Hiragino Sans GB", "Microsoft YaHei", "Noto Sans SC", sans-serif;
-  --font-mono: "JetBrains Mono", ui-monospace, "SF Mono", Consolas,
-    "Liberation Mono", Menlo, monospace;
-  --font-prose: var(--font-serif);   /* conversation prose leads serif */
-
-  /* Type scale, measured off the screenshots (cap heights ÷ 0.7). */
+  --font-serif: "Noto Serif", "Source Han Serif SC", Georgia, "Songti SC", "SimSun", serif;
+  --font-sans: "Nunito", -apple-system, BlinkMacSystemFont, "Segoe UI", "PingFang SC", "Hiragino Sans GB", "Microsoft YaHei", "Noto Sans SC", sans-serif;
+  --font-mono: "JetBrains Mono", ui-monospace, "SF Mono", Consolas, "Liberation Mono", Menlo, monospace;
+  --font-prose: var(--font-sans);
   --fs-caption: 12px;
   --fs-ui: 13px;
   --fs-body: 14px;
   --fs-prose: 15px;
-  --fs-title: 15px;
-  --fs-display: 22px;
-  --lh-prose: 23px;             /* the reference's markdown line-height */
+  --fs-title: 18px;
+  --fs-display: 28px;
+  --lh-prose: 26px;
 
-  /* ── shapes: 4 / 8 / 16 ladder, 12px popover, 18px composer ──────────── */
-  --r-1: 4px;
-  --r-2: 8px;
-  --r-3: 16px;
-  --r-popover: 12px;
+  --r-1: 5px;
+  --r-2: 9px;
+  --r-3: 14px;
+  --r-popover: 9px;
   --r-row: 6px;
   --r-pill: 999px;
-  --r-composer: 18px;           /* measured: the composer card's radius */
-
-  /* ── spacing: 4px rhythm ─────────────────────────────────────────────── */
+  --r-composer: 14px;
   --s-1: 4px;
   --s-2: 8px;
   --s-3: 12px;
   --s-4: 16px;
   --s-6: 24px;
   --s-8: 32px;
-
-  /* ── measured shell geometry ─────────────────────────────────────────── */
-  --w-sidebar: 280px;           /* measured: the hairline sits at x=279 */
-  --h-row: 30px;                /* measured: selected plate 249×30 at x=13 */
-  --pad-row: 10px;
-  --w-content: 760px;           /* the conversation column */
-  /* 右栏（第三列）：足以放下文件树路径、DIFF 行与终端输出。
-   * 主区在 1200px 以下保持可读，所以中等窗口用窄值。 */
+  --w-sidebar: 280px;
+  --h-row: 36px;
+  --pad-row: 12px;
+  --w-content: 780px;
   --w-panel: 340px;
   --w-panel-narrow: 300px;
 
-  /* ── motion: one value per role ──────────────────────────────────────── */
-  --d-instant: 80ms;
+  --d-instant: 60ms;
   --d-feedback: 120ms;
-  --d-reveal: 120ms;
-  --d-surface: 150ms;
+  --d-reveal: 160ms;
+  --d-surface: 180ms;
   --d-exit: 120ms;
-  --d-enter: 320ms;
-  --d-open: 250ms;
-  --e-standard: ease;
-  --e-out: ease-out;
-  --e-enter: cubic-bezier(.34, 1.3, .64, 1);
+  --d-enter: 280ms;
+  --d-open: 240ms;
+  --e-standard: cubic-bezier(.2, .7, .3, 1);
+  --e-out: cubic-bezier(.16, 1, .3, 1);
+  --e-enter: cubic-bezier(.22, 1.15, .36, 1);
   --e-settle: cubic-bezier(.22, 1, .36, 1);
-
-  /* ── layers ──────────────────────────────────────────────────────────── */
   --z-control: 10;
   --z-sticky: 20;
   --z-popover: 60;
   --z-overlay: 100;
 }
 
-/* ── dark: measured ────────────────────────────────────────────────────── */
 :root[data-theme="dark"] {
   color-scheme: dark;
-
-  --c-canvas: #141413;
-  --c-surface-1: #1c1b1a;       /* raised one step above the canvas */
-  --c-surface-2: #242320;
-  --c-surface-3: #2d2c29;       /* measured: card / table head */
-  --c-overlay: #1c1b1a;
-  --c-inset: #0f0e0d;
-  --c-card: #1c1b1a;
-  --c-table-head: #2d2c29;
-  --c-hover-plate: #262626;
-  --c-selected: #262626;        /* measured */
-  --c-chip: #1c1b1a;
-  --c-sidebar: #141413;
-
-  --c-ink: #fdfdfd;
-  --c-ink-2: #c9c7c2;
-  --c-ink-3: #a8a5a0;
-  --c-ink-4: #8f8c87;
-  --c-canvas-ink: #e6e5e1;
-
-  /* dark edges are a highlight, not a contour */
-  --c-border-1: #262626;        /* measured */
-  --c-border-2: #303030;
-  --c-border-3: #444340;
-  --c-divider: rgba(255, 255, 255, .07);
-
-  --c-accent-hover: #e08d6f;
-  --c-accent-active: rgba(217, 119, 87, .30);
-  --c-accent-tint: #2e211d;
-  --c-on-accent: #141413;
-
-  --c-bubble: #242320;
-
-  --c-data-ink: #6aa2ff;
-  --c-data-0: #6aa2ff;
-  --c-data-1: #ff9b55;
-  --c-data-2: #45c98c;
-  --c-data-3: #ac8cf7;
-  --c-data-4: #3dc6dc;
-  --c-data-5: #f77cb2;
-  --c-data-6: #f4c445;
-  --c-data-7: #ff7b78;
-  --c-data-8: #a1d45a;
-  --c-data-9: #a6acb8;
-
-  --c-status-ok: #45c98c;
-  --c-status-bad: #ff7b78;
+  --c-accent: #e08263;
+  --c-canvas: #171614;
+  --c-text: #efece3;
+  --c-link: #e89a80;
+  --c-code: #ded8ca;
+  --c-surface-1: #24221e;
+  --c-surface-2: #2b2823;
+  --c-surface-3: #343027;
+  --c-overlay: #24221e;
+  --c-inset: #141310;
+  --c-card: #24221e;
+  --c-table-head: #2b2823;
+  --c-hover-plate: #302d27;
+  --c-selected: #3a332a;
+  --c-chip: #2b2823;
+  --c-sidebar: #1e1c19;
+  --c-ink: #efece3;
+  --c-ink-2: #c4bdae;
+  --c-ink-3: #a99f90;
+  --c-ink-4: #a29889;
+  --c-canvas-ink: #ded8ca;
+  --c-border-1: #3a352d;
+  --c-border-2: #484136;
+  --c-border-3: #726655;
+  --c-divider: rgba(239, 236, 227, .09);
+  --c-accent-hover: #eb997c;
+  --c-accent-active: rgba(224, 130, 99, .22);
+  --c-accent-tint: #3a2821;
+  --c-on-accent: #201a16;
+  --c-focus: #eb997c;
+  --c-scrim: rgba(0, 0, 0, .6);
+  --shadow-surface: 0 8px 24px -16px rgba(0, 0, 0, .6), 0 1px 3px rgba(0, 0, 0, .18);
+  --shadow-overlay: 0 24px 72px -24px rgba(0, 0, 0, .7);
+  --c-bubble: #302b24;
+  --c-data-ink: #e08263;
+  --c-data-0: #90b2d1;
+  --c-data-1: #dca66e;
+  --c-data-2: #85bc92;
+  --c-data-3: #baa3d6;
+  --c-data-4: #87bfc4;
+  --c-data-5: #cf96ac;
+  --c-data-6: #d9bf70;
+  --c-data-7: #e78e80;
+  --c-data-8: #b2bf88;
+  --c-data-9: #b6afa2;
+  --c-status-running: #e08263;
+  --c-status-awaiting: #ddaf59;
+  --c-status-unread: #e08263;
+  --c-status-ok: #8bbd94;
+  --c-status-bad: #ed968b;
 }

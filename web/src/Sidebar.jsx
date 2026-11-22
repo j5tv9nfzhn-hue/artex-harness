@@ -4,21 +4,18 @@ import { formatDistanceToNowStrict, isThisWeek, isToday, isYesterday } from "dat
 import { zhCN } from "date-fns/locale";
 import {
   Archive, Bell, Copy, Info, LogOut, MoreHorizontal, PanelLeftClose, PanelLeftOpen,
-  Pencil, Pin, Plus, Search, Settings, ShieldAlert, SlidersHorizontal, FolderPlus,
+  Pencil, Pin, Plus, Search, Settings, ShieldAlert, SlidersHorizontal, FolderPlus, X,
 } from "lucide-react";
 import { Avatar, Badge, Box, Button, ContextMenu, Dialog, DropdownMenu, Flex, IconButton, Separator, BrandMark, Text, TextField, Tooltip } from "./ui.jsx";
-import { authHeaders, authedFetch, errorText } from "./lib/auth.js";
+import { assertOk, authHeaders, authedFetch, errorText } from "./lib/auth.js";
+import ConversationHistoryRow from "./ConversationHistoryRow.jsx";
+import { conversationGroups } from "./lib/conversations.js";
 
-/* 会话列表。
- *
- * 几何取自参考产品的截图：列宽 280px（分隔线落在 x=279）、行高 30px、6px 圆角、
- * 10px 内边距、13px 字；选中的行是 #e7e7e5 的实心板。分组标题 11px、字重 500、
- * 颜色比正文低两档。行首是一个 6px 的空心圆环——当前行才填实。
- *
- * 列表虚拟化：113 条会话也只渲染可见的十几行（@tanstack/react-virtual）。 */
+/* Virtualized workspace navigation. Desktop collapse is persisted separately
+ * from the mobile overlay, so opening the drawer always shows full labels. */
 
-const ROW_H = 30;
-const HEAD_H = 28;
+const ROW_H = 36;
+const HEAD_H = 32;
 
 /** 分组：今天 / 昨天 / 本周 / 更早。 */
 function groupOf(t) {
@@ -59,7 +56,7 @@ const statusColor = (s) =>
 
 export default function Sidebar({
   tasks, legacy = [], taskId, convs = [], convId, onPickConv, onPick, onNew, onPalette,
-  onFilter, profiles = [], version, toast, onReload, onOpenSettings, onLogout,
+  onFilter, profiles = [], version, toast, onReload, onOpenSettings, onLogout, onConversationChange, onConversationFork,
 }) {
   const [hover, setHover] = useState(null);
   const [about, setAbout] = useState(false);
@@ -68,8 +65,56 @@ export default function Sidebar({
   const [notif, setNotif] = useState(false);
   const [renaming, setRenaming] = useState(null);
   const [newName, setNewName] = useState("");
+  const [showArchived, setShowArchived] = useState(false);
+  const conversationSections = useMemo(() => conversationGroups(convs, showArchived), [convs, showArchived]);
   useEffect(() => { try { localStorage.setItem("artex.rail", collapsed ? "collapsed" : "open"); } catch { /* ignore */ } }, [collapsed]);
   const scrollRef = useRef(null);
+  const railRef = useRef(null);
+  const [mobileOpen, setMobileOpen] = useState(false);
+  const railCollapsed = collapsed && !mobileOpen;
+  const pickTask = (id) => { onPick?.(id); setMobileOpen(false); };
+  const pickConv = (id) => { onPickConv?.(id); setMobileOpen(false); };
+  const newConversation = () => { onNew?.(); setMobileOpen(false); };
+
+  useEffect(() => {
+    const media = window.matchMedia("(max-width: 900px)");
+    const toggle = () => { if (media.matches) setMobileOpen((open) => !open); };
+    const resize = () => { if (!media.matches) setMobileOpen(false); };
+    window.addEventListener("artex:sidebar-toggle", toggle);
+    media.addEventListener("change", resize);
+    return () => {
+      window.removeEventListener("artex:sidebar-toggle", toggle);
+      media.removeEventListener("change", resize);
+    };
+  }, []);
+
+  useEffect(() => {
+    if (!mobileOpen) return;
+    const previousFocus = document.activeElement;
+    const rail = railRef.current;
+    const mainSurfaces = [...rail.parentElement.children].filter((el) =>
+      el.matches(".main, .subpanel, .statusbar"));
+    const previousInert = mainSurfaces.map((el) => el.inert);
+    mainSurfaces.forEach((el) => { el.inert = true; });
+    rail.querySelector(".rail-mobile-close")?.focus();
+    const onKey = (event) => {
+      // Portaled settings and menus own their keyboard handling while open.
+      if (document.querySelector('[role="dialog"], [role="menu"], [role="listbox"]')) return;
+      if (event.key === "Escape") { event.preventDefault(); setMobileOpen(false); }
+      if (event.key !== "Tab") return;
+      const controls = [...rail.querySelectorAll('button:not(:disabled), [tabindex="0"], input:not(:disabled)')]
+        .filter((el) => el.getClientRects().length);
+      const first = controls[0], last = controls[controls.length - 1];
+      if (event.shiftKey && document.activeElement === first) { event.preventDefault(); last?.focus(); }
+      else if (!event.shiftKey && document.activeElement === last) { event.preventDefault(); first?.focus(); }
+    };
+    document.addEventListener("keydown", onKey);
+    return () => {
+      document.removeEventListener("keydown", onKey);
+      mainSurfaces.forEach((el, i) => { el.inert = previousInert[i]; });
+      if (previousFocus?.isConnected) previousFocus.focus();
+    };
+  }, [mobileOpen]);
 
   const loadPending = useCallback(async () => {
     try {
@@ -105,57 +150,28 @@ export default function Sidebar({
     onReload?.();
   }
 
-  /* Flat list: group header, then its rows. Pinned tasks lead.
-   *
-   * 会话按工作目录分两大区（3.28，Julie 要求区分清楚）：
-   *   工作目录 —— 选过工作目录的会话（project_dir 非空），按目录再分组，
-   *     目录头就是完整路径；一个目录同一时间只会有一个活任务
-   *     （projectGuard），所以每组通常只有一行。
-   *   默认目录 —— 没选过工作目录的会话（project_dir 为空），各自用任务
-   *     自有目录 <数据目录>/tasks/<id>；区内沿用原来的日期分组。
-   * 两区的行都有右键菜单（行内的 ContextMenu，与 "…" 下拉菜单同款操作）。 */
+  /* Flat list: pinned first, then recency. Directory choice is not part of this UI;
+   * every run uses its own task-owned directory. The legacy pipeline stays separate. */
   const flat = useMemo(() => {
     const out = [];
-    // 对话（无 goal 的那条产品线）也要在侧栏有一行。
-    // 之前 `convs` 只用来算高亮、从不进列表：新建对话后标签是内存态，
-    // 一旦刷新，已存在的对话在界面上就再也打不开了（接口一直有返回）。
-    if (convs.length) {
-      out.push({ kind: "sechead", key: "h-conv", label: "对话", count: convs.length });
-      for (const c of convs) out.push({ kind: "conv", key: "c-" + c.id, conv: c });
+    if (conversationSections.visible.length) {
+      out.push({ kind: "sechead", key: "h-conv", label: "对话", count: conversationSections.visible.length });
+      for (const c of conversationSections.visible) out.push({ kind: "conv", key: "c-" + c.id, conv: c });
     }
-    const dirTasks = tasks.filter((t) => (t.project_dir || "").trim() !== "");
-    const defaultTasks = tasks.filter((t) => (t.project_dir || "").trim() === "");
-    if (dirTasks.length) {
-      out.push({ kind: "sechead", key: "h-dir", label: "工作目录", count: dirTasks.length, title: "选过工作目录的会话，按目录分组" });
-      const byDir = new Map();
-      for (const t of dirTasks) {
-        const d = t.project_dir;
-        if (!byDir.has(d)) byDir.set(d, []);
-        byDir.get(d).push(t);
-      }
-      const dirGroups = [...byDir.entries()].sort(([, a], [, b]) => {
-        const pa = a.some((t) => t.pinned) ? 1 : 0;
-        const pb = b.some((t) => t.pinned) ? 1 : 0;
-        if (pb !== pa) return pb - pa;
-        return Math.max(...b.map(activityTs)) - Math.max(...a.map(activityTs));
-      });
-      for (const [dir, list] of dirGroups) {
-        out.push({ kind: "dirhead", key: "h-dir-" + dir, label: dir, count: list.length, title: dir });
-        const sorted = [...list].sort((a, b) => (b.pinned ? 1 : 0) - (a.pinned ? 1 : 0) || activityTs(b) - activityTs(a));
-        for (const t of sorted) out.push({ kind: "task", key: "t-" + t.id, task: t });
-      }
+    if (conversationSections.archived.length) {
+      out.push({ kind: "sechead", key: "h-archived-conv", label: "已归档对话", count: conversationSections.archived.length });
+      for (const c of conversationSections.archived) out.push({ kind: "conv", key: "c-" + c.id, conv: c });
     }
-    if (defaultTasks.length) {
-      out.push({ kind: "sechead", key: "h-default", label: "默认目录", count: defaultTasks.length, title: "没选过工作目录的会话，各自用任务自有目录" });
-      const sorted = [...defaultTasks].sort((a, b) => (b.pinned ? 1 : 0) - (a.pinned ? 1 : 0));
+    if (tasks.length) {
+      out.push({ kind: "sechead", key: "h-runs", label: "HARNESS 运行", count: tasks.length });
+      const sorted = [...tasks].sort((a, b) => (b.pinned ? 1 : 0) - (a.pinned ? 1 : 0) || activityTs(b) - activityTs(a));
       const groups = new Map();
       for (const t of sorted) {
         const g = t.pinned ? "置顶" : groupOf(t);
         if (!groups.has(g)) groups.set(g, []);
         groups.get(g).push(t);
       }
-      const order = ["置顶", "今天", "昨天", "本周", "更早"];
-      for (const g of order) {
+      for (const g of ["置顶", "今天", "昨天", "本周", "更早"]) {
         const list = groups.get(g);
         if (!list?.length) continue;
         out.push({ kind: "head", key: "h-" + g, label: g, count: list.length });
@@ -167,22 +183,25 @@ export default function Sidebar({
       for (const t of legacy) out.push({ kind: "task", key: "t-" + t.id, task: t, legacy: true });
     }
     return out;
-  }, [tasks, legacy, convs]);
+  }, [tasks, legacy, conversationSections]);
 
   const virt = useVirtualizer({
     count: flat.length,
     getScrollElement: () => scrollRef.current,
     estimateSize: (i) => (flat[i].kind === "task" || flat[i].kind === "conv" ? ROW_H : HEAD_H),
     overscan: 12,
+    getItemKey: i => flat[i]?.key ?? i,
   });
 
   const activeConv = convs.find((c) => String(c.id) === String(convId));
 
   return (
-    <aside className={"rail" + (collapsed ? " collapsed" : "")}>
+    <>
+    {mobileOpen ? <button type="button" className="rail-scrim" aria-label="关闭侧栏遮罩" tabIndex={-1} onClick={() => setMobileOpen(false)} /> : null}
+    <aside ref={railRef} aria-label="会话导航" className={"rail" + (railCollapsed ? " collapsed" : "") + (mobileOpen ? " rail--mobile-open" : "")}>
       {/* Brand row: the artex-harness mark + serif wordmark. Collapsed keeps only the mark. */}
       <div className="rail-head">
-        {collapsed ? (
+        {railCollapsed ? (
           <Tooltip content="展开侧栏" side="right">
             <IconButton size="1" aria-label="展开侧栏" onClick={() => setCollapsed(false)}>
               <PanelLeftOpen size={15} />
@@ -196,40 +215,46 @@ export default function Sidebar({
                 <IconButton size="1" aria-label="命令面板" onClick={onPalette}><Search size={14} /></IconButton>
               </Tooltip>
               <Tooltip content="收起侧栏">
-                <IconButton size="1" aria-label="收起侧栏" onClick={() => setCollapsed(true)}><PanelLeftClose size={14} /></IconButton>
+                <IconButton className="rail-desktop-collapse" size="1" aria-label="收起侧栏" onClick={() => setCollapsed(true)}><PanelLeftClose size={14} /></IconButton>
               </Tooltip>
+              <IconButton className="rail-mobile-close" aria-label="关闭侧栏" onClick={() => setMobileOpen(false)}><X size={18} /></IconButton>
             </Box>
           </>
         )}
       </div>
 
       {/* New conversation: the reference's circular plus chip on a full-width row. */}
-      {collapsed ? (
+      {railCollapsed ? (
         <Box px="2" pb="2" style={{ display: "flex", justifyContent: "center" }}>
           <Tooltip content="新建对话">
-            <IconButton variant="soft" aria-label="新建对话" onClick={onNew}><Plus size={15} /></IconButton>
+            <IconButton variant="soft" aria-label="新建对话" onClick={newConversation}><Plus size={15} /></IconButton>
           </Tooltip>
         </Box>
       ) : (
-        <button className="new-row" onClick={onNew}>
+        <button type="button" className="new-row" onClick={newConversation}>
           <span className="plus-chip"><Plus size={13} /></span>
           新对话
         </button>
       )}
 
-      {/* The workspace section: label + its two quiet actions, then the list. */}
-      {!collapsed ? (
+      {/* Session section: label + its two quiet actions, then the list. */}
+      {!railCollapsed ? (
         <div className="group-head" style={{ paddingTop: 18 }}>
-          工作区
+          会话
           <span className="group-actions">
             <Tooltip content="筛选">
               <IconButton size="1" aria-label="筛选" onClick={onFilter}><SlidersHorizontal size={12} /></IconButton>
             </Tooltip>
             <Tooltip content="新建任务（带目标）">
-              <IconButton size="1" aria-label="新建任务" onClick={() => onNew?.()}><FolderPlus size={12} /></IconButton>
+              <IconButton size="1" aria-label="新建任务" onClick={newConversation}><FolderPlus size={12} /></IconButton>
             </Tooltip>
           </span>
         </div>
+      ) : null}
+      {!railCollapsed && (conversationSections.archivedCount > 0 || showArchived) ? (
+        <button type="button" className="rail-archive-toggle" aria-pressed={showArchived} onClick={() => setShowArchived(value => !value)}>
+          <Archive size={13} />{showArchived ? "隐藏已归档" : "查看已归档"} ({conversationSections.archivedCount})
+        </button>
       ) : null}
 
       <div ref={scrollRef} className="ui-scroll" style={{ flex: 1, minHeight: 0, position: "relative" }}>
@@ -253,24 +278,10 @@ export default function Sidebar({
             const t = item.task;
             if (item.kind === "conv") {
               const c = item.conv;
-              const convActive = String(c.id) === String(convId);
-              return (
-                <div key={item.key} style={style}
-                     className={"row" + (convActive ? " active" : "")}
-                     role="button" tabIndex={0}
-                     aria-label={collapsed ? (c.title || "对话 " + c.id) : undefined}
-                     title={collapsed ? (c.title || "对话 " + c.id) : undefined}
-                     onClick={() => onPickConv?.(String(c.id))}
-                     onKeyDown={(e) => { if (e.key === "Enter") onPickConv?.(String(c.id)); }}>
-                  <span className="dot" style={{ color: c.running ? "var(--c-status-running)" : "var(--c-ink-4)" }} />
-                  {collapsed ? null : <span className="row-title">{c.title || "新对话"}</span>}
-                  {collapsed ? null : (
-                    <span className="row-tail">
-                      <span className="row-time">{relTime({ created_at: c.updated_at || c.created_at })}</span>
-                    </span>
-                  )}
-                </div>
-              );
+              return <ConversationHistoryRow key={item.key} conversation={c} style={style}
+                active={String(c.id) === String(convId)} collapsed={railCollapsed}
+                time={relTime({ created_at: c.updated_at || c.created_at })} onPick={pickConv}
+                onChange={onConversationChange} onFork={branch => { onConversationFork?.(branch); setMobileOpen(false); }} />;
             }
             const active = String(t.id) === String(taskId);
             const isHover = hover === t.id;
@@ -279,18 +290,19 @@ export default function Sidebar({
                 <ContextMenu.Trigger>
                   <div style={style}
                        className={"row" + (active ? " active" : "")}
-                       title={collapsed ? (t.name || t.goal || t.description || "task " + t.id) : undefined}
-                       aria-label={collapsed ? (t.name || t.goal || t.description || "task " + t.id) : undefined}
+                       title={t.name || t.goal || t.description || "task " + t.id}
+                       aria-label={railCollapsed ? (t.name || t.goal || t.description || "task " + t.id) : undefined}
+                       aria-current={active ? "page" : undefined}
                        onMouseEnter={() => setHover(t.id)}
                        onMouseLeave={() => setHover((h) => (h === t.id ? null : h))}
-                       onClick={() => onPick(String(t.id))}
+                       onClick={() => pickTask(String(t.id))}
                        role="button" tabIndex={0}
-                       onKeyDown={(e) => { if (e.key === "Enter") onPick(String(t.id)); }}>
+                       onKeyDown={(e) => { if (e.target === e.currentTarget && (e.key === "Enter" || e.key === " ")) { e.preventDefault(); pickTask(String(t.id)); } }}>
                     <span className="dot" style={{ color: statusColor(t.status) }} />
-                    {collapsed ? null : (
+                    {railCollapsed ? null : (
                       <span className="row-title">{t.name || t.goal || t.description || "task " + t.id}</span>
                     )}
-                    {collapsed ? null : (
+                    {railCollapsed ? null : (
                       <span className="row-tail">
                         {isHover || active ? (
                           <DropdownMenu.Root>
@@ -300,7 +312,7 @@ export default function Sidebar({
                               </IconButton>
                             </DropdownMenu.Trigger>
                             <DropdownMenu.Content align="end">
-                              <DropdownMenu.Item onSelect={() => onPick(String(t.id))}>打开</DropdownMenu.Item>
+                              <DropdownMenu.Item onSelect={() => pickTask(String(t.id))}>打开</DropdownMenu.Item>
                               <DropdownMenu.Item onSelect={() => navigator.clipboard?.writeText(String(t.id))}>
                                 <Copy size={12} /> 复制 ID #{t.id}
                               </DropdownMenu.Item>
@@ -311,11 +323,11 @@ export default function Sidebar({
                                 <Pencil size={12} /> 重命名
                               </DropdownMenu.Item>
                               <DropdownMenu.Separator />
-                              <DropdownMenu.Item onSelect={() => authedFetch(`/api/tasks/${encodeURIComponent(t.id)}/archive`, { method: "POST", credentials: "include", headers: authHeaders() }).then(() => onReload?.()).catch((e) => toast.error(e.message))}>
+                              <DropdownMenu.Item onSelect={() => authedFetch(`/api/tasks/${encodeURIComponent(t.id)}/archive`, { method: "POST", credentials: "include", headers: authHeaders() }).then((r) => assertOk(r, "归档失败")).then(() => onReload?.()).catch((e) => toast.error(e.message))}>
                                 <Archive size={12} /> 归档
                               </DropdownMenu.Item>
                               <DropdownMenu.Item color="red"
-                                                 onSelect={() => authedFetch(`/api/tasks/${encodeURIComponent(t.id)}`, { method: "DELETE", credentials: "include", headers: authHeaders() }).then(() => onReload?.()).catch((e) => toast.error(e.message))}>
+                                                 onSelect={() => authedFetch(`/api/tasks/${encodeURIComponent(t.id)}`, { method: "DELETE", credentials: "include", headers: authHeaders() }).then((r) => assertOk(r, "删除失败")).then(() => onReload?.()).catch((e) => toast.error(e.message))}>
                                 删除
                               </DropdownMenu.Item>
                             </DropdownMenu.Content>
@@ -339,18 +351,18 @@ export default function Sidebar({
                   </div>
                 </ContextMenu.Trigger>
                 <ContextMenu.Content>
-                  <ContextMenu.Item onSelect={() => onPick(String(t.id))}>打开</ContextMenu.Item>
+                  <ContextMenu.Item onSelect={() => pickTask(String(t.id))}>打开</ContextMenu.Item>
                   <ContextMenu.Item onSelect={() => navigator.clipboard?.writeText(String(t.id))}>复制 ID</ContextMenu.Item>
                   <ContextMenu.Item onSelect={() => patchTask(t.id, { pinned: !t.pinned }).catch((e) => toast.error(e.message))}>
                     {t.pinned ? "取消置顶" : "置顶"}
                   </ContextMenu.Item>
                   <ContextMenu.Item onSelect={() => { setRenaming(t); setNewName(t.name || ""); }}>重命名</ContextMenu.Item>
                   <ContextMenu.Separator />
-                  <ContextMenu.Item onSelect={() => authedFetch(`/api/tasks/${encodeURIComponent(t.id)}/archive`, { method: "POST", credentials: "include", headers: authHeaders() }).then(() => onReload?.()).catch((e) => toast.error(e.message))}>
+                                  <ContextMenu.Item onSelect={() => authedFetch(`/api/tasks/${encodeURIComponent(t.id)}/archive`, { method: "POST", credentials: "include", headers: authHeaders() }).then((r) => assertOk(r, "归档失败")).then(() => onReload?.()).catch((e) => toast.error(e.message))}>
                     归档
                   </ContextMenu.Item>
                   <ContextMenu.Item color="red"
-                                   onSelect={() => authedFetch(`/api/tasks/${encodeURIComponent(t.id)}`, { method: "DELETE", credentials: "include", headers: authHeaders() }).then(() => onReload?.()).catch((e) => toast.error(e.message))}>
+                                                   onSelect={() => authedFetch(`/api/tasks/${encodeURIComponent(t.id)}`, { method: "DELETE", credentials: "include", headers: authHeaders() }).then((r) => assertOk(r, "删除失败")).then(() => onReload?.()).catch((e) => toast.error(e.message))}>
                     删除
                   </ContextMenu.Item>
                 </ContextMenu.Content>
@@ -362,44 +374,44 @@ export default function Sidebar({
 
       {/* Foot: the account row, and the pending-approval bell beside it. */}
       <div className="rail-foot">
-        {collapsed ? (
-          <div style={{ display: "flex", flexDirection: "column", alignItems: "center", gap: 6, padding: "8px 0" }}>
+        {railCollapsed ? (
+          <div className="rail-foot-row rail-foot-row--collapsed">
             <Tooltip content={pending.length ? `${pending.length} 个待审批` : "没有待审批"} side="right">
               <IconButton size="1" aria-label="通知" onClick={() => setNotif(true)}>
                 <span style={{ position: "relative", display: "inline-flex" }}>
-                  <Bell size={14} />
+                  <Bell size={18} />
                   {pending.length ? <span className="notif-dot">{pending.length > 9 ? "9+" : pending.length}</span> : null}
                 </span>
               </IconButton>
             </Tooltip>
             <Tooltip content="设置" side="right">
-              <IconButton size="1" aria-label="设置" onClick={() => onOpenSettings?.()}><Settings size={14} /></IconButton>
+              <IconButton size="1" aria-label="设置" onClick={() => onOpenSettings?.()}><Settings size={18} /></IconButton>
             </Tooltip>
             <button className="avatar-btn" aria-label="账户与菜单" onClick={() => setAbout(true)}>
               <Avatar fallback="A" />
             </button>
           </div>
         ) : (
-          <div style={{ display: "flex", alignItems: "center", gap: 8, padding: "8px 10px" }}>
+          <div className="rail-foot-row">
             <button className="avatar-btn" aria-label="账户与菜单" onClick={() => setAbout(true)}>
               <Avatar fallback="A" />
             </button>
             <Box style={{ minWidth: 0, flex: 1 }}>
-              <div style={{ fontSize: 12, fontWeight: 500, lineHeight: 1.2 }}>artex-harness</div>
-              <div style={{ fontSize: 10, color: "var(--c-ink-4)", lineHeight: 1.3 }}>
+              <div className="rail-account-name">artex-harness</div>
+              <div className="rail-account-version">
                 {version ? "v" + version : "本地"}
               </div>
             </Box>
             <Tooltip content={pending.length ? `${pending.length} 个待审批` : "没有待审批"}>
               <IconButton size="1" aria-label="通知" onClick={() => setNotif(true)}>
                 <span style={{ position: "relative", display: "inline-flex" }}>
-                  <Bell size={14} />
+                  <Bell size={18} />
                   {pending.length ? <span className="notif-dot">{pending.length > 9 ? "9+" : pending.length}</span> : null}
                 </span>
               </IconButton>
             </Tooltip>
             <Tooltip content="设置">
-              <IconButton size="1" aria-label="设置" onClick={() => onOpenSettings?.()}><Settings size={14} /></IconButton>
+              <IconButton size="1" aria-label="设置" onClick={() => onOpenSettings?.()}><Settings size={18} /></IconButton>
             </Tooltip>
           </div>
         )}
@@ -469,5 +481,6 @@ export default function Sidebar({
         </Dialog.Content>
       </Dialog.Root>
     </aside>
+    </>
   );
 }

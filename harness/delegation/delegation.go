@@ -512,6 +512,41 @@ func (r *Registry) Summary() map[Status]int {
 	return out
 }
 
+// RunningCount reports how many delegations are still live. Shutdown uses it as
+// part of the drain condition: a detached subagent outlives its parent turn, so
+// waiting only for the parent's LLM call would let it keep writing after exit.
+func (r *Registry) RunningCount() int {
+	r.mu.Lock()
+	defer r.mu.Unlock()
+	n := 0
+	for _, e := range r.entries {
+		if !e.rec.Status.Terminal() {
+			n++
+		}
+	}
+	return n
+}
+
+// KillAll cancels every live delegation in this registry. Called after the
+// bounded shutdown drain expires; returning the count makes the log actionable.
+func (r *Registry) KillAll() int {
+	r.mu.Lock()
+	ids := make([]string, 0)
+	for id, e := range r.entries {
+		if !e.rec.Status.Terminal() {
+			ids = append(ids, id)
+		}
+	}
+	r.mu.Unlock()
+	killed := 0
+	for _, id := range ids {
+		if r.Kill(id) {
+			killed++
+		}
+	}
+	return killed
+}
+
 // Global is a process-wide map of taskID → Registry, so the HTTP layer and the
 // agent runtime (which are different objects) see the same delegations.
 var Global = &global{regs: map[string]*Registry{}}
@@ -558,6 +593,38 @@ func (g *global) SweepAll(now time.Time, olderThan time.Duration) int {
 		removed += r.Sweep(now, olderThan).Reclaimed
 	}
 	return removed
+}
+
+// RunningCount sums live delegations across every task registry.
+func (g *global) RunningCount() int {
+	g.mu.Lock()
+	regs := make([]*Registry, 0, len(g.regs))
+	for _, r := range g.regs {
+		regs = append(regs, r)
+	}
+	g.mu.Unlock()
+	n := 0
+	for _, r := range regs {
+		n += r.RunningCount()
+	}
+	return n
+}
+
+// KillAll cancels every live delegation on process shutdown. Parent cancellation
+// deliberately does not reach detached subagents, so this is the only reliable
+// way to stop them once the drain window is over.
+func (g *global) KillAll() int {
+	g.mu.Lock()
+	regs := make([]*Registry, 0, len(g.regs))
+	for _, r := range g.regs {
+		regs = append(regs, r)
+	}
+	g.mu.Unlock()
+	killed := 0
+	for _, r := range regs {
+		killed += r.KillAll()
+	}
+	return killed
 }
 
 // Drop removes a task's registry (task deleted / shutdown).

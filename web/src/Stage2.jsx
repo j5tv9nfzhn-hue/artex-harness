@@ -12,6 +12,7 @@
 //   POST /api/traffic/replay              {exchange_id, task_id} -> {reproduced, status, original_status, note, curl}
 //   GET  /api/report/pentest?task=        text/markdown
 import { useCallback, useEffect, useState } from "react";
+import ThemeSelect from "./ThemeSelect.jsx";
 import { Badge, Box, Button, Code, Flex, IconButton, ScrollArea, Text, TextField as RTextField } from "./ui.jsx";
 import { CheckCircle2, Copy, Download, Play, RefreshCw, XCircle } from "lucide-react";
 import Markdown from "react-markdown";
@@ -230,14 +231,10 @@ export function TrafficPanel({ taskId }) {
       <Box px="3" py="2">
         <Flex gap="2" mb="2" wrap="wrap" align="center">
           <RTextField.Root size="1" placeholder="host 过滤" value={host} onChange={(e) => setHost(e.target.value)} style={{ width: 130 }} />
-          <select value={method} onChange={(e) => setMethod(e.target.value)} className="traffic-select" aria-label="方法过滤">
-            <option value="">全部方法</option>
-            {["GET", "POST", "PUT", "PATCH", "DELETE"].map((m) => <option key={m} value={m}>{m}</option>)}
-          </select>
-          <select value={status} onChange={(e) => setStatus(e.target.value)} className="traffic-select" aria-label="状态过滤">
-            <option value="">全部状态</option>
-            {["2xx", "3xx", "4xx", "5xx"].map((s) => <option key={s} value={s}>{s}</option>)}
-          </select>
+          <ThemeSelect value={method} onValueChange={setMethod} className="traffic-select" aria-label="方法过滤"
+            options={[{ value: "", label: "全部方法" }, ...["GET", "POST", "PUT", "PATCH", "DELETE"].map(value => ({ value, label: value }))]} />
+          <ThemeSelect value={status} onValueChange={setStatus} className="traffic-select" aria-label="状态过滤"
+            options={[{ value: "", label: "全部状态" }, ...["2xx", "3xx", "4xx", "5xx"].map(value => ({ value, label: value }))]} />
           <RTextField.Root size="1" placeholder="搜索 URL / 内容" value={q} onChange={(e) => setQ(e.target.value)} style={{ width: 130 }} />
           <Button size="1" variant="soft" onClick={() => load(0)} disabled={busy}>筛选</Button>
           <Box style={{ marginLeft: "auto" }} />

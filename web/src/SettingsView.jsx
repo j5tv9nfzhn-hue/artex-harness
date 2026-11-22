@@ -1,6 +1,10 @@
 import { authedFetch, errorText } from "./lib/auth.js";
+import { requestJSON } from "./lib/request.js";
+import { ConnectionNotice } from "./WorkspaceFeedback.jsx";
+import { ProviderDialog, EditProviderDialog, EditModelDialog } from "./ModelProviderPanels.jsx";
+import { formatLabel as fmtLabel, groupProviders, providerLabel } from "./lib/providers.js";
 import { useEffect, useState } from "react";import { Badge, Box, Button, Card, Checkbox, Code, Flex, Heading, IconButton, ScrollArea, Separator, Dialog, Select, Switch, Table, Text, TextArea, TextField, Tooltip } from "./ui.jsx";
-import { ArrowLeft, ArrowUpCircle, Check, Cpu, FileText, KeyRound, Palette, Pencil, Plug, Plus, RefreshCw, Shield, SlidersHorizontal, Sparkles, Terminal, Trash2, Wand2 } from "lucide-react";
+import { ArrowLeft, ArrowUpCircle, Check, Cpu, FileText, KeyRound, Palette, Pencil, Plug, Plus, RefreshCw, Shield, SlidersHorizontal, Sparkles, Terminal, Trash2 } from "lucide-react";
 
 /* 设置：与 DSH 相同的形态——打开后【左侧栏变成设置导航】，主区显示该分区的表单。
  * 不是弹窗、不是上下堆叠卡片、不是弹窗内的 tab。
@@ -25,9 +29,7 @@ import { ArrowLeft, ArrowUpCircle, Check, Cpu, FileText, KeyRound, Palette, Penc
 
 // 统一走 lib/auth.js：token 键与请求重试都由那一处决定（此前这里只读单个键，
 // 与 api 层的键不一致时设置页的请求会全部 401）。
-const jfetch = (p, o = {}) =>
-  authedFetch(p, { credentials: "include", ...o, headers: { ...(o.body ? { "Content-Type": "application/json" } : {}) } })
-    .then(async (r) => { if (!r.ok) throw new Error(await errorText(r)); return r.headers.get("content-type")?.includes("json") ? r.json() : null; });
+const jfetch = requestJSON;
 
 const SECTIONS = [
   { id: "models", label: "供应商与模型", icon: Cpu },
@@ -53,20 +55,36 @@ export default function SettingsView({ open, onOpenChange, initialSection, appea
   const [rules, setRules] = useState([]);
   const [logs, setLogs] = useState([]);
   const [err, setErr] = useState("");
+  const [loadError, setLoadError] = useState("");
+  const [settingsLoading, setSettingsLoading] = useState(false);
+  const [loadTick, setLoadTick] = useState(0);
   const [addProvider, setAddProvider] = useState(false);   // 新增供应商
   const [addModelFor, setAddModelFor] = useState(null);     // 给某供应商加模型
   const [editProvider, setEditProvider] = useState(null);   // 编辑供应商端点
   const [editModel, setEditModel] = useState(null);         // 编辑模型参数
 
   useEffect(() => {
-    jfetch("/api/llm/profiles").then((d) => setProfiles(Array.isArray(d) ? d : d.profiles || [])).catch((e) => setErr(e.message));
-    jfetch("/api/mcp").then((d) => setMcps(Array.isArray(d) ? d : d.servers || [])).catch(() => {});
-    jfetch("/api/skills").then((d) => setSkills(Array.isArray(d) ? d : d.skills || [])).catch(() => {});
-    jfetch("/api/intercept/rules").then((d) => setRules(Array.isArray(d) ? d : d.rules || [])).catch(() => {});
-  }, []);
-  useEffect(() => {
-    if (section === "logs" && !logs.length) jfetch("/api/llm/records").then((d) => setLogs(Array.isArray(d) ? d : d.records || [])).catch(() => {});
-  }, [section]); // eslint-disable-line react-hooks/exhaustive-deps
+    const resource = {
+      models: ["/api/llm/profiles", "profiles", setProfiles],
+      mcp: ["/api/mcp", "servers", setMcps],
+      skills: ["/api/skills", "skills", setSkills],
+      perm: ["/api/intercept/rules", "rules", setRules],
+      logs: ["/api/llm/records", "records", setLogs],
+    }[section];
+    setLoadError(""); setErr("");
+    if (!resource) { setSettingsLoading(false); return; }
+    const ac = new AbortController();
+    const [url, field, update] = resource;
+    setSettingsLoading(true);
+    jfetch(url, { signal: ac.signal }).then(data => {
+      if (ac.signal.aborted) return;
+      const items = Array.isArray(data) ? data : data?.[field];
+      if (!Array.isArray(items)) throw new Error("列表数据格式无效，请重试");
+      update(items);
+    }).catch(e => { if (!ac.signal.aborted) setLoadError(e.message); })
+      .finally(() => { if (!ac.signal.aborted) setSettingsLoading(false); });
+    return () => ac.abort();
+  }, [section, loadTick]);
 
   async function reloadProfiles() {
     try { const d = await jfetch("/api/llm/profiles"); setProfiles(Array.isArray(d) ? d : d.profiles || []); } catch (e) { setErr(e.message); }
@@ -236,14 +254,22 @@ export default function SettingsView({ open, onOpenChange, initialSection, appea
   useEffect(() => {
     if (section !== "update") return;
     checkUpdate(false);
-    // 流用 cookie 鉴权（EventSource 不能设请求头，见 LoginGate）。
+    // 流用 cookie 鉴权（EventSource 不能设请求头，见 LoginGate）。浏览器会自动
+    // 重连，但 cookie 缺失/过期时必须让操作者看到原因，而不是静默失败。
+    let streamErrorShown = false;
     const es = new EventSource("/api/update/stream");
+    es.onopen = () => { streamErrorShown = false; };
     es.onmessage = (e) => {
       try {
         const p = JSON.parse(e.data);
         setUpdProg(p);
         if (p.message) setUpdLines((ls) => [...ls.slice(-49), `${UPD_PHASE[p.phase] || p.phase || ""} ${p.message}${p.percent >= 0 ? `（${p.percent}%）` : ""}`.trim()]);
       } catch { /* 忽略非 JSON 帧 */ }
+    };
+    es.onerror = () => {
+      if (streamErrorShown) return;
+      streamErrorShown = true;
+      setUpdLines((ls) => [...ls.slice(-49), "更新事件流中断：请确认已登录且 cookie 可用，浏览器会自动重试"]);
     };
     return () => es.close();
   }, [section]); // eslint-disable-line react-hooks/exhaustive-deps
@@ -289,8 +315,8 @@ export default function SettingsView({ open, onOpenChange, initialSection, appea
 
   return (
     <Dialog.Root open={open} onOpenChange={onOpenChange}>
-      <Dialog.Content className="settings-dialog" maxWidth="none"
-                      style={{ width: "min(920px, 94vw)", height: "min(640px, 86vh)", padding: 0, overflow: "hidden" }}>
+      <Dialog.Content className={`settings-dialog${section === "models" ? " settings-dialog--models" : ""}`} maxWidth="none"
+                      style={section === "models" ? { padding: 0, overflow: "hidden" } : { width: "min(920px, 94vw)", height: "min(640px, 86vh)", padding: 0, overflow: "hidden" }}>
       <div className="settings-grid">
       {/* 弹窗内的左栏：设置导航 */}
       <aside className="settings-rail" aria-label="设置导航">
@@ -298,7 +324,7 @@ export default function SettingsView({ open, onOpenChange, initialSection, appea
           <Tooltip content="返回会话">
             <IconButton size="1" variant="ghost" color="gray" aria-label="返回会话" onClick={() => onOpenChange(false)}><ArrowLeft size={15} /></IconButton>
           </Tooltip>
-          <Dialog.Title><Heading size="3" weight="medium" style={{ margin: 0 }}>设置</Heading></Dialog.Title>
+          <Dialog.Title>设置</Dialog.Title>
         </Flex>
         <ScrollArea style={{ flex: 1 }}>
           <Flex direction="column" gap="1" px="2" py="2">
@@ -320,62 +346,59 @@ export default function SettingsView({ open, onOpenChange, initialSection, appea
 
       {/* 弹窗内的右栏：分区表单 */}
       <div className="settings-main">
-        <Flex align="center" gap="2" px="5" py="3" style={{ borderBottom: "1px solid var(--c-divider)" }}>
+        <div className="settings-section-header">
           <Text size="3" weight="medium">{SECTIONS.find((s) => s.id === section)?.label}</Text>
-        </Flex>
+          {section === "models" ? <Text size="1" color="gray">{providers.length} 个供应商 · {profiles.length} 个模型</Text> : null}
+        </div>
         <ScrollArea style={{ flex: 1 }}>
-          <Box px="5" py="4" style={{ maxWidth: 900 }}>
+          <Box className={section === "models" ? "model-settings-content" : undefined} px="5" py="4" style={{ maxWidth: section === "models" ? "none" : 900 }}>
             {err ? <Card size="1" mb="3"><Text size="1" color="red">{err}</Text></Card> : null}
+            {settingsLoading ? <p role="status" className="empty-state__description">正在加载…</p> : null}
+            {loadError ? <ConnectionNotice title="此分区暂时不可用" message={loadError} onRetry={() => setLoadTick(n => n + 1)} /> : null}
+            <div hidden={settingsLoading || !!loadError}>
 
             {section === "models" && (
-              <Flex direction="column" gap="3">
-                <SectionIntro>供应商 = 端点（协议 + Base URL + 密钥 + 代理），模型挂在其下；标“默认”的模型是新任务的默认选择。</SectionIntro>
+              <div className="model-settings">
+                <div className="model-settings-intro">
+                  <div><h2>连接你的模型服务</h2><p>在供应商下管理模型与连接配置。默认模型用于新建任务。</p></div>
+                  <Button variant="solid" onClick={() => setAddProvider(true)}><Plus size={15} />添加供应商</Button>
+                </div>
                 {providers.map((pv) => (
-                  <Card key={pv.key} size="1">
-                    <Flex direction="column" gap="2">
-                      <Flex align="center" gap="2" wrap="wrap">
-                        <Text size="2" weight="medium">{fmtLabel(pv.format)}</Text>
-                        <Code size="1">{pv.base_url || "默认端点"}</Code>
-                        {pv.api_key_hint ? <Badge size="1" color="green" variant="soft">密钥 {pv.api_key_hint}</Badge> : <Badge size="1" color="red" variant="soft">缺少密钥</Badge>}
-                        {pv.proxy ? <Badge size="1" color="gray" variant="soft">代理 {pv.proxy}</Badge> : null}
-                        <Box style={{ marginLeft: "auto" }}>
-                          <Flex gap="1">
-                            <Button size="1" variant="soft" color="gray" onClick={() => setEditProvider(pv)}><Pencil size={12} /> 端点</Button>
-                            <Button size="1" variant="soft" onClick={() => setAddModelFor(pv)}><Plus size={12} /> 模型</Button>
-                          </Flex>
-                        </Box>
-                      </Flex>
-                      <Separator size="4" />
-                      <Table.Root size="1" variant="ghost">
-                        <Table.Header><Table.Row>
-                          <Table.ColumnHeaderCell>模型</Table.ColumnHeaderCell>
-                          <Table.ColumnHeaderCell>上下文</Table.ColumnHeaderCell>
-                          <Table.ColumnHeaderCell>思考</Table.ColumnHeaderCell>
-                          <Table.ColumnHeaderCell>速率</Table.ColumnHeaderCell>
-                          <Table.ColumnHeaderCell />
-                        </Table.Row></Table.Header>
-                        <Table.Body>
-                          {pv.models.map((m) => (
-                            <Table.Row key={m.id} align="center">
-                              <Table.Cell><Flex align="center" gap="2"><Text size="1">{m.model}</Text>{m.is_default ? <Badge size="1" color="green" variant="soft">默认</Badge> : null}</Flex></Table.Cell>
-                              <Table.Cell><Text size="1" color="gray">{m.context_window_k ? m.context_window_k + "K" : "默认"}</Text></Table.Cell>
-                              <Table.Cell><Text size="1" color="gray">{[m.thinking_type, m.reasoning_effort].filter(Boolean).join(" / ") || "默认"}</Text></Table.Cell>
-                              <Table.Cell><Text size="1" color="gray">{m.rate_per_second ? m.rate_per_second + "/s" : m.rate_per_minute ? m.rate_per_minute + "/min" : "不限"}</Text></Table.Cell>
-                              <Table.Cell><Flex gap="1" justify="end">
-                                <IconButton size="1" variant="ghost" aria-label="编辑" onClick={() => setEditModel(m)}><Pencil size={12} /></IconButton>
-                                {m.is_default ? null : <IconButton size="1" variant="ghost" aria-label="设为默认" onClick={() => activate(m.id)}><Check size={12} /></IconButton>}
-                                <IconButton size="1" variant="ghost" color="red" aria-label="删除" onClick={() => remove(m)}><Trash2 size={12} /></IconButton>
-                              </Flex></Table.Cell>
-                            </Table.Row>
-                          ))}
-                        </Table.Body>
-                      </Table.Root>
-                    </Flex>
-                  </Card>
+                  <section key={pv.key} className="provider-card" aria-label={`${providerLabel(pv)} 供应商`}>
+                    <header className="provider-card__header">
+                      <span className="provider-card__icon"><Cpu size={21} /></span>
+                      <div className="provider-card__heading"><h3>{providerLabel(pv)}</h3><span className="provider-protocol">{fmtLabel(pv.format)} · {pv.models.length} 个模型{pv.provider_name ? "" : " · 未命名"}</span></div>
+                      <Badge color={pv.api_key_hint ? "green" : "gray"}>{pv.api_key_hint ? "已配置密钥" : "未配置密钥"}</Badge>
+                      <div className="provider-card__actions">
+                        <Button size="1" variant={pv.provider_name ? "ghost" : "soft"} onClick={() => setEditProvider(pv)}><Pencil size={13} />{pv.provider_name ? "编辑供应商" : "命名供应商"}</Button>
+                        <Button size="1" variant="soft" onClick={() => setAddModelFor(pv)}><Plus size={13} />添加模型</Button>
+                      </div>
+                    </header>
+                    <div className="provider-card__connection"><span>API 端点</span><code title={pv.base_url || "默认端点"}>{pv.base_url || "默认端点"}</code></div>
+                    {pv.proxy ? <div className="provider-card__connection"><span>出站代理</span><code>{pv.proxy}</code></div> : null}
+                    <div className="provider-model-table-wrap">
+                      <table className="provider-model-table">
+                        <colgroup><col className="provider-model-column" /><col /><col /><col /><col className="provider-actions-column" /></colgroup>
+                        <thead><tr><th scope="col">模型</th><th scope="col">上下文</th><th scope="col">思考</th><th scope="col">速率</th><th scope="col"><span className="visually-hidden">模型操作</span></th></tr></thead>
+                        <tbody>{pv.models.map(m => (
+                          <tr key={m.id}>
+                            <td><div className="provider-model-name"><span title={m.model}>{m.model}</span>{m.is_default ? <Badge color="green">默认</Badge> : null}</div></td>
+                            <td>{m.context_window_k ? `${m.context_window_k}K` : "默认"}</td>
+                            <td>{[m.thinking_type, m.reasoning_effort].filter(Boolean).join(" / ") || "默认"}</td>
+                            <td>{m.rate_per_second ? `${m.rate_per_second}/s` : m.rate_per_minute ? `${m.rate_per_minute}/min` : "不限"}</td>
+                            <td><div className="provider-model-actions">
+                              <Tooltip content="编辑模型参数"><IconButton aria-label={`编辑模型：${m.model}`} onClick={() => setEditModel(m)}><Pencil size={14} /></IconButton></Tooltip>
+                              {!m.is_default ? <Tooltip content="设为默认模型"><IconButton aria-label={`设为默认模型：${m.model}`} onClick={() => activate(m.id)}><Check size={14} /></IconButton></Tooltip> : null}
+                              <Tooltip content="删除模型"><IconButton color="red" aria-label={`删除模型：${m.model}`} onClick={() => remove(m)}><Trash2 size={14} /></IconButton></Tooltip>
+                            </div></td>
+                          </tr>
+                        ))}</tbody>
+                      </table>
+                    </div>
+                  </section>
                 ))}
-                <Button size="2" variant="soft" onClick={() => setAddProvider(true)}><Plus size={13} /> 添加供应商</Button>
-                {!providers.length ? <EmptyState>还没有供应商。供应商 = 端点（协议 + Base URL + 密钥 + 代理），模型挂在其下。</EmptyState> : null}
-              </Flex>
+                {!providers.length ? <div className="provider-settings-empty"><Cpu size={28} /><h3>添加第一个供应商</h3><p>配置 API 端点与模型后，即可在会话中选择并使用。</p></div> : null}
+              </div>
             )}
 
             {section === "mcp" && (
@@ -645,6 +668,7 @@ export default function SettingsView({ open, onOpenChange, initialSection, appea
                 </Flex>
               </Flex>
             )}
+            </div>
           </Box>
         </ScrollArea>
       </div>
@@ -653,25 +677,25 @@ export default function SettingsView({ open, onOpenChange, initialSection, appea
       <ProviderDialog open={addProvider} onClose={() => setAddProvider(false)}
         onSave={async (b) => { try {
           for (const m of b.models) {
-            await jfetch("/api/llm/profiles", { method: "POST", body: JSON.stringify({ ...m, name: m.model, format: b.format, base_url: b.base_url, proxy: b.proxy, api_key: b.api_key }) });
+            await jfetch("/api/llm/profiles", { method: "POST", body: JSON.stringify({ ...m, name: m.model, provider_name: b.provider_name, format: b.format, base_url: b.base_url, proxy: b.proxy, api_key: b.api_key }) });
           }
           toast.success(b.models.length > 1 ? `已添加供应商与 ${b.models.length} 个模型` : "已添加供应商");
           setAddProvider(false); reloadProfiles();
-        } catch (e) { toast.error(e.message); } }} />
+        } catch (e) { toast.error(e.message); throw e; } }} />
       <ProviderDialog open={!!addModelFor} seed={addModelFor} onClose={() => setAddModelFor(null)}
         onSave={async (b) => { try {
           for (const m of b.models) {
-            await jfetch("/api/llm/profiles", { method: "POST", body: JSON.stringify({ ...m, name: m.model, format: addModelFor.format, base_url: addModelFor.base_url, proxy: addModelFor.proxy, api_key: "" }) });
+            await jfetch("/api/llm/profiles", { method: "POST", body: JSON.stringify({ ...m, name: m.model, provider_name: addModelFor.provider_name || "", format: addModelFor.format, base_url: addModelFor.base_url, proxy: addModelFor.proxy, api_key: "" }) });
           }
           toast.success(`已添加 ${b.models.length} 个模型`); setAddModelFor(null); reloadProfiles();
-        } catch (e) { toast.error(e.message); } }} />
+        } catch (e) { toast.error(e.message); throw e; } }} />
       <EditProviderDialog pv={editProvider} onClose={() => setEditProvider(null)}
         onSave={async (patch) => { try {
-          for (const m of editProvider.models) await jfetch("/api/llm/profiles", { method: "POST", body: JSON.stringify({ ...m, api_key: patch.api_key || "", base_url: patch.base_url, proxy: patch.proxy }) });
+          for (const m of editProvider.models) await jfetch("/api/llm/profiles", { method: "POST", body: JSON.stringify({ ...m, id: Number(m.id), provider_name: patch.provider_name, api_key: patch.api_key || "", base_url: patch.base_url, proxy: patch.proxy }) });
           toast.success("供应商已更新"); setEditProvider(null); reloadProfiles();
-        } catch (e) { toast.error(e.message); } }} />
+        } catch (e) { toast.error(e.message); throw e; } }} />
       <EditModelDialog model={editModel} onClose={() => setEditModel(null)}
-        onSave={async (b) => { try { await jfetch("/api/llm/profiles", { method: "POST", body: JSON.stringify(b) }); toast.success("模型已更新"); setEditModel(null); reloadProfiles(); } catch (e) { toast.error(e.message); } }} />
+        onSave={async (b) => { try { await jfetch("/api/llm/profiles", { method: "POST", body: JSON.stringify({ ...b, id: Number(b.id) }) }); toast.success("模型已更新"); setEditModel(null); reloadProfiles(); } catch (e) { toast.error(e.message); throw e; } }} />
       <MCPDialog server={mcpDialog} onClose={() => setMcpDialog(null)} onSave={saveMCP} />
       <RuleDialog rule={ruleDialog} onClose={() => setRuleDialog(null)} onSave={saveRule} />
       <SkillDialog open={skillDialog} onClose={() => setSkillDialog(false)} onSave={saveSkill} />
@@ -702,255 +726,8 @@ const RUN_TOGGLES = [
 /* 自更新 SSE 的 phase 取值（见 selfupdate/stage.go）。 */
 const UPD_PHASE = { idle: "空闲", downloading: "下载中", verifying: "校验中", extracting: "解压中", staged: "已暂存", failed: "失败" };
 
-const FORMATS = ["openai", "anthropic", "openai-responses"];
-const fmtLabel = (f) => ({ openai: "OpenAI 兼容", anthropic: "Anthropic", "openai-responses": "OpenAI Responses" }[f] || f || "—");
 
-function groupProviders(profiles) {
-  const map = new Map();
-  for (const p of profiles) {
-    const key = `${p.format || "openai"}|${p.base_url || ""}|${p.proxy || ""}`;
-    if (!map.has(key)) map.set(key, { key, format: p.format, base_url: p.base_url, proxy: p.proxy, api_key_hint: p.api_key_hint, models: [] });
-    map.get(key).models.push(p);
-  }
-  return [...map.values()];
-}
 
-/* 供应商表单：新增供应商（协议+端点+密钥+代理+首个模型）／给已有供应商加模型 */
-function ProviderDialog({ open, seed, onClose, onSave }) {
-  const isNew = !seed;
-  const [format, setFormat] = useState("openai");
-  const [baseURL, setBaseURL] = useState("");
-  const [apiKey, setAPIKey] = useState("");
-  const [proxy, setProxy] = useState("");
-  const [manual, setManual] = useState("");
-  const [busy, setBusy] = useState(false);
-  const [probe, setProbe] = useState(null);   // {ok,error,endpoint,count}
-  const [list, setList] = useState(null);     // LLMModelDetail[] | null
-  const [picked, setPicked] = useState({});   // model -> detail
-  const [q, setQ] = useState("");
-  useEffect(() => {
-    if (!open) return;
-    setFormat(seed?.format || "openai"); setBaseURL(seed?.base_url || "");
-    setProxy(seed?.proxy || ""); setAPIKey("");
-    setManual(""); setProbe(null); setList(null); setPicked({}); setQ("");
-  }, [open, seed]);
-
-  // 真去问供应商要模型列表；端点自己报的容量优先，缺的由公开目录补。
-  const discover = async () => {
-    setBusy(true); setProbe(null);
-    try {
-      const r = await jfetch("/api/llm/models", {
-        method: "POST",
-        body: JSON.stringify({
-          provider: format, base_url: baseURL, api_key: apiKey, proxy,
-          profile_id: seed?.id ? Number(seed.id) : undefined,
-        }),
-      });
-      if (!r?.ok) { setProbe({ ok: false, error: r?.error || "未获取到模型列表" }); setList(null); return; }
-      const byId = new Map((r.details || []).map((d) => [d.model, d]));
-      const rows = (r.models || []).map((id) => byId.get(id) || { model: id, context_source: "unknown" });
-      setList(rows);
-      setProbe({ ok: true, endpoint: r.endpoint, count: rows.length });
-      setPicked(Object.fromEntries(rows.map((d) => [d.model, d])));
-    } catch (e) { setProbe({ ok: false, error: e.message }); setList(null); }
-    finally { setBusy(false); }
-  };
-
-  const toggle = (d) => setPicked((p) => { const n = { ...p }; if (n[d.model]) delete n[d.model]; else n[d.model] = d; return n; });
-  const chosen = Object.values(picked);
-  const shown = (list || []).filter((d) => !q.trim() || d.model.toLowerCase().includes(q.trim().toLowerCase()));
-  const ctxLabel = (d) => (d.context_window_k ? `${d.context_window_k}K` : "未知");
-  const ctxColor = (d) => (d.context_source === "endpoint" ? "green" : d.context_window_k ? "blue" : "gray");
-
-  const submit = () => {
-    const rows = chosen.length ? chosen : (manual.trim() ? [{ model: manual.trim(), context_source: "unknown" }] : []);
-    if (!rows.length) return;
-    onSave({
-      name: rows[0].model, format, base_url: baseURL, proxy, api_key: apiKey,
-      models: rows.map((d) => ({
-        model: d.model,
-        context_window_k: d.context_window_k || 0,
-        thinking_type: d.thinking_type || "",
-        reasoning_effort: d.reasoning_effort || "",
-      })),
-    });
-  };
-
-  return (
-    <Dialog.Root open={open} onOpenChange={(o) => !o && onClose()}>
-      <Dialog.Content maxWidth="760px">
-        <Dialog.Title size="4">{isNew ? "添加供应商" : "添加模型"}</Dialog.Title>
-        <Dialog.Description size="1" color="gray">
-          {isNew ? "供应商 = 端点与凭据。填好后点「获取可用模型」，勾选要用的模型即可——上下文与思考档位会按公开目录自动带出。" : `端点沿用 ${seed?.base_url || "默认端点"}，密钥沿用已保存的那把。`}
-        </Dialog.Description>
-        <Flex direction="column" gap="3" mt="3">
-          {isNew ? (<>
-            <Field label="协议">
-              <Select.Root value={format} onValueChange={setFormat}>
-                <Select.Trigger style={{ width: "100%" }}>{fmtLabel(format)}</Select.Trigger>
-                <Select.Content>
-                  <Select.Item value="openai">OpenAI 兼容</Select.Item>
-                  <Select.Item value="anthropic">Anthropic</Select.Item>
-                  <Select.Item value="openai-responses">OpenAI Responses</Select.Item>
-                </Select.Content>
-              </Select.Root>
-            </Field>
-            <Field label="Base URL"><TextField.Root value={baseURL} onChange={(e) => setBaseURL(e.target.value)} placeholder="https://…/v1" /></Field>
-            <Field label="API Key"><TextField.Root type="password" value={apiKey} onChange={(e) => setAPIKey(e.target.value)} placeholder="sk-…" /></Field>
-            <Field label="出站代理（可选）"><TextField.Root value={proxy} onChange={(e) => setProxy(e.target.value)} placeholder="http://127.0.0.1:3128" /></Field>
-          </>) : null}
-
-          <Flex align="center" gap="3">
-            <Button size="2" variant="soft" onClick={discover} disabled={busy || !baseURL || (isNew && !apiKey)}>
-              <RefreshCw size={13} className={busy ? "spin" : ""} /> {busy ? "正在获取…" : "获取可用模型"}
-            </Button>
-            <Text size="1" color="gray">
-              {probe?.ok ? `端点返回 ${probe.count} 个模型` : probe?.error ? "" : "不填也能手动输入模型名"}
-            </Text>
-          </Flex>
-          {probe?.error ? (
-            <Box p="2" style={{ border: "1px solid var(--red-7)", borderRadius: 8, background: "var(--red-2)" }}>
-              <Text size="1" color="red">获取失败：{probe.error}</Text>
-            </Box>
-          ) : null}
-
-          {list ? (
-            <Flex direction="column" gap="2">
-              <TextField.Root size="2" value={q} onChange={(e) => setQ(e.target.value)} placeholder="搜索模型…" />
-              <ScrollArea style={{ maxHeight: 260 }}>
-                <Flex direction="column" gap="1" pr="2">
-                  {shown.map((d) => (
-                    <Flex key={d.model} align="center" gap="2" p="1" style={{ borderRadius: 6, background: picked[d.model] ? "var(--accent-a3)" : "transparent" }}>
-                      <Checkbox checked={!!picked[d.model]} onCheckedChange={() => toggle(d)} />
-                      <Code size="1" style={{ flex: 1, overflow: "hidden", textOverflow: "ellipsis" }}>{d.model}</Code>
-                      {d.thinking_type ? <Badge size="1" variant="soft" color="purple">思考</Badge> : null}
-                      <Tooltip content={d.context_source === "endpoint" ? "端点上报" : d.context_source === "catalog" ? "公开目录" : "两边都不知道，需手填"}>
-                        <Badge size="1" variant="soft" color={ctxColor(d)}>{ctxLabel(d)}</Badge>
-                      </Tooltip>
-                    </Flex>
-                  ))}
-                  {!shown.length ? <Text size="1" color="gray">没有匹配的模型</Text> : null}
-                </Flex>
-              </ScrollArea>
-              {chosen.length ? (
-                <Flex align="center" gap="3">
-                  <Text size="1" color="gray">已选 {chosen.length} 个</Text>
-                  <Button size="1" variant="ghost" onClick={() => setPicked({})}>全不选</Button>
-                  <Button size="1" variant="ghost" onClick={() => setPicked(Object.fromEntries(shown.map((d) => [d.model, d])))}>全选当前 {shown.length}</Button>
-                </Flex>
-              ) : null}
-            </Flex>
-          ) : (
-            <Field label="模型名（手动）"><TextField.Root value={manual} onChange={(e) => setManual(e.target.value)} placeholder="例如 MiniMax-M3.1-Flash" /></Field>
-          )}
-        </Flex>
-        <Flex gap="3" mt="4" justify="end">
-          <Dialog.Close><Button variant="soft" color="gray">取消</Button></Dialog.Close>
-          <Button onClick={submit} disabled={!chosen.length && !manual.trim()}>
-            {chosen.length > 1 ? `添加 ${chosen.length} 个模型` : "保存"}
-          </Button>
-        </Flex>
-      </Dialog.Content>
-    </Dialog.Root>
-  );
-}
-
-function EditProviderDialog({ pv, onClose, onSave }) {
-  const [baseURL, setBaseURL] = useState("");
-  const [apiKey, setAPIKey] = useState("");
-  const [proxy, setProxy] = useState("");
-  useEffect(() => { if (pv) { setBaseURL(pv.base_url || ""); setProxy(pv.proxy || ""); setAPIKey(""); } }, [pv]);
-  return (
-    <Dialog.Root open={!!pv} onOpenChange={(o) => !o && onClose()}>
-      <Dialog.Content maxWidth="480px">
-        <Dialog.Title size="4">编辑供应商端点</Dialog.Title>
-        <Dialog.Description size="1" color="gray">应用到此供应商下的 {pv?.models?.length || 0} 个模型；密钥留空保留原值。</Dialog.Description>
-        <Flex direction="column" gap="3" mt="3">
-          <Field label="Base URL"><TextField.Root value={baseURL} onChange={(e) => setBaseURL(e.target.value)} /></Field>
-          <Field label="API Key"><TextField.Root type="password" value={apiKey} onChange={(e) => setAPIKey(e.target.value)} placeholder="留空保留" /></Field>
-          <Field label="出站代理"><TextField.Root value={proxy} onChange={(e) => setProxy(e.target.value)} /></Field>
-        </Flex>
-        <Flex gap="3" mt="4" justify="end">
-          <Dialog.Close><Button variant="soft" color="gray">取消</Button></Dialog.Close>
-          <Button onClick={() => onSave({ base_url: baseURL, api_key: apiKey, proxy })}>保存</Button>
-        </Flex>
-      </Dialog.Content>
-    </Dialog.Root>
-  );
-}
-
-function EditModelDialog({ model, onClose, onSave }) {
-  const [ctx, setCtx] = useState("");
-  const [thinking, setThinking] = useState("");
-  const [effort, setEffort] = useState("");
-  const [rps, setRps] = useState("");
-  const [rpm, setRpm] = useState("");
-  const [src, setSrc] = useState("");
-  // 手输模型名时也能按公开目录回填：老配置补上下文，是最常见的诉求。
-  const fillFromCatalog = async () => {
-    try {
-      const r = await jfetch(`/api/llm/model-catalog?q=${encodeURIComponent(model?.model || "")}`);
-      const name = (model?.model || "").toLowerCase();
-      const hit = (r?.entries || []).find((e) => name === e.match || name.startsWith(e.match));
-      if (!hit) { setSrc("目录里没有这个模型，参数需手填"); return; }
-      if (hit.context_window_k) setCtx(String(hit.context_window_k));
-      if (hit.thinking_type) setThinking(hit.thinking_type);
-      if (hit.default_effort) setEffort(hit.default_effort);
-      setSrc(`已按 ${hit.match} 填充（公开目录）`);
-    } catch (e) { setSrc("填充失败：" + e.message); }
-  };
-  useEffect(() => {
-    if (!model) return;
-    setCtx(model.context_window_k ? String(model.context_window_k) : "");
-    setThinking(model.thinking_type || ""); setEffort(model.reasoning_effort || "");
-    setRps(model.rate_per_second ? String(model.rate_per_second) : "");
-    setRpm(model.rate_per_minute ? String(model.rate_per_minute) : "");
-    setSrc("");
-  }, [model]);
-  return (
-    <Dialog.Root open={!!model} onOpenChange={(o) => !o && onClose()}>
-      <Dialog.Content maxWidth="520px">
-        <Flex align="center" gap="3">
-          <Dialog.Title size="4" style={{ flex: 1 }}>编辑模型 {model?.model}</Dialog.Title>
-          <Button size="1" variant="soft" onClick={fillFromCatalog}><Wand2 size={12} /> 按目录填充</Button>
-        </Flex>
-        {src ? <Text size="1" color="gray" as="p" mt="1">{src}</Text> : null}
-        <Flex direction="column" gap="3" mt="3">
-          <Flex gap="3">
-            <Field label="上下文 K"><TextField.Root value={ctx} onChange={(e) => setCtx(e.target.value)} /></Field>
-            <Field label="每秒请求"><TextField.Root value={rps} onChange={(e) => setRps(e.target.value)} placeholder="不限" /></Field>
-            <Field label="每分钟请求"><TextField.Root value={rpm} onChange={(e) => setRpm(e.target.value)} placeholder="不限" /></Field>
-          </Flex>
-          <Flex gap="3">
-            <Field label="思考开关">
-              <Select.Root value={thinking || "none"} onValueChange={(v) => setThinking(v === "none" ? "" : v)}>
-                <Select.Trigger style={{ width: "100%" }}>{thinking === "enabled" ? "开启" : thinking === "disabled" ? "关闭" : "不发送"}</Select.Trigger>
-                <Select.Content>
-                  <Select.Item value="none">不发送</Select.Item>
-                  <Select.Item value="enabled">开启</Select.Item>
-                  <Select.Item value="disabled">关闭</Select.Item>
-                </Select.Content>
-              </Select.Root>
-            </Field>
-            <Field label="思考强度">
-              <Select.Root value={effort || "none"} onValueChange={(v) => setEffort(v === "none" ? "" : v)}>
-                <Select.Trigger style={{ width: "100%" }}>{effort || "不发送"}</Select.Trigger>
-                <Select.Content>
-                  <Select.Item value="none">不发送</Select.Item>
-                  {["low", "medium", "high", "xhigh", "max"].map((v) => <Select.Item key={v} value={v}>{v}</Select.Item>)}
-                </Select.Content>
-              </Select.Root>
-            </Field>
-          </Flex>
-        </Flex>
-        <Flex gap="3" mt="4" justify="end">
-          <Dialog.Close><Button variant="soft" color="gray">取消</Button></Dialog.Close>
-          <Button onClick={() => onSave({ ...model, context_window_k: Number(ctx) || 0, thinking_type: thinking, reasoning_effort: effort, rate_per_second: Number(rps) || 0, rate_per_minute: Number(rpm) || 0 })}>保存</Button>
-        </Flex>
-      </Dialog.Content>
-    </Dialog.Root>
-  );
-}
 
 const Field = ({ label, children }) => (
   <Box style={{ flex: 1, minWidth: 120 }}>

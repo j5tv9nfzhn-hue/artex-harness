@@ -12,6 +12,7 @@
  */
 import { useEffect, useId, useMemo, useRef, useState } from "react";
 import { Search } from "lucide-react";
+import { useModalFocus } from "./hooks/useModalFocus.js";
 
 /* flatten builds the render list once: section headers are not selectable, so
  * the highlight index counts only real options. */
@@ -33,6 +34,8 @@ export default function Palette({ sections, placeholder = "搜索…", onClose, 
   const [active, setActive] = useState(0);
   const listRef = useRef(null);
   const inputRef = useRef(null);
+  const dialogRef = useRef(null);
+  useModalFocus(dialogRef, true, onClose);
   const baseId = useId();
 
   // Filtering is per item: `keywords` lets a row be found by words that are not
@@ -68,6 +71,10 @@ export default function Palette({ sections, placeholder = "搜索…", onClose, 
   };
 
   const onKey = (e) => {
+    if (e.isComposing) return;
+    if ((e.metaKey || e.ctrlKey) && e.key.toLowerCase() === "k") { e.preventDefault(); e.stopPropagation(); onClose?.(); return; }
+    if (!["Escape", "ArrowDown", "ArrowUp", "Enter"].includes(e.key)) return;
+    e.stopPropagation();
     if (e.key === "Escape") { e.preventDefault(); onClose?.(); return; }
     if (e.key === "ArrowDown") {
       e.preventDefault();
@@ -86,7 +93,7 @@ export default function Palette({ sections, placeholder = "搜索…", onClose, 
 
   return (
     <div className="cmdk-overlay" onClick={onClose} onKeyDown={onKey}>
-      <div className="cmdk-box" role="dialog" aria-modal="true" aria-label="命令面板"
+      <div ref={dialogRef} tabIndex={-1} className="cmdk-box" role="dialog" aria-modal="true" aria-label="命令面板"
            onClick={(e) => e.stopPropagation()}>
         <div className="cmdk-head">
           <Search size={14} />

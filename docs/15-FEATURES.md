@@ -37,15 +37,15 @@
 | 预算 / 目标判定 | 无 | 有（墙钟预算、步数上限、goals） |
 | 子代理 / 工作台 / 浏览器 / 系统四个面板 | 不可用（顶栏按钮隐藏） | 可用 |
 
-## 三、左栏（会话与工作区）
+## 三、左栏（会话与运行）
 
 | 功能 | 入口 | 行为 |
 |---|---|---|
 | 新建对话 | 侧栏顶部「新对话」 | 创建空对话并选中；不发消息就不跑。`POST /api/conversations`。 |
 | 对话列表 | 侧栏「对话」分组 | 列出全部已存在的对话（`GET /api/conversations`），点击打开、`Enter` 同效；行尾显示相对时间。**这一条是修出来的**：此前 `convs` 只用于算高亮、从不进列表，标签页又是内存态，刷新后已有对话在界面上再也打不开——接口一直有返回，是界面漏了。 |
-| 运行列表 | 侧栏「工作区」分组（按今天/昨天/本周/更早 + 置顶分组） | 每行 = 一个运行；旧管线任务单独成组，不混在 HARNESS 列表里。 |
+| 运行列表 | 侧栏「HARNESS 运行」分组（按今天/昨天/本周/更早 + 置顶分组） | 每行 = 一个运行；旧管线任务单独成组，不混在 HARNESS 列表里。**不再按目录分区**：界面没有目录选择概念，每个运行都用任务自有目录。 |
 | 新建运行 | 侧栏顶部「新建任务」（或顶栏） | 打开对话框：目标（必填）、描述、「HARNESS 单 agent」开关（默认开）。`POST /api/tasks`。 |
-| 会话列表 | 侧栏「工作区」分组 | 每行显示状态点、标题（`name → goal → description → task#id` 依次回落）、相对时间（`date-fns` zhCN）。列表用虚拟化，上百条只渲染可见十几行。 |
+| 会话列表 | 侧栏「会话」分组 | 每行显示状态点、标题（`name → goal → description → task#id` 依次回落）、相对时间（`date-fns` zhCN）。列表用虚拟化，上百条只渲染可见十几行。 |
 | 状态分组 | 侧栏分组标题 | 按运行状态分组；折叠侧栏时分组标题与行内文字隐藏，只留图标。 |
 | 筛选 | 侧栏「筛选」按钮 | 过滤列表。 |
 | 重命名 / 置顶 / 删除 | 行内右键或行尾菜单 | `PATCH /api/tasks/{id}`、`DELETE /api/tasks/{id}`（删除有屏障：先收尾在跑的轮次）。 |
@@ -84,7 +84,7 @@
 | 模型选择 | 任务级覆盖，不改全局配置。`PUT /api/tasks/{id}/llm`。未配置时下拉禁用并写「未配置模型」。 |
 | 思考深度 | 只作用于本会话，`跟随模型` 为默认。 |
 | 权限模式 | **只读事实**：后端没有任务级权限开关，控件禁用并写「由平台管控规则与审批门决定」——不做假开关。 |
-| 插入文件 | `@` 引用工作区文件。 |
+| 插入文件 | `@` 引用任务目录文件。 |
 | 上下文占用 | 输入框右侧实时百分比 + 已用/窗口；≥70% 琥珀、≥90% 红。取最近一条 usage，不累加（累加会高估）。 |
 | 生成速度 | 本轮流式输出字符数 / 已用时长。 |
 | 发送 / 停止 | `POST /api/tasks/{id}/say`、`POST /api/conversations/{id}/messages`；停止走 `POST /api/tasks/{id}/chat/stop`。 |
@@ -117,15 +117,15 @@
 
 | 页签 | 功能 | 端点 |
 |---|---|---|
-| **项目** | 查看当前根目录；改绑到绝对路径；改回任务自有目录 | `PUT /api/tasks/{id}/project` |
+| ~~项目~~ | **已移除**：不再有目录绑定／改绑入口，`PUT /api/tasks/{id}/project` 不再被控制台调用；运行使用任务自有目录 | — |
 | **文件** | 文件树 + 变更标记（A/M/D）+ 大小；点击预览 | `GET /api/harness/files/{id}`、`GET /api/harness/file/{id}?path=` |
 | **DIFF** | 与基线对比的 unified diff，按文件列出增删行数 | `GET /api/harness/diff/{id}[?path=]` |
-| **终端** | 在**任务工作区**执行 `bash -lc`，60s 超时（可调 ≤300s），输出 64 KB 截断；可勾选「交给 agent」把输出注入会话 | `POST /api/tasks/{id}/exec` |
+| **终端** | 在**任务目录**执行 `bash -lc`，60s 超时（可调 ≤300s），输出 64 KB 截断；可勾选「交给 agent」把输出注入会话 | `POST /api/tasks/{id}/exec` |
 
 要点：
 
-- **项目目录互斥**：一个目录同一时刻只归一个活任务。冲突返回 409 并**点名占用者**（"已被任务 #1 占用"）。前端不复制这套判断，只显示服务端原话。
-- **基线位置**：绑定项目目录后基线不写进你的目录，改放 `<data>/baselines/<taskID>`，所以 DIFF 里不会多出隐藏文件。
+- **项目目录互斥**（后端能力，控制台不再提供改绑入口）：一个目录同一时刻只归一个活任务，冲突返回 409 并点名占用者。
+- **基线位置**：运行默认使用任务自有目录；若通过 API 绑定项目目录，基线不写进该目录，改放 `<data>/baselines/<taskID>`。
 - **路径校验**：必须绝对路径、必须存在且是目录、不能含 `..`。
 - **没有基线时**：DIFF 明确显示 `baseline=false` 并说明原因，不假装"没有变更"。
 - **文件预览**：1 MiB 上限、二进制拒绝、`safeJoin` 防路径穿越。超大/二进制不内联，直接说明。
@@ -187,7 +187,7 @@
 | 技能 | 只读列出 `skills/` 下的技能目录；上传 zip、文件树、单个文件读写、未命中统计没有 HTTP 入口。 |
 | 权限与审批 | 只读列出审批规则（`allow`/`ask`/`deny`）；规则增删改、开关与 LLM judge 配置没有 HTTP 入口。**审批门是唯一否决点**，前端只是它的入口。 |
 | 会话日志 | `GET /api/llm/records`：每次 LLM 调用的原文记录，可按任务/模型筛选（`?task=`/`?model=`）；删除记录的口（`DELETE /api/llm/records`）已删。 |
-| 运行环境 | 只读展示服务、版本、监听地址、事件协议与运行期预算；工作区根目录、python/Git Bash 探测、shell 选择、改密码没有入口，改密码用服务器上的 `./reset-password.sh`。 |
+| 运行环境 | 只读展示服务、版本、监听地址、事件协议与运行期预算；任务目录根、python/Git Bash 探测、shell 选择、改密码没有入口，改密码用服务器上的 `./reset-password.sh`。 |
 | 外观 | 亮/暗/跟随系统（`artex.appearance`，首帧前应用，避免先亮后翻）。 |
 
 ## 十一、命令面板与快捷键
@@ -197,7 +197,7 @@
 | `⌘K` / `Ctrl+K` | 打开命令面板。↑↓ 选择、`Enter` 打开、`Esc` 关闭。 |
 | `⌘N` / `Ctrl+N` | 新建对话。 |
 | `Enter`（输入框） | 发送（`Shift+Enter` 换行；输入法组字中不触发发送）。 |
-| `Enter`（终端/项目目录/标签地址） | 执行或提交。 |
+| `Enter`（终端/标签地址） | 执行或提交。 |
 | `Esc` | 关闭命令面板 / 对话框 / 下拉菜单 / 提示条。 |
 | `↑` `↓`（命令面板） | 在可选行之间移动高亮。 |
 
@@ -210,8 +210,8 @@
 
 | 项 | 位置 |
 |---|---|
-| 工作区（任务自有） | `<data>/tasks/<id>` |
-| 项目目录（改绑后） | 用户指定目录；基线改放 `<data>/baselines/<taskID>` |
+| 任务目录（默认） | `<data>/tasks/<id>` |
+| 项目目录（仅 API 绑定后） | 用户指定目录；基线改放 `<data>/baselines/<taskID>`，控制台不提供入口 |
 | transcript | `<data>/transcripts/<session>.jsonl`，子代理在 `<data>/transcripts/<session>/subagents` |
 | 浏览器截图 | `<data>/browser/<sha256>.png`（内容寻址，同图只存一份） |
 | 委派结果 / 隔离目录 / journal | `<data>/delegations/<taskID>/<did>/`、`delegations.jsonl` |
@@ -258,7 +258,7 @@ curl -s -H "Authorization: Bearer $TOK" localhost:8797/api/harness/ready | jq .
 curl -s -H "Authorization: Bearer $TOK" localhost:8797/api/harness/capabilities | jq '.summary'
 # 回放指纹
 curl -s -H "Authorization: Bearer $TOK" "localhost:8797/api/harness/replay?task=1" | jq '{hash,fingerprint}'
-# 绑定项目目录
+# 绑定项目目录（后端能力；控制台已移除该入口，不再调用）
 curl -s -X PUT localhost:8797/api/tasks/1/project -H "Authorization: Bearer $TOK" \
   -H 'Content-Type: application/json' -d '{"project_dir":"/home/user/project"}'
 ```

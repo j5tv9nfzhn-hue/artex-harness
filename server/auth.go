@@ -23,6 +23,7 @@ const (
 	// key, so sessions would cross over. Do NOT migrate from
 	// BaseDir()/jwt.key — that file belongs to ARTEX.
 	jwtKeyFilename = "harness-jwt.key"
+	devAuthBypassEnv = "ARTEX_DEV_NO_AUTH"
 	authPassKey    = "auth.password_hash"
 	jwtTTL         = 7 * 24 * time.Hour
 	keyChars       = "abcdefghijklmnopqrstuvwxyzABCDEFGHIJKLMNOPQRSTUVWXYZ0123456789"
@@ -38,6 +39,18 @@ const (
 // 把"读不到"当成"没有设置"：authInit 曾因此在数据库报错时放行，让未认证请求覆盖
 // 掉已有的管理员密码。
 const errDataSourceUnavailable = "数据源暂时不可用，请稍后重试"
+
+// devAuthBypassEnabled is an explicit, opt-in debug switch. It must never be
+// inferred from build mode or listen address: a production binary only skips
+// auth when an operator deliberately sets the environment variable.
+func devAuthBypassEnabled() bool {
+	switch strings.ToLower(strings.TrimSpace(os.Getenv(devAuthBypassEnv))) {
+	case "1", "true", "yes", "on":
+		return true
+	default:
+		return false
+	}
+}
 
 // validatePassword 返回空串表示通过，否则返回可直接展示给用户的中文原因。
 func validatePassword(pw string) string {
@@ -57,6 +70,20 @@ func validatePassword(pw string) string {
 // at the new location, it is migrated (key preserved, so sessions stay valid) and
 // the old file removed so it disappears from the workspace. On first run a random
 // key is generated and persisted.
+
+// generateJWTKey returns a fresh random signing key. Kept separate so password
+// changes can rotate sessions without re-running the legacy migration path.
+func generateJWTKey() ([]byte, error) {
+	buf := make([]byte, 32)
+	for i := range buf {
+		n, err := rand.Int(rand.Reader, big.NewInt(int64(len(keyChars))))
+		if err != nil {
+			return nil, fmt.Errorf("generate jwt key: %w", err)
+		}
+		buf[i] = keyChars[n.Int64()]
+	}
+	return buf, nil
+}
 func loadOrCreateJWTKey(keyDir, dataDir string) ([]byte, error) {
 	path := filepath.Join(keyDir, jwtKeyFilename)
 	// one-time migration out of the old in-workspace location.
@@ -73,13 +100,9 @@ func loadOrCreateJWTKey(keyDir, dataDir string) ([]byte, error) {
 	if data, err := os.ReadFile(path); err == nil && len(strings.TrimSpace(string(data))) >= 32 {
 		return []byte(strings.TrimSpace(string(data))), nil
 	}
-	buf := make([]byte, 32)
-	for i := range buf {
-		n, err := rand.Int(rand.Reader, big.NewInt(int64(len(keyChars))))
-		if err != nil {
-			return nil, fmt.Errorf("generate jwt key: %w", err)
-		}
-		buf[i] = keyChars[n.Int64()]
+	buf, err := generateJWTKey()
+	if err != nil {
+		return nil, err
 	}
 	if err := os.WriteFile(path, buf, 0600); err != nil {
 		return nil, fmt.Errorf("write jwt key: %w", err)
@@ -108,8 +131,41 @@ func verifyJWT(tokenStr string, key []byte) bool {
 	return err == nil && t.Valid
 }
 
-// extractToken reads the JWT from Authorization: Bearer header,
-// artex_token cookie, or ?token= query param (for SSE connections).
+// currentJWTKey copies the key under a read lock. The token verifier runs on
+// every request, while a password change can rotate the key concurrently.
+func (s *Server) currentJWTKey() []byte {
+	s.jwtMu.RLock()
+	defer s.jwtMu.RUnlock()
+	return append([]byte(nil), s.jwtKey...)
+}
+
+func (s *Server) signJWT() (string, error) { return signJWT(s.currentJWTKey()) }
+
+func (s *Server) verifyJWT(tokenStr string) bool { return verifyJWT(tokenStr, s.currentJWTKey()) }
+
+// rotateJWTKey invalidates every issued token by replacing the HS256 key. It is
+// called only after the new password hash has been persisted; a write failure is
+// returned to the caller so the operator knows sessions were not revoked.
+func (s *Server) rotateJWTKey() error {
+	buf, err := generateJWTKey()
+	if err != nil {
+		return err
+	}
+	path := filepath.Join(s.keyDir, jwtKeyFilename)
+	if err := os.WriteFile(path, buf, 0o600); err != nil {
+		return fmt.Errorf("write rotated jwt key: %w", err)
+	}
+	s.jwtMu.Lock()
+	s.jwtKey = buf
+	s.jwtMu.Unlock()
+	log.Printf("[auth] JWT key 已轮换，旧会话全部失效：%s", path)
+	return nil
+}
+
+// extractToken reads the JWT from the Authorization: Bearer header or the
+// artex_token cookie. Query-string tokens were removed: they leak through proxy
+// logs, browser history and Referer headers, and the console never needed them
+// (EventSource uses the cookie instead).
 func extractToken(r *http.Request) string {
 	if h := r.Header.Get("Authorization"); strings.HasPrefix(h, "Bearer ") {
 		return strings.TrimPrefix(h, "Bearer ")
@@ -117,7 +173,7 @@ func extractToken(r *http.Request) string {
 	if c, err := r.Cookie("artex_token"); err == nil && c.Value != "" {
 		return c.Value
 	}
-	return r.URL.Query().Get("token")
+	return ""
 }
 
 // requireAuth wraps h with JWT validation.
@@ -129,12 +185,18 @@ func (s *Server) requireAuth(h http.Handler) http.Handler {
 			h.ServeHTTP(w, r)
 			return
 		}
+		if devAuthBypassEnabled() {
+			// Debug-only: the console is already inside HARNESS and every API
+			// call is served without a token. The caller logs a warning at boot.
+			h.ServeHTTP(w, r)
+			return
+		}
 		tok := extractToken(r)
 		if tok == "" {
 			writeErr(w, 401, "未授权")
 			return
 		}
-		if !verifyJWT(tok, s.jwtKey) {
+		if !s.verifyJWT(tok) {
 			writeErr(w, 401, "token 无效或已过期")
 			return
 		}
@@ -147,6 +209,10 @@ func (s *Server) requireAuth(h http.Handler) http.Handler {
 // 送到 /setup 去设置密码（login/page.tsx），把数据库故障包装成 200 等于把用户往
 // 覆盖已有密码的路上推。
 func (s *Server) authStatus(w http.ResponseWriter, r *http.Request) {
+	if devAuthBypassEnabled() {
+		writeJSON(w, 200, map[string]any{"initialized": true, "dev_bypass": true})
+		return
+	}
 	pg := s.pg(w)
 	if pg == nil {
 		return
@@ -202,7 +268,7 @@ func (s *Server) authInit(w http.ResponseWriter, r *http.Request) {
 		writeErr(w, 403, "密码已设置")
 		return
 	}
-	tok, err := signJWT(s.jwtKey)
+	tok, err := s.signJWT()
 	if err != nil {
 		writeErr(w, 500, "token 生成失败")
 		return
@@ -219,7 +285,7 @@ func (s *Server) authChangePassword(w http.ResponseWriter, r *http.Request) {
 	if pg == nil {
 		return
 	}
-	if !verifyJWT(extractToken(r), s.jwtKey) {
+	if !devAuthBypassEnabled() && !s.verifyJWT(extractToken(r)) {
 		writeErr(w, 401, "未授权")
 		return
 	}
@@ -261,7 +327,14 @@ func (s *Server) authChangePassword(w http.ResponseWriter, r *http.Request) {
 		writeErr(w, 500, "保存失败: "+err.Error())
 		return
 	}
-	writeJSON(w, 200, map[string]any{"ok": true})
+	// Password changed: every existing token must stop working immediately.
+	// Rotating the signing key is the only revocation mechanism that survives a
+	// restart and does not require a per-request database lookup.
+	if err := s.rotateJWTKey(); err != nil {
+		log.Printf("[auth] 密码已修改但会话轮换失败: %v", err)
+		writeErr(w, 500, "密码已修改，但会话密钥轮换失败，请重启服务后重新登录")
+		return
+	}
 }
 
 // POST /api/auth/login — validates username/password and returns a JWT.
@@ -295,7 +368,7 @@ func (s *Server) authLogin(w http.ResponseWriter, r *http.Request) {
 		writeErr(w, 401, "用户名或密码错误")
 		return
 	}
-	tok, err := signJWT(s.jwtKey)
+	tok, err := s.signJWT()
 	if err != nil {
 		writeErr(w, 500, "token 生成失败")
 		return

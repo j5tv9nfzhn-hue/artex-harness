@@ -1792,6 +1792,46 @@ func (s *Server) pgListProfiles(w http.ResponseWriter, r *http.Request) {
 	writeJSON(w, 200, map[string]any{"profiles": llmProfileDTOs(ps)})
 }
 
+// profileID accepts both the numeric id used by legacy clients and the string
+// id returned by LLMProfileDTO. The settings UI round-trips the DTO verbatim;
+// rejecting its string id made every provider rename and model edit fail with
+// a JSON unmarshal error before the request reached SaveProfile.
+type profileID int64
+
+func (id *profileID) UnmarshalJSON(data []byte) error {
+	raw := strings.TrimSpace(string(data))
+	if raw == "" || raw == "null" {
+		*id = 0
+		return nil
+	}
+	raw = strings.Trim(raw, `"`)
+	n, err := strconv.ParseInt(raw, 10, 64)
+	if err != nil {
+		return fmt.Errorf("invalid profile id %q", raw)
+	}
+	*id = profileID(n)
+	return nil
+}
+
+type saveProfileRequest struct {
+	db.LLMProfile
+	ID           profileID `json:"id"`
+	APIKey       string    `json:"api_key"`
+	Streaming    *bool     `json:"streaming"`
+	ProviderName *string   `json:"provider_name"` // omitted/null preserves the existing name
+}
+
+func resolveProfileProviderName(requested *string, existing string) (string, error) {
+	if requested == nil {
+		return existing, nil
+	}
+	name := strings.TrimSpace(*requested)
+	if utf8.RuneCountInString(name) > 120 {
+		return "", errors.New("provider_name must be at most 120 characters")
+	}
+	return name, nil
+}
+
 func (s *Server) pgSaveProfile(w http.ResponseWriter, r *http.Request) {
 	pg := s.pg(w)
 	if pg == nil {
@@ -1802,18 +1842,31 @@ func (s *Server) pgSaveProfile(w http.ResponseWriter, r *http.Request) {
 	// *bool shadowing the embedded json:"streaming": an absent field must default
 	// to streaming (true), which a plain bool zero value (false = non-streaming)
 	// would get wrong — legacy/partial clients that never send it stay streaming.
-	var body struct {
-		db.LLMProfile
-		APIKey    string `json:"api_key"`
-		Streaming *bool  `json:"streaming"`
-	}
+	var body saveProfileRequest
 	if err := decode(r, &body); err != nil {
 		writeErr(w, 400, err.Error())
 		return
 	}
 	p := body.LLMProfile
+	p.ID = int64(body.ID)
 	p.APIKey = body.APIKey
 	p.Streaming = body.Streaming == nil || *body.Streaming
+	if body.ProviderName == nil && p.ID != 0 {
+		existing, err := pg.ProfileByID(p.ID)
+		if err != nil {
+			writeErr(w, 500, err.Error())
+			return
+		}
+		if existing != nil {
+			p.ProviderName = existing.ProviderName
+		}
+	}
+	providerName, err := resolveProfileProviderName(body.ProviderName, p.ProviderName)
+	if err != nil {
+		writeErr(w, 400, err.Error())
+		return
+	}
+	p.ProviderName = providerName
 	// 输出上限:负数无意义,归零(= 不发送该字段)。字段名开关只有 Chat Completions
 	// 用得上——anthropic 与 openai-responses 各自定死了字段名,存下来只会误导后续读者,
 	// 故非 openai 格式一律清空。未知取值同样清空,避免把 DB CHECK 的报错甩给用户。

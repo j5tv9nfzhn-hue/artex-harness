@@ -1,7 +1,7 @@
 import { useEffect, useRef, useState } from "react";
 import { Box, Button, Card, Code, Flex, Heading, Text, TextField } from "./ui.jsx";
 import { KeyRound, ShieldCheck } from "lucide-react";
-import { parseErrorBody } from "./lib/auth.js";
+import { cookieSuffix, parseErrorBody } from "./lib/auth.js";
 
 /* 登录 / 首次设置密码（/app/ 的唯一入口门）。
  *
@@ -25,12 +25,15 @@ export function storeToken(token) {
     for (const k of TOKEN_KEYS) localStorage.setItem(k, token);
   } catch { /* 隐私模式：cookie 仍可用 */ }
   // EventSource 不能设置请求头；服务端 extractToken 也接受这个 cookie。
-  try { document.cookie = `artex_token=${token}; path=/; SameSite=Lax; max-age=${7 * 24 * 3600}`; } catch { /* ignore */ }
+  // HTTPS 下必须带 Secure，否则反向代理部署会把令牌暴露在明文请求里。
+  const secure = cookieSuffix(globalThis.location?.protocol);
+  try { document.cookie = `artex_token=${token}; path=/; SameSite=Lax; max-age=${7 * 24 * 3600}${secure}`; } catch { /* ignore */ }
 }
 
 export function clearToken() {
   try { for (const k of TOKEN_KEYS) localStorage.removeItem(k); } catch { /* ignore */ }
-  try { document.cookie = "artex_token=; path=/; max-age=0"; } catch { /* ignore */ }
+  const secure = cookieSuffix(globalThis.location?.protocol);
+  try { document.cookie = `artex_token=; path=/; max-age=0${secure}`; } catch { /* ignore */ }
 }
 
 // statusRequest resolves to the server's auth state, or an error string.

@@ -6,6 +6,7 @@ import (
 	"encoding/json"
 	"errors"
 	"fmt"
+	"log"
 	"net/url"
 	"os"
 	"path/filepath"
@@ -116,15 +117,32 @@ func Path() string {
 	return candidates[0]
 }
 
-// Load reads and parses the config file. A missing/unreadable file yields a zero
-// Config (so callers fall back to defaults) rather than an error.
-func Load() Config {
+// LoadStrict reads and parses the config file. A missing file is not an error
+// (environment variables may carry everything), but an unreadable or malformed
+// file is: treating it as empty used to look like "database not configured".
+func LoadStrict() (Config, error) {
 	var c Config
 	b, err := os.ReadFile(Path())
 	if err != nil {
-		return c
+		if os.IsNotExist(err) {
+			return c, nil
+		}
+		return c, fmt.Errorf("read %s: %w", Path(), err)
 	}
-	_ = json.Unmarshal(b, &c)
+	if err := json.Unmarshal(b, &c); err != nil {
+		return c, fmt.Errorf("parse %s: %w", Path(), err)
+	}
+	return c, nil
+}
+
+// Load keeps the historical signature for callers that only need defaults.
+// Parse failures are now visible in the log instead of silently becoming a
+// zero Config.
+func Load() Config {
+	c, err := LoadStrict()
+	if err != nil {
+		log.Printf("[config] %v；本次按空配置继续", err)
+	}
 	return c
 }
 

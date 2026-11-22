@@ -58,7 +58,7 @@ type TaskDTO struct {
 	HarnessMode        bool               `json:"harness_mode"`
 	ThinkingType       string             `json:"thinking_type,omitempty"`    // 任务级思考开关覆盖（""=跟随模型）
 	ReasoningEffort    string             `json:"reasoning_effort,omitempty"` // 任务级思考深度覆盖（""=跟随模型）
-	ProjectDir         string             `json:"project_dir,omitempty"` // true = HARNESS 会话 agent 驱动（无 planner/worker）
+	ProjectDir         string             `json:"project_dir,omitempty"`      // true = HARNESS 会话 agent 驱动（无 planner/worker）
 	// LLMReady=false 表示当前没有可用模型：任务会被创建但在引擎就绪前不会推进。
 	// 之前这种情况完全静默（看起来像"卡住"），现在控制台可以直接提示。
 	LLMReady          bool     `json:"llm_ready"`
@@ -608,6 +608,7 @@ func agentDTOs(in []*db.Agent) []AgentDTO {
 type LLMProfileDTO struct {
 	ID              string  `json:"id"`
 	Name            string  `json:"name"`
+	ProviderName    string  `json:"provider_name"`
 	Format          string  `json:"format"`
 	BaseURL         string  `json:"base_url,omitempty"`
 	Proxy           string  `json:"proxy,omitempty"`
@@ -643,6 +644,7 @@ func llmProfileDTO(p *db.LLMProfile) LLMProfileDTO {
 	return LLMProfileDTO{
 		ID:               i64s(p.ID),
 		Name:             p.Name,
+		ProviderName:     p.ProviderName,
 		Format:           p.Format,
 		BaseURL:          p.BaseURL,
 		Proxy:            p.Proxy,

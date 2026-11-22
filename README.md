@@ -107,8 +107,8 @@
 
 | | |
 |---|---|
-| ![工作区](docs/screenshots/harness/harness-02-home-light.png) | ![事件流与就地审批](docs/screenshots/harness/harness-03-conversation-light.png) |
-| 工作区：侧栏（对话 + 置顶运行）、事件流、composer | 事件流：思考块、`Bash × N` 合并卡、就地审批卡片 |
+| ![会话视图](docs/screenshots/harness/harness-02-home-light.png) | ![事件流与就地审批](docs/screenshots/harness/harness-03-conversation-light.png) |
+| 会话视图：侧栏（对话 + 置顶运行）、事件流、composer | 事件流：思考块、`Bash × N` 合并卡、就地审批卡片 |
 | ![工作台 DIFF](docs/screenshots/harness/harness-07-workbench-diff-file.png) | ![子代理](docs/screenshots/harness/harness-09-subagents.png) |
 | 工作台 → DIFF：相对基线的 unified diff | 子代理：后台委派、状态与耗时（可单独停止） |
 | ![浏览器 F12](docs/screenshots/harness/harness-11-browser-f12.png) | ![系统就绪](docs/screenshots/harness/harness-12-system-ready.png) |
@@ -150,14 +150,14 @@ canvas `#fcfcfb`、accent `#d97757` clay、hairline `#e8e6dc`，浅/深两套）
 | **审计轨迹** | 每次工具调用与结果成对落 `activity`，可回放；人执行的命令以 `human.sh` 入流 | 轨迹页 / 系统 → 回放（`/api/harness/trajectory`、`/api/harness/replay`）；`GET /api/exploration/activity` 已在 S6-TRIM 删除 |
 | **暂停 / 恢复 / 停止** | 暂停会**收尾在跑的轮次**再停，不腰斩回复 | 顶栏按钮 / `POST /api/tasks/{id}/control` |
 | **纠偏原语** | harness 任务在会话内纠偏：发消息引导（`POST /api/tasks/{id}/say`）、暂停 / 恢复 / 停止（`POST /api/tasks/{id}/control`）。S2 的 intent 级原语（steer / kill / 重排 frontier / replan / 编辑意图）已随 planner/worker 管线在 S6-TRIM 删除 | 会话输入框 / 顶栏按钮 |
-| **就地接管** | 在任务工作区执行命令，输出可勾选交给 agent | 工作台 → 终端 |
+| **就地接管** | 在任务目录执行命令，输出可勾选交给 agent | 工作台 → 终端 |
 | **范围登记** | 越界前必须 `add_task_scope` 并给 reason，落库可查 | agent 工具 / `/api/tasks/{id}/scope` |
 
 ### 可观测
 
 | 能力 | 行为 | 入口 |
 |---|---|---|
-| **事件流** | AG-UI 协议，`?since=<seq>` 断点续传 + 15s 心跳；断线不丢事件、不重放 | `/api/agui/agent?task=N&since=<seq>` |
+| **事件流** | AG-UI 协议，`?since=<seq>` 断点续传 + 15s 心跳；30 分钟连接窗口到期发 `RUN_RESUMED` 让客户端续传，只有任务真正结束才发 `RUN_FINISHED` | `/api/agui/agent?task=N&since=<seq>` |
 | **上下文占用** | 实时百分比 + 已用/窗口；≥70% 琥珀、≥90% 红 | composer 右侧 |
 | **压缩计数** | SDK 真实事件优先，没有则按同轮内输入 token 回落推断，并把「推断」写进单位 | 用量页 |
 | **预算曲线** | 每轮输入 token；压缩回落处画竖虚线 | `/api/harness/budget/{id}` |
@@ -175,9 +175,9 @@ canvas `#fcfcfb`、accent `#d97757` clay、hairline `#e8e6dc`，浅/深两套）
 | **浏览器会话** | 一任务一会话，Playwright 与 chrome-devtools 共用；崩溃重建、标签隔离、30 分钟空闲回收 | 右栏「浏览器」 |
 | **F12 面** | console 错误按级别解析展示 + 最近 `mcp__*` 动作；**network 表后端未建模，界面明说** | 浏览器 → F12 |
 | **截图管线** | 内容寻址存 `<data>/browser/<sha256>.png`，`/api/harness/shot/{hash}` 直出 | 浏览器 → 截图 |
-| **MCP / 技能** | MCP server 与 skill 在界面里只读展示（列表）；新增 / 删除 / 刷新、技能文件管理没有 HTTP 入口，改动请直接改库（MCP）或改 `skills/` 目录（技能）后重启 | 设置 → MCP / 技能 |
+| **MCP / 技能** | MCP server 与 skill 在界面里只读展示（列表）；MCP 的增删改/刷新已有 HTTP 入口 `/api/mcp`，技能文件仍直接改 `skills/` 目录后重启 | 设置 → MCP / 技能 |
 | **多模型** | 供应商在 UI 里配；故障转移链、任务级覆盖、按模型目录补上下文与档位 | 设置 → 供应商与模型 |
-| **通知** | 已配好的邮件 / webhook 渠道照常投递（投递循环直接读库，含重试与摘要节流）；渠道的增删改测没有 HTTP 入口，控制台也没有通知设置页 | — |
+| **通知** | 渠道的增删改查/测试与投递重试已有 HTTP 入口 `/api/notify/*`，但控制台暂无通知设置页；投递循环读库，含重试与摘要节流 | — |
 
 ### 交付
 
@@ -278,7 +278,7 @@ make build && ./artex-harness -addr :8797 -data ./data-harness
 | Flag | 默认 | 说明 |
 |---|---|---|
 | `-addr` | `:8797` | HTTP 监听地址 |
-| `-data` | 可执行文件同级 `data-harness/` | 数据目录（工作区、transcript、截图、证据） |
+| `-data` | 可执行文件同级 `data-harness/` | 数据目录（任务目录、transcript、截图、证据） |
 | `-proxy` | `127.0.0.1:8798` | 流量记录代理；传 `""` 关闭 |
 | `-open-browser` | `true` | 启动后在默认浏览器打开控制台；无图形会话时静默跳过，传 `false` 关闭 |
 
@@ -296,9 +296,12 @@ make build && ./artex-harness -addr :8797 -data ./data-harness
 | `HARNESS_SUBAGENT_TIMEOUT` | `10m` | 单个子代理预算（脱钩父轮次取消后仍受此限制） |
 | `HARNESS_COMPACT_AUTO_RATIO` | `0.7` | 摘要压缩触发比例（占**有效窗口**） |
 | `HARNESS_COMPACT_MICRO_RATIO` | `0.5` | 清旧工具结果的触发比例 |
-| `HARNESS_SHUTDOWN_DRAIN` | 默认开 | 关停前先给在跑的轮次收尾 |
+| `HARNESS_SHUTDOWN_DRAIN` | `30s` | 关停前等待 task 轮次 / conversation 轮次 / 委派全部收尾的上限；`0` 关闭等待 |
 | `ARTEX_NOTIFY_ALLOW_LOCAL` | 空 | 允许通知投递到回环/内网地址（默认拦，因为这是 SSRF 面；本机 SMTP 中继常需显式打开） |
 | `ARTEX_UPDATE_GITHUB_TOKEN` | 空 | 自更新读取私有仓库 Release 用 |
+| `ARTEX_CORS_ORIGINS` | 空 | 允许跨域访问 API 的来源白名单（逗号分隔）；同源永远允许，默认无通配符。反向代理部署应填公开来源 |
+| `ARTEX_DEV_NO_AUTH` | 空 | **仅限本机调试**：设为 `1/true/yes/on` 时后端跳过所有 JWT 校验，`/api/auth/status` 直接报告已初始化；生产/公网严禁设置 |
+| `VITE_DEV_NO_AUTH` | 空 | 仅影响 `npm run dev`：`0/false/no/off` 可保留登录门；默认开发态直接进入 HARNESS，生产构建忽略此变量 |
 
 ### `artex-harness.json`（可选）
 
@@ -342,7 +345,7 @@ make build && ./artex-harness -addr :8797 -data ./data-harness
         ┌───────────────────────────┼───────────────────────────┐
         ▼                           ▼                           ▼
   PostgreSQL 14+            <data>/ 磁盘                 外部子进程
-  （51 张表：任务/活动/        （工作区/transcript/          （Bash / MCP server
+  （51 张表：任务/活动/        （任务目录/transcript/          （Bash / MCP server
     图谱/审批/通知/发现）          截图/证据）                   / npx playwright）
 ```
 
@@ -398,7 +401,7 @@ third_party/    vendored agent SDK（带本地补丁）
 
 ```
 <data>/
-├── tasks/<taskID>/          任务自有工作区（未绑定项目目录时）
+├── tasks/<taskID>/          任务自有目录（界面不提供目录选择或改绑入口）
 ├── transcripts/             会话 transcript（含 subagents/ sidechain）
 ├── baselines/<taskID>/      与基线比对的参照（绑定项目目录时移到这里，不污染用户目录）
 ├── checkpoints/<taskID>/    每轮文件快照与回滚
@@ -497,11 +500,11 @@ GET /api/agui/agent?task=N&since=<seq>&follow=1
 
 | 面 | 现状 |
 |---|---|
-| **鉴权** | 单账户（用户名固定 `ARTEX`）+ bcrypt 密码 + JWT；首个登录前必须先设密码 |
+| **鉴权** | 单账户（用户名固定 `ARTEX`）+ bcrypt 密码 + JWT；令牌只从 Bearer 头或 cookie 读取（不再接受 `?token=`）；改密会轮换 JWT 密钥并吊销所有旧会话 |
 | **审批门** | 规则匹配（正则/工具名/参数）+ 可选 LLM judge；命中 `ask` 必须人工放行才执行；子代理继承同一套 hooks |
 | **审计** | 每次工具调用与结果成对落库（含被拒绝的那次及原因）；可回放、可导出 |
 | **范围** | 任务目标 + 已登记的 scope 就是授权边界；越界需显式登记并给依据 |
-| **密钥** | LLM 密钥存库，接口**不回显**；JWT 密钥来自可执行文件同级 `harness-jwt.key`（权限 0600） |
+| **密钥** | LLM 密钥存库，接口**不回显**；JWT 密钥来自可执行文件同级 `harness-jwt.key`（权限 0600），改密后自动轮换 |
 | **上传** | 原子落盘（临时文件 + rename），不会留半截文件 |
 | **DSN 脱敏** | 日志与错误里不打印连接串密码 |
 | **网络** | 通知投递默认拒绝回环/内网地址（SSRF 面），需要本机 SMTP 中继时显式设 `ARTEX_NOTIFY_ALLOW_LOCAL=1` |
@@ -524,7 +527,7 @@ GET /api/agui/agent?task=N&since=<seq>&follow=1
 需要备份两处，缺一不可：
 
 1. **PostgreSQL**：任务、活动、图谱、发现、审批、通知、设置全在这里。
-2. **`<data>/`**：transcript、工作区文件、基线、检查点、委派结果、截图、证据 blob。
+2. **`<data>/`**：transcript、任务目录文件、基线、检查点、委派结果、截图、证据 blob。
    数据库里有指针（例如 `output_path`），只备份库会拿到一堆指向空文件的记录。
 
 ### 升级与回滚
@@ -571,12 +574,12 @@ HARNESS_TEST_DB=<库名> make test-db   # 需要 PG 的测试：会重建 schema
 
 | 项 | 现状 |
 |---|---|
-| 测试函数 | **819** 个，分布在 **191** 个 `_test.go` |
-| 无数据库的包 | `agent` `harness` `config` `guard` 等 **14 个包**全绿（`make test`） |
+| 测试函数 | **800+** 个，分布在 **200+** 个 `_test.go`（不含 vendored `third_party`） |
+| 无数据库的包 | `agent` `harness` `config` `guard` 等包可跑 `make test` |
 | 需要数据库 | `db` / `server` 共 400+ 用例，**必须**显式 `HARNESS_TEST_DB`，且与 DSN 库名一致才执行 |
 | 离线自证 | `go run ./eval/cmd/harness-smoke`（假 provider，无网络无 key） |
 | 行为门禁 | `go run ./eval/cmd/harness-gate`：双跑对照，硬/软判据；改一句拒绝话术就会红 |
-| 前端 | `vite build` 确定性（两次构建 hash 一致），产物与源码同步由 CI 校验 |
+| 前端 | `cd web && npm test`（Node 内置测试：错误信封 / assertOk / 退避 / SSE 事件分类 / cookie / 401 事件）+ `npm run build`；CI 再校验产物与源码一致 |
 | CI 作业 | `gate` → `plan` → `signals` → `frontend` → `build` → `finalize` →（有 tag 时）`release` |
 
 **测试库守卫**：`HARNESS_TEST_DB` 与 `HARNESS_PG_DSN` 里的库名不一致时**先跳过、不重建 schema**——
@@ -635,7 +638,7 @@ S4 会话栈收敛与能力注册表 → S5 控制台成为唯一界面 → Spri
 | 缺口 | 原因 |
 |---|---|
 | F12 的 **network** 结构化面板 | 后端只按 console 级别解析 `chrome-devtools` 输出，请求/响应表尚未建模 |
-| 侧栏**项目树 / 多项目** | 数据模型是"一个运行 = 一个工作区目录"且互斥，做树要先引入 project 实体并重做互斥语义 |
+| 侧栏**项目树 / 多项目** | 运行模型是"一个运行 = 一个任务自有目录"；界面已移除目录选择与改绑入口，做树需要先引入 project 实体并重做互斥语义 |
 | 代码块**语法高亮**与语言标签 | 移除了写死浅色的 GitHub 主题；恢复需要一份读 `data-theme` 的自有配色映射 |
 | 多用户 / 角色 / 配额 | 单账户设计，不在当前范围 |
 | 多副本部署 | 进程内状态未外置 |

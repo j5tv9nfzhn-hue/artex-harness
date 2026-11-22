@@ -10,13 +10,13 @@
 | 文件 | 画面内容 |
 |---|---|
 | `harness-01-login.png` | 登录门：`artex-harness` 卡片、用户名固定 `ARTEX`、密码框、条款一行 |
-| `harness-02-home-light.png` | 工作区：左栏（对话 + 置顶运行 + 旧管线分组）、中栏事件流顶部（轮次块 + 本轮计划）、composer |
+| `harness-02-home-light.png` | 会话视图：左栏（对话 + 置顶运行 + 旧管线分组）、中栏事件流顶部（轮次块 + 本轮计划）、composer |
 | `harness-03-conversation-light.png` | 事件流底部：思考块、连续 `Bash × N` 合并卡、Write 调用、**就地审批卡片**（拒绝 / 允许）、输入区 |
 | `harness-04-usage-light.png` | 用量页：日历热力格（369.7k tokens / 近 26 周）、六张统计卡（含「压缩 1 次（推断）」）、每轮输入 token 曲线与压缩回落竖虚线 |
 | `harness-05-workbench-files.png` | 右栏工作台 → 文件：文件树与 A/M/D 变更标记、大小 |
 | `harness-06-workbench-diff.png` | 工作台 → DIFF：相对基线的变更清单（`A` 新增 / `M` 修改） |
 | `harness-07-workbench-diff-file.png` | DIFF 正文：unified diff（`@@` 块、`+`/`-` 着色） |
-| `harness-08-workbench-terminal.png` | 工作台 → 终端：人在任务工作区执行命令、退出码与耗时，并在事件流里记为 `human.sh` |
+| `harness-08-workbench-terminal.png` | 工作台 → 终端：人在任务目录执行命令、退出码与耗时，并在事件流里记为 `human.sh` |
 | `harness-09-subagents.png` | 子代理面板：两条后台委派（侦察 已完成 4分10秒 / 验证 失败 1分0秒）、计数徽标 |
 | `harness-10-browser-session.png` | 浏览器面板 → 会话：Playwright 与 DevTools 均 `live`、标签 2 条、最近使用时间 |
 | `harness-11-browser-f12.png` | 浏览器 → F12：console 错误分级列表、最近 `mcp__*` 动作，并写明 network 表不在此版本 |
@@ -26,6 +26,10 @@
 | `harness-15-conversation-dark.png` | 深色：同一事件流（近黑画布、边框作高光） |
 | `harness-16-chat-light.png` | 对话这条产品线：侧栏「对话」分组、用户消息 + Markdown 三段结论 |
 | `harness-17-narrow-900.png` | 窄窗口 900px：侧栏隐藏、右栏转为底部横条（工作台页签仍在） |
+
+> **时效提示（2026-11-22）**：这批截图仍带着已被移除的界面元素——侧栏「工作区」分组、composer 的目录芯片、
+> 工作台的「项目」页签（见 `PROVENANCE.md` §3.32）。文案已按当前界面对齐，图片本身尚未重拍；
+> 重拍需要 `seed-demo.sh` 灌一个独立测试库后再跑 `capture.mjs`，不要把脚本指向在用的 `artex_harness`。
 
 ## 这些图是怎么来的（可复算）
 

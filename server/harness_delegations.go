@@ -89,3 +89,12 @@ func (s *Server) harnessDelegationStop(w http.ResponseWriter, r *http.Request) {
 	}
 	writeJSON(w, http.StatusOK, map[string]any{"stopped": r.PathValue("did")})
 }
+
+// activeDelegations is part of the shutdown drain condition. A subagent context
+// is deliberately detached from its parent, so the parent's LLM counter alone
+// cannot tell us the process is quiet.
+func activeDelegations() bool { return delegation.Global.RunningCount() > 0 }
+
+// CancelAllDelegations is called after the bounded drain window expires. It is
+// the only cancel signal a detached subagent can receive from process shutdown.
+func CancelAllDelegations() int { return delegation.Global.KillAll() }

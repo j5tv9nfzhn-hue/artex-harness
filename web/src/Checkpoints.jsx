@@ -5,7 +5,7 @@ import { toast } from "./toast.jsx";
 import { authedFetch, errorText } from "./lib/auth.js";
 
 /* 检查点与回滚（Sprint 2）。
- * 每次轮次开始时后端对工作区做哈希快照；这里列出还原点、预览影响范围、
+ * 每次轮次开始时后端对任务目录做哈希快照；这里列出还原点、预览影响范围、
  * 再显式执行。刻意不做"一键撤销"：回滚会删掉快照之后新增的文件，
  * 必须让操作者先看到 deleted / untracked 列表。 */
 
@@ -87,7 +87,7 @@ export default function Checkpoints({ taskId, onRestored }) {
         <Dialog.Content maxWidth="560px">
           <Dialog.Title>回滚到第 {rev} 轮之前</Dialog.Title>
           <Dialog.Description size="1" color="gray">
-            这会修改任务工作区。以下范围来自快照预览，请逐条确认。
+            这会修改任务目录。以下范围来自快照预览，请逐条确认。
           </Dialog.Description>
           {plan ? (
             <Flex direction="column" gap="3" mt="3">

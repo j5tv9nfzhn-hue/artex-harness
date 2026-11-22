@@ -1449,3 +1449,11 @@ ALTER TABLE tasks ADD COLUMN IF NOT EXISTS project_dir TEXT NOT NULL DEFAULT '';
 -- 改 profile 会把该模型下所有会话一起改掉。
 ALTER TABLE tasks ADD COLUMN IF NOT EXISTS thinking_type TEXT NOT NULL DEFAULT '';
 ALTER TABLE tasks ADD COLUMN IF NOT EXISTS reasoning_effort TEXT NOT NULL DEFAULT '';
+
+-- Sidebar history: archive preserves activities; forks retain their source link.
+ALTER TABLE conversations ADD COLUMN IF NOT EXISTS archived_at TIMESTAMPTZ;
+ALTER TABLE conversations ADD COLUMN IF NOT EXISTS parent_id BIGINT REFERENCES conversations(id) ON DELETE SET NULL;
+CREATE INDEX IF NOT EXISTS idx_conversations_parent ON conversations(parent_id) WHERE parent_id IS NOT NULL;
+
+-- Optional provider label, independent of the model's display name.
+ALTER TABLE llm_profiles ADD COLUMN IF NOT EXISTS provider_name TEXT NOT NULL DEFAULT '';

@@ -9,6 +9,6 @@ export default defineConfig({
   build: { outDir: "../server/console-app", emptyOutDir: true },
   server: {
     port: 3020,
-    proxy: { "/api": "http://127.0.0.1:8899" },
+    proxy: { "/api": "http://127.0.0.1:8797" },
   },
 });

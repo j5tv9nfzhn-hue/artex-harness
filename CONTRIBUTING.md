@@ -20,9 +20,8 @@ make run                      # 前端用仓库里已构建的产物
 改控制台后：
 
 ```bash
-make web && make build        # 重新构建前端 → 打进二进制（npm ci + vite build）
+make web && npm --prefix web test && make build   # 重新构建前端 → 跑前端测试 → 打进二进制
 ```
-
 ## 日常命令
 
 ```bash
@@ -58,8 +57,8 @@ make build-all  # 控制台 + 后端
 
 ## 代码规则
 
-1. **不引入未使用的依赖**；前端优先用已有库（Radix Themes / lucide / motion / cmdk /
-   recharts / sonner / react-markdown / @tanstack/react-virtual / date-fns），不要手写组件。
+1. **不引入未使用的依赖**；视觉组件只用 `web/src/tokens.css` + `web/src/ui.jsx` 的手写原语层，
+   不再引入带自身调色板/半径/阴影的组件库（Radix Themes、recharts、sonner 等已移除）。
 2. **注释解释"为什么"**，不复述"做了什么"。反直觉的地方（阈值、顺序、并发假设）必须写理由。
 3. **不做假控件**：后端没有的能力，界面禁用并写明原因。
 4. **失败必须可见**：不允许 `catch {}` 静默；每个错误态要有原因 + 重试。
@@ -90,5 +89,5 @@ make build-all  # 控制台 + 后端
 | `server/agui.go` 的 since/心跳 | 长任务断线会丢事件 |
 | 压缩阈值 / 窗口 | 阈值 > 实际窗口会让每轮都压缩 |
 | `agent/harness.go` 的 subagent.Config | 不继承 hooks = 绕过审批门；不设 CanUseTool = 子代理的 Bash 全被拒 |
-| 关停路径（`cmd/artex/main.go`） | 不等待收尾 = 把说到一半的回复腰斩 |
+| 关停路径（`cmd/artex/main.go`、`server.DrainAgents`） | drain 现在还要等 conversation 轮次与委派；超时后显式 kill 脱离父上下文的子代理 |
 | 测试 TestMain 顺序 | 先重建后校验 = 清空开发库 |
