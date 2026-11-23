@@ -334,9 +334,65 @@ func (e *Engine) StopTask(taskID string) {
 	e.deleteMu.Unlock()
 }
 
-// cancelExec cancels a task's current per-task exec context (any in-flight
-// planner.Plan / worker.Execute), if present. Shared by Pause and the settle
-// sequence's hard-drain backstop.
+// ForceStop cancels a task's runtime and waits (bounded) for its loops to exit,
+// so a task stuck in a long tool call can actually be ended. Unlike StopTask it
+// does NOT clear Engine maps or the delete barrier: the caller still owns
+// cleanup (delete/archive), and a timed-out wait is reported instead of hanging
+// the request forever.
+//
+// The pause barrier is installed first (like BeginDelete): a turn aborted by the
+// cancellation must not be able to start new work while the caller drains.
+// Returns false when loops were still alive at the deadline — the caller must
+// decide whether to proceed anyway (delete: data is gone, a late write just
+// fails) or fail loudly (archive: a snapshot taken mid-turn would be inconsistent).
+func (e *Engine) ForceStop(taskID string, timeout time.Duration) bool {
+	e.Pause(taskID, agent.AbortTaskDeleted)
+	// Block new routine registration while we wait (same discipline as StopTask:
+	// callers of registerTaskRoutines hold deleteMu for reading). The delete
+	// barrier is only released here when this call installed it — a delete/archive
+	// caller that already holds the barrier keeps it until its own cleanup.
+	e.deleteMu.Lock()
+	_, alreadyDeleting := e.deleting.Load(taskID)
+	e.deleting.Store(taskID, true)
+	e.deleteMu.Unlock()
+	exited := e.waitRuntimeExit(taskID, timeout)
+	if !alreadyDeleting {
+		e.deleteMu.Lock()
+		e.deleting.Delete(taskID)
+		e.deleteMu.Unlock()
+	}
+	return exited
+}
+
+// waitRuntimeExit cancels the task runtime and waits (bounded) for its loops to
+// exit. A nil runtime means nothing is running.
+func (e *Engine) waitRuntimeExit(taskID string, timeout time.Duration) bool {
+	e.runtimeMu.Lock()
+	rt := e.runtimes[taskID]
+	if rt != nil {
+		rt.cancelCause(agent.AbortTaskDeleted)
+	}
+	e.runtimeMu.Unlock()
+	if rt == nil {
+		return true
+	}
+	done := make(chan struct{})
+	go func() {
+		rt.wg.Wait()
+		close(done)
+	}()
+	if timeout <= 0 {
+		timeout = 30 * time.Second
+	}
+	timer := time.NewTimer(timeout)
+	defer timer.Stop()
+	select {
+	case <-done:
+		return true
+	case <-timer.C:
+		return false
+	}
+}
 func (e *Engine) cancelExec(taskID string, cause error) {
 	e.execMu.Lock()
 	if cancel := e.execCancel[taskID]; cancel != nil {

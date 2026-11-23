@@ -165,6 +165,7 @@ a { color: var(--c-link); }
 }
 .row:hover { background: var(--c-hover-plate); color: var(--c-ink); }
 .row.active { background: var(--c-selected); color: var(--c-ink); font-weight: 600; box-shadow: inset 2px 0 var(--c-accent); }
+.row.selected { background: var(--c-selected); }
 .row .row-title { flex: 1; min-width: 0; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
 .row .row-tail { flex: none; display: flex; align-items: center; gap: 2px; }
 .row .row-time { flex: none; font-size: 11px; color: var(--c-ink-4); font-variant-numeric: tabular-nums; }

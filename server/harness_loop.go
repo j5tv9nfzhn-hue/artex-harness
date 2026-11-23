@@ -53,9 +53,27 @@ func (e *Engine) harnessLoop(ctx context.Context, t *Task) {
 	// begin the task: sending the generic "start" input first would burn a turn
 	// and leave the real message for later.
 	first := !t.HasPendingHarnessMessage()
+	// pendingInput carries a message that was already taken from the inbox when a
+	// pause landed mid-handoff: dropping it would silently lose a human message.
+	var pendingInput string
+	hasPending := false
 	for {
+		if e.IsDeleting(t.ID) {
+			return
+		}
+		// Paused: park here instead of returning. Returning left e.started set
+		// with the goroutine gone, so a later resume/Say never ran (same trap as
+		// the turn-end park below). Resume wakes the wait through Task.Notify.
+		if e.IsPaused(t.ID) {
+			if !e.waitUnpaused(ctx, t) {
+				return
+			}
+			continue
+		}
 		var input string
-		if first {
+		if hasPending {
+			input, hasPending = pendingInput, false
+		} else if first {
 			input = harnessFirstInput
 			first = false
 		} else {
@@ -70,7 +88,11 @@ func (e *Engine) harnessLoop(ctx context.Context, t *Task) {
 			}
 		}
 		if e.IsPaused(t.ID) || e.IsDeleting(t.ID) {
-			return
+			pendingInput, hasPending = input, true
+			if e.IsDeleting(t.ID) {
+				return
+			}
+			continue
 		}
 		if !e.beginTaskOperation(t.ID) {
 			return
@@ -79,15 +101,20 @@ func (e *Engine) harnessLoop(ctx context.Context, t *Task) {
 		if !ok {
 			e.decInflight(t.ID)
 			// No runtime yet (no model configured): wait rather than spin.
+			// The input already taken from the inbox is kept for the retry.
+			pendingInput, hasPending = input, true
 			if sleepCtx(ctx, 2*time.Second) {
 				return
 			}
-			first = true
 			continue
 		}
 		if e.IsPaused(t.ID) || e.IsDeleting(t.ID) {
 			e.decInflight(t.ID)
-			return
+			pendingInput, hasPending = input, true
+			if e.IsDeleting(t.ID) {
+				return
+			}
+			continue
 		}
 
 		// A turn is about to run: the task must not keep looking "created" while the
@@ -113,7 +140,14 @@ func (e *Engine) harnessLoop(ctx context.Context, t *Task) {
 		// stream and resolve against THIS task's rules (same contract as a work run).
 		// The optional policyEmit hook lets the server layer write typed
 		// permission-decision rows into the same stream (Sprint 2).
-		runCtx := intercept.WithTaskContext(ctx, t.ID, "harness", emit, e.policyEmit)
+		//
+		// The turn runs under the Pause-cancellable exec context, not the loop's
+		// lifetime context: Pause used to leave the running turn alone (its ctx was
+		// the loop ctx), so a paused task kept working until the turn ended on its
+		// own — and delete/archive's 10s drain kept failing. execContextFor hands
+		// out a fresh context after resume.
+		turnCtx := e.execContextFor(ctx, t.ID)
+		runCtx := intercept.WithTaskContext(turnCtx, t.ID, "harness", emit, e.policyEmit)
 		e.BeginLLMCall(t.ID)
 		text, reason, err := h.Run(runCtx, agent.HarnessRunRequest{
 			TaskID:      taskIDInt(t.ID),
@@ -154,6 +188,10 @@ func (e *Engine) harnessLoop(ctx context.Context, t *Task) {
 		// A turn is finished. If nothing was queued while it ran, the conversation
 		// is at rest: mark the task done so it stops looking "running" forever.
 		//
+		// Not when the turn was cut short by a pause or a delete: a paused task
+		// must stay pausable/resumable (marking it done would make resume reject
+		// it as terminal), and a task being deleted must not flip to done mid-cleanup.
+		//
 		// Park, do NOT return. The loop goroutine IS this task's harness consumer:
 		// returning left e.started set (only StopTask clears it) while the goroutine
 		// was gone, so the next Say()/background-delegation wake called Resume→Notify
@@ -163,7 +201,7 @@ func (e *Engine) harnessLoop(ctx context.Context, t *Task) {
 		// keeps one goroutine per live idle task — exactly the "等待人工指示" state it
 		// represents — and both the human inbox and <task-notification> wake it. Delete
 		// and shutdown cancel rt.ctx, so the parked select unblocks and exits cleanly.
-		if !t.HasPendingHarnessMessage() {
+		if !t.HasPendingHarnessMessage() && !e.IsPaused(t.ID) && !e.IsDeleting(t.ID) {
 			if won, serr := e.m.SetTaskStatusGuarded(t.ID, "done"); serr != nil {
 				log.Printf("[harness] task %s 落完成态失败: %v", t.ID, serr)
 			} else if won {
@@ -174,6 +212,21 @@ func (e *Engine) harnessLoop(ctx context.Context, t *Task) {
 			}
 		}
 	}
+}
+
+// waitUnpaused parks the harness loop while the task is paused. It returns
+// false when the loop context is cancelled (delete/shutdown), true once the
+// task is resumed (or was never paused). Any Task.Notify wakes the wait —
+// graph changes included — so the pause flag is always re-checked.
+func (e *Engine) waitUnpaused(ctx context.Context, t *Task) bool {
+	for e.IsPaused(t.ID) {
+		select {
+		case <-ctx.Done():
+			return false
+		case <-t.NotifyChan():
+		}
+	}
+	return !e.IsDeleting(t.ID)
 }
 
 // taskIDInt parses a task id that the manager keeps as a string. Named apart from

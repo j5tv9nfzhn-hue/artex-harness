@@ -13,7 +13,7 @@ import remarkGfm from "remark-gfm";
 import { Toaster, toast } from "./toast.jsx";
 import Sparkline from "./Sparkline.jsx";
 import Palette from "./Palette.jsx";
-import { Copy, Menu, Pause, Play, Plus } from "lucide-react";
+import { Copy, Menu, Pause, Play, Plus, Square } from "lucide-react";
 import Sidebar from "./Sidebar.jsx";
 import Composer from "./Composer.jsx";
 const SettingsView = lazy(() => import("./SettingsView.jsx"));
@@ -277,6 +277,9 @@ function Console({ theme, onLogout }) {
     return () => { dead = true; clearInterval(id); };
   }, []);
 
+  /* 强制结束确认框（3.35）：停轮次 + 杀后台命令，任务进 cancelled 终态。 */
+  const [confirmStop, setConfirmStop] = useState(false);
+
   async function control(action) {
     if (!taskId) return toast.error("先选择一个会话");    try {
       const r = await authedFetch(`/api/tasks/${encodeURIComponent(taskId)}/control`, {
@@ -285,7 +288,8 @@ function Console({ theme, onLogout }) {
         body: JSON.stringify({ action }),
       });
       if (!r.ok) throw new Error(await errorText(r));
-      toast.success(action === "pause" ? "已暂停" : "已恢复");
+      toast.success(action === "pause" ? "已暂停" : action === "stop" ? "已强制结束" : "已恢复");
+      if (action === "stop") loadTasks?.();
     } catch (e) { toast.error(e.message); }
   }
 
@@ -416,6 +420,19 @@ function Console({ theme, onLogout }) {
       </ErrorBoundary> : null}
       <NewTaskDialog open={newOpen} onOpenChange={setNewOpen}
                      onCreated={(t) => { setTasks(prev => [t, ...prev]); pickTab({ type: "task", id: String(t.id), title: t.name || t.goal || "新运行" }); openTab({ type: "task", id: String(t.id), title: t.name || t.goal || "新运行" }); }} />
+      {/* 强制结束确认：停轮次 + 杀后台命令，任务进 cancelled 终态，不可恢复。 */}
+      <Dialog.Root open={confirmStop} onOpenChange={setConfirmStop}>
+        <Dialog.Content maxWidth="440px">
+          <Dialog.Title>强制结束当前任务？</Dialog.Title>
+          <Dialog.Description>
+            立即停掉正在跑的轮次，终止后台命令与终端进程，任务进入“已停止”状态，之后可以删除或归档。此操作不可恢复。
+          </Dialog.Description>
+          <Flex gap="2" mt="4" justify="end">
+            <Dialog.Close><Button variant="ghost">取消</Button></Dialog.Close>
+            <Button variant="solid" color="red" onClick={() => { setConfirmStop(false); control("stop"); }}>强制结束</Button>
+          </Flex>
+        </Dialog.Content>
+      </Dialog.Root>
       <div className="app">
         <Sidebar tasks={harnessRuns} legacy={legacyRuns} taskId={taskId} onPick={pickTask}
                  convs={convs} convId={convId} onPickConv={pickConversation} onConversationChange={conversationChanged} onConversationFork={conversationForked}
@@ -469,6 +486,9 @@ function Console({ theme, onLogout }) {
                 </Tooltip>
                 <Tooltip content="恢复任务">
                   <IconButton aria-label="恢复" onClick={() => control("resume")}><Play size={13} /></IconButton>
+                </Tooltip>
+                <Tooltip content="强制结束：立即停掉正在跑的轮次、终止后台命令，任务进入已停止状态（不可恢复）">
+                  <IconButton aria-label="强制结束" color="red" onClick={() => setConfirmStop(true)}><Square size={13} /></IconButton>
                 </Tooltip>
                 {pendingCount > 0 ? (
                   <Tooltip content={`${pendingCount} 个审批等待处理`}>

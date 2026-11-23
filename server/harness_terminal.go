@@ -137,8 +137,23 @@ func runShellCommand(parent context.Context, dir, cmdline string, timeout time.D
 	ctx, cancel := context.WithTimeout(parent, timeout)
 	defer cancel()
 	c := exec.CommandContext(ctx, "bash", "-lc", cmdline)
+	// Own process group + watchdog: without the group kill, a command that
+	// backgrounds a child (`something &`) leaves it holding the output pipes and
+	// CombinedOutput never returns even after the timeout killed bash.
+	detachShell(c)
 	c.Dir = dir
+	watchDone := make(chan struct{})
+	go func() {
+		select {
+		case <-ctx.Done():
+			if c.Process != nil {
+				killShellTree(c.Process)
+			}
+		case <-watchDone:
+		}
+	}()
 	out, err := c.CombinedOutput()
+	close(watchDone)
 	code := 0
 	if err != nil {
 		var ee *exec.ExitError

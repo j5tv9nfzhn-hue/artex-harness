@@ -1,11 +1,13 @@
 import { useRef, useState } from "react";
 import { Archive, ArchiveRestore, Copy, GitBranch, MoreHorizontal, Pencil, Pin, Trash2 } from "lucide-react";
-import { Button, ContextMenu, Dialog, DropdownMenu, Flex, IconButton, TextField } from "./ui.jsx";
+import { Button, Checkbox, ContextMenu, Dialog, DropdownMenu, Flex, IconButton, TextField } from "./ui.jsx";
 import { requestJSON } from "./lib/request.js";
 import { toast } from "./toast.jsx";
 
-/** Both menu entry points share actions, request locking and recovery feedback. */
-export default function ConversationHistoryRow({ conversation: c, active, collapsed, style, time, onPick, onChange, onFork }) {
+/** Both menu entry points share actions, request locking and recovery feedback.
+ *  多选态（3.33）：selecting 时行首改复选框，点行/回车/空格切换勾选，不打开
+ *  对话、不弹右键菜单；行尾的 "…" 菜单也一并隐藏。 */
+export default function ConversationHistoryRow({ conversation: c, active, collapsed, style, time, onPick, onChange, onFork, selecting, selected, onToggleSelect }) {
   const [dialog, setDialog] = useState(null);
   const [title, setTitle] = useState(c.title || "");
   const [busy, setBusy] = useState(false);
@@ -63,24 +65,29 @@ export default function ConversationHistoryRow({ conversation: c, active, collap
   return <>
     <ContextMenu.Root>
       <ContextMenu.Trigger>
-        <div ref={rowRef} style={style} className={`row conversation-row${active ? " active" : ""}`} role="button" tabIndex={0}
+        <div ref={rowRef} style={style} className={`row conversation-row${active ? " active" : ""}${selected ? " selected" : ""}`} role="button" tabIndex={0}
           data-conversation-id={c.id} aria-current={active ? "page" : undefined} aria-busy={busy}
           aria-label={collapsed ? label : undefined} title={`${label}${c.parent_id ? ` · 分支自 #${c.parent_id}` : ""}${c.archived ? " · 已归档" : ""}`}
-          onClick={() => onPick(String(c.id))}
-          onKeyDown={e => { if (e.target === e.currentTarget && (e.key === "Enter" || e.key === " ")) { e.preventDefault(); onPick(String(c.id)); } }}>
-          <span className="dot" style={{ color: c.running ? "var(--c-status-running)" : "var(--c-ink-4)" }} />
+          onClick={() => { if (selecting) onToggleSelect?.(); else onPick(String(c.id)); }}
+          onContextMenu={selecting ? (e) => { e.preventDefault(); e.stopPropagation(); } : undefined}
+          onKeyDown={e => { if (e.target === e.currentTarget && (e.key === "Enter" || e.key === " ")) { e.preventDefault(); if (selecting) onToggleSelect?.(); else onPick(String(c.id)); } }}>
+          {selecting
+            ? <Checkbox checked={selected} onCheckedChange={() => onToggleSelect?.()} onClick={(e) => e.stopPropagation()} aria-label={`选择对话 ${label}`} />
+            : <span className="dot" style={{ color: c.running ? "var(--c-status-running)" : "var(--c-ink-4)" }} />}
           {!collapsed ? <>
             <span className="row-title">{label}</span>
             {c.pinned ? <Pin size={11} aria-label="已置顶" /> : null}
             {c.parent_id ? <GitBranch size={11} aria-label="分支对话" /> : null}
             {c.archived ? <Archive size={11} aria-label="已归档" /> : null}
             <span className="row-tail">
+              {selecting ? null : (
               <DropdownMenu.Root>
                 <DropdownMenu.Trigger>
                   <IconButton size="1" aria-label={`对话操作：${label}`} className="conversation-row__menu" onClick={e => e.stopPropagation()}><MoreHorizontal size={14} /></IconButton>
                 </DropdownMenu.Trigger>
                 <DropdownMenu.Content align="end">{items(DropdownMenu)}</DropdownMenu.Content>
               </DropdownMenu.Root>
+              )}
               <span className="row-time">{time}</span>
             </span>
           </> : null}

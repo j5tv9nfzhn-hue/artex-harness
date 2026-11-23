@@ -6,7 +6,7 @@ import {
   Archive, Bell, Copy, Info, LogOut, MoreHorizontal, PanelLeftClose, PanelLeftOpen,
   Pencil, Pin, Plus, Search, Settings, ShieldAlert, SlidersHorizontal, FolderPlus, X,
 } from "lucide-react";
-import { Avatar, Badge, Box, Button, ContextMenu, Dialog, DropdownMenu, Flex, IconButton, Separator, BrandMark, Text, TextField, Tooltip } from "./ui.jsx";
+import { Avatar, Badge, Box, Button, Checkbox, ContextMenu, Dialog, DropdownMenu, Flex, IconButton, Separator, BrandMark, Text, TextField, Tooltip } from "./ui.jsx";
 import { assertOk, authHeaders, authedFetch, errorText } from "./lib/auth.js";
 import ConversationHistoryRow from "./ConversationHistoryRow.jsx";
 import { conversationGroups } from "./lib/conversations.js";
@@ -66,6 +66,13 @@ export default function Sidebar({
   const [renaming, setRenaming] = useState(null);
   const [newName, setNewName] = useState("");
   const [showArchived, setShowArchived] = useState(false);
+  /* 对话多选：批量删除（3.33）。行首复选框 + 底部操作条，确认后按每批
+   * 100 条调已有批量删除接口；删完经 onConversationChange 逐条通知 App，
+   * 由它关掉已打开的对话标签并更新列表。 */
+  const [convSelecting, setConvSelecting] = useState(false);
+  const [selectedConvIds, setSelectedConvIds] = useState(() => new Set());
+  const [confirmBatchDelete, setConfirmBatchDelete] = useState(false);
+  const [batchDeleting, setBatchDeleting] = useState(false);
   const conversationSections = useMemo(() => conversationGroups(convs, showArchived), [convs, showArchived]);
   useEffect(() => { try { localStorage.setItem("artex.rail", collapsed ? "collapsed" : "open"); } catch { /* ignore */ } }, [collapsed]);
   const scrollRef = useRef(null);
@@ -148,6 +155,67 @@ export default function Sidebar({
     });
     if (!r.ok) throw new Error(await errorText(r));
     onReload?.();
+  }
+
+  /* 多选状态跟随列表：对话被别处删掉后，已选项里不再有它。 */
+  useEffect(() => {
+    setSelectedConvIds((prev) => {
+      const valid = new Set(convs.map((c) => Number(c.id)));
+      if ([...prev].every((id) => valid.has(id))) return prev;
+      return new Set([...prev].filter((id) => valid.has(id)));
+    });
+  }, [convs]);
+
+  function toggleSelectedConv(id) {
+    const n = Number(id);
+    setSelectedConvIds((prev) => {
+      const next = new Set(prev);
+      if (next.has(n)) next.delete(n); else next.add(n);
+      return next;
+    });
+  }
+  const allConvsSelected = convs.length > 0 && selectedConvIds.size === convs.length;
+  function toggleSelectAllConvs() {
+    if (allConvsSelected) setSelectedConvIds(new Set());
+    else setSelectedConvIds(new Set(convs.map((c) => Number(c.id))));
+  }
+  function exitConvSelecting() {
+    setConvSelecting(false);
+    setSelectedConvIds(new Set());
+    setConfirmBatchDelete(false);
+  }
+  /* 批量删除：后端一次最多 100 条，超过就分批调；逐条回执里 ok=false 的
+   * 单独计失败数。删完逐条走 onConversationChange({removed: true})，App
+   * 侧会关掉已打开的对话标签并从列表里去掉它。 */
+  async function deleteSelectedConvs() {
+    const ids = [...selectedConvIds].map(Number).filter((n) => n > 0).sort((a, b) => a - b);
+    if (!ids.length) return;
+    setBatchDeleting(true);
+    try {
+      let deleted = 0;
+      const failed = [];
+      for (let i = 0; i < ids.length; i += 100) {
+        const chunk = ids.slice(i, i + 100);
+        const r = await authedFetch("/api/conversations/delete/batch", {
+          method: "POST", credentials: "include",
+          headers: { ...authHeaders(), "Content-Type": "application/json" },
+          body: JSON.stringify({ ids: chunk }),
+        });
+        if (!r.ok) throw new Error(await errorText(r));
+        const d = await r.json();
+        for (const it of (d.items || [])) {
+          if (it.ok) { deleted++; onConversationChange?.({ id: it.id }, { removed: true }); }
+          else failed.push(it.id);
+        }
+      }
+      exitConvSelecting();
+      if (failed.length) toast.error(`已删除 ${deleted} 条，${failed.length} 条失败`);
+      else toast.success(`已删除 ${deleted} 条对话`);
+    } catch (e) {
+      toast.error(e.message);
+    } finally {
+      setBatchDeleting(false);
+    }
   }
 
   /* Flat list: pinned first, then recency. Directory choice is not part of this UI;
@@ -248,6 +316,12 @@ export default function Sidebar({
             <Tooltip content="新建任务（带目标）">
               <IconButton size="1" aria-label="新建任务" onClick={newConversation}><FolderPlus size={12} /></IconButton>
             </Tooltip>
+            <Tooltip content={convSelecting ? "退出多选" : "多选删除对话"}>
+              <Button size="1" variant={convSelecting ? "solid" : "ghost"}
+                      onClick={() => { if (convSelecting) exitConvSelecting(); else setConvSelecting(true); }}>
+                {convSelecting ? "退出多选" : "多选"}
+              </Button>
+            </Tooltip>
           </span>
         </div>
       ) : null}
@@ -281,6 +355,8 @@ export default function Sidebar({
               return <ConversationHistoryRow key={item.key} conversation={c} style={style}
                 active={String(c.id) === String(convId)} collapsed={railCollapsed}
                 time={relTime({ created_at: c.updated_at || c.created_at })} onPick={pickConv}
+                selecting={convSelecting} selected={selectedConvIds.has(Number(c.id))}
+                onToggleSelect={() => toggleSelectedConv(c.id)}
                 onChange={onConversationChange} onFork={branch => { onConversationFork?.(branch); setMobileOpen(false); }} />;
             }
             const active = String(t.id) === String(taskId);
@@ -372,6 +448,18 @@ export default function Sidebar({
         </div>
       </div>
 
+      {/* 对话多选操作条：全选 / 删除已选 / 取消。只在多选模式下出现。 */}
+      {convSelecting && !railCollapsed ? (
+        <div style={{ display: "flex", alignItems: "center", gap: 6, padding: "8px 10px", borderTop: "0.5px solid var(--c-border-1)" }}>
+          <Text size="1">已选 {selectedConvIds.size} / {convs.length}</Text>
+          <Box style={{ marginLeft: "auto", display: "flex", gap: 6 }}>
+            <Button size="1" variant="ghost" onClick={toggleSelectAllConvs}>{allConvsSelected ? "取消全选" : "全选"}</Button>
+            <Button size="1" variant="solid" color="red" disabled={!selectedConvIds.size || batchDeleting} onClick={() => setConfirmBatchDelete(true)}>删除</Button>
+            <Button size="1" variant="ghost" onClick={exitConvSelecting}>取消</Button>
+          </Box>
+        </div>
+      ) : null}
+
       {/* Foot: the account row, and the pending-approval bell beside it. */}
       <div className="rail-foot">
         {railCollapsed ? (
@@ -455,6 +543,18 @@ export default function Sidebar({
               </Text>
             </Box>
           ))}
+        </Dialog.Content>
+      </Dialog.Root>
+
+      {/* 对话批量删除确认 */}
+      <Dialog.Root open={confirmBatchDelete} onOpenChange={(o) => !o && setConfirmBatchDelete(false)}>
+        <Dialog.Content>
+          <Dialog.Title>删除 {selectedConvIds.size} 条对话？</Dialog.Title>
+          <Dialog.Description>将删除所选对话及其消息记录，无法恢复。正在执行的轮次会停止。</Dialog.Description>
+          <Flex gap="2" mt="4" justify="end">
+            <Dialog.Close><Button variant="ghost">取消</Button></Dialog.Close>
+            <Button variant="solid" color="red" disabled={batchDeleting} onClick={deleteSelectedConvs}>{batchDeleting ? "删除中…" : "删除"}</Button>
+          </Flex>
         </Dialog.Content>
       </Dialog.Root>
 

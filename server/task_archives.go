@@ -126,10 +126,19 @@ func (s *Server) archiveTask(job *pgdb.TaskArchive) (runErr error) {
 		}
 	}()
 	s.cancelTaskChat(taskID, agent.AbortTaskDeleted)
+	// Archive used to drain WITHOUT stopping the task first: a running harness
+	// turn never went quiet within 10s, so archiving always failed with "请先
+	// 暂停后重试" — and pause didn't stop the turn either. Stop the loops first,
+	// exactly like delete does. Unlike delete, a timed-out drain still fails
+	// here: a snapshot taken while a turn is still writing would be inconsistent,
+	// so the error now names what is stuck instead of blaming the pause.
+	if exited := s.engine.ForceStop(taskID, taskForceStopTimeout); !exited {
+		log.Printf("[task-archive] task %s 强制停止超时：循环未在 %s 内退出", taskID, taskForceStopTimeout)
+	}
 	drainCtx, cancel := context.WithTimeout(s.ctx, taskDeleteDrainTimeout)
 	defer cancel()
 	if err := s.waitTaskQuiescent(drainCtx, taskID); err != nil {
-		return errors.New("任务仍有运行中的 Agent，请先暂停后重试归档")
+		return err
 	}
 	if err := s.drainTaskSideQuestions(drainCtx, taskID); err != nil {
 		return err

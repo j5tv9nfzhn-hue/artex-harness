@@ -24,7 +24,7 @@ import ThemeSelect from "./ThemeSelect.jsx";
 // patchFindingConfirm + GateFailure from Stage2.jsx — there is exactly one
 // confirm implementation in the console.
 import { useCallback, useEffect, useState } from "react";
-import { Badge, Box, Button, Dialog, Flex, IconButton, ScrollArea, Separator, Text, TextField as RTextField } from "./ui.jsx";
+import { Badge, Box, Button, Checkbox, Dialog, Flex, IconButton, ScrollArea, Separator, Text, TextField as RTextField } from "./ui.jsx";
 import { ChevronLeft, Download, Play, RefreshCw, ShieldAlert, Trash2 } from "lucide-react";
 import Markdown from "react-markdown";
 import remarkGfm from "remark-gfm";
@@ -103,6 +103,15 @@ export default function Findings({ initialTaskId, onOpenTask, onClose }) {
   const [exportFmt, setExportFmt] = useState("md-single");
   const [exportBusy, setExportBusy] = useState(false);
   const [selectedId, setSelectedId] = useState(null);
+  /* 列表多选：复选框 + 全选本页 + 批量导出/删除。发现后端没有批量删除
+   * 接口，批量删除逐条调已有的 DELETE /api/exploration/findings/{id}
+   *（删发现 + 来源探索节点）；批量导出直接走已有的
+   * scope=selected&ids=… 导出。确认仍逐条过验证门，不批量确认。 */
+  const [selecting, setSelecting] = useState(false);
+  const [selectedIds, setSelectedIds] = useState(() => new Set());
+  const [confirmBatchDelete, setConfirmBatchDelete] = useState(false);
+  const [batchDeleting, setBatchDeleting] = useState(false);
+  const [exportSelectedBusy, setExportSelectedBusy] = useState(false);
 
   const loadStats = useCallback(async () => {
     try { setStats(await apiJSON("/api/exploration/findings/stats")); setStatsErr(""); }
@@ -134,7 +143,73 @@ export default function Findings({ initialTaskId, onOpenTask, onClose }) {
     finally { setBusy(false); }
   }, [filterParams]);
 
-  useEffect(() => { setSelectedId(null); load(1); }, [load]);
+  useEffect(() => { setSelectedId(null); setSelectedIds(new Set()); load(1); }, [load]);
+
+  /* 筛选一变，旧的已选项就不再对应当前列表，跟着清掉。 */
+  const items = data?.items || [];
+  const total = data?.total ?? 0;
+  const pages = Math.max(1, Math.ceil(total / 20));
+
+  function toggleSelected(id) {
+    const key = String(id);
+    setSelectedIds((prev) => {
+      const next = new Set(prev);
+      if (next.has(key)) next.delete(key); else next.add(key);
+      return next;
+    });
+  }
+  const allPageSelected = items.length > 0 && items.every((f) => selectedIds.has(findingKey(f)));
+  function toggleSelectAllPage() {
+    if (allPageSelected) {
+      setSelectedIds((prev) => { const next = new Set(prev); for (const f of items) next.delete(findingKey(f)); return next; });
+    } else {
+      setSelectedIds((prev) => { const next = new Set(prev); for (const f of items) next.add(findingKey(f)); return next; });
+    }
+  }
+  function exitSelecting() {
+    setSelecting(false);
+    setSelectedIds(new Set());
+    setConfirmBatchDelete(false);
+  }
+  /* 批量删除：逐条调单条删除口，逐条计成功/失败；一页删空且不是第一页
+   * 时回上一页，避免停在空页上。 */
+  const doBatchDelete = async () => {
+    const ids = [...selectedIds];
+    if (!ids.length) return;
+    setBatchDeleting(true);
+    try {
+      let deleted = 0;
+      const failed = [];
+      for (const id of ids) {
+        try {
+          const r = await authedFetch(`/api/exploration/findings/${encodeURIComponent(id)}`, {
+            method: "DELETE", credentials: "include", headers: authHeaders(),
+          });
+          if (!r.ok) throw new Error(await errorText(r));
+          deleted++;
+        } catch { failed.push(id); }
+      }
+      const backOnePage = page > 1 && deleted >= items.length;
+      exitSelecting();
+      await load(backOnePage ? page - 1 : page);
+      loadStats();
+      if (failed.length) toast.error(`已删除 ${deleted} 条，${failed.length} 条失败`);
+      else toast.success(`已删除 ${deleted} 条发现`);
+    } finally {
+      setBatchDeleting(false);
+    }
+  };
+  const doExportSelected = async () => {
+    const ids = [...selectedIds];
+    if (!ids.length) return;
+    setExportSelectedBusy(true);
+    try {
+      const qs = new URLSearchParams({ scope: "selected", ids: ids.join(","), format: exportFmt });
+      await downloadExport(qs.toString(), `findings-selected.${exportFmt === "csv" ? "csv" : exportFmt === "json" ? "json" : exportFmt === "md-zip" ? "zip" : "md"}`);
+      toast.success(`已导出已选的 ${ids.length} 条发现`);
+    } catch (e) { toast.error("导出失败：" + e.message); }
+    finally { setExportSelectedBusy(false); }
+  };
 
   const applyFilter = (patch) => {
     if (patch.severity !== undefined) setSeverity(patch.severity);
@@ -166,10 +241,6 @@ export default function Findings({ initialTaskId, onOpenTask, onClose }) {
     );
   }
 
-  const items = data?.items || [];
-  const total = data?.total ?? 0;
-  const pages = Math.max(1, Math.ceil(total / 20));
-
   const statCards = [
     { key: "total", label: "全部", value: stats?.total ?? "—", onClick: () => applyFilter({ severity: "", status: "" }), active: !severity && !status },
     { key: "pending", label: "待确认", value: stats?.pending ?? "—", onClick: () => applyFilter({ status: "pending", severity: "" }), active: status === "pending" },
@@ -191,6 +262,10 @@ export default function Findings({ initialTaskId, onOpenTask, onClose }) {
             options={[{ value: "md-single", label: "Markdown" }, { value: "csv", label: "CSV" }, { value: "json", label: "JSON" }, { value: "md-zip", label: "Markdown 压缩包" }]} />
           <Button size="1" variant="soft" onClick={doExport} disabled={exportBusy || !total}>
             <Download size={12} /> {exportBusy ? "导出中…" : "导出当前筛选"}
+          </Button>
+          <Button size="1" variant={selecting ? "solid" : "soft"}
+                  onClick={() => { if (selecting) exitSelecting(); else setSelecting(true); }}>
+            {selecting ? "退出多选" : "多选"}
           </Button>
           <IconButton size="1" variant="ghost" aria-label="刷新发现列表" onClick={() => { load(page); loadStats(); }}>
             <RefreshCw size={12} className={busy ? "spin" : ""} />
@@ -236,6 +311,27 @@ export default function Findings({ initialTaskId, onOpenTask, onClose }) {
           ) : null}
         </Flex>
 
+        {/* 多选操作条：全选只选本页 20 条，跨页已选会保留计数。 */}
+        {selecting ? (
+          <Flex gap="2" align="center" wrap="wrap"
+                style={{ background: "var(--c-surface-2)", border: "1px solid var(--c-border-1)", borderRadius: 8, padding: "8px 10px" }}>
+            <Text size="2">已选 {selectedIds.size} 条</Text>
+            <Box style={{ marginLeft: "auto", display: "flex", gap: 4 }}>
+              <Button size="1" variant="ghost" onClick={toggleSelectAllPage} disabled={!items.length}>
+                {allPageSelected ? "取消全选" : "全选本页"}
+              </Button>
+              <Button size="1" variant="soft" disabled={!selectedIds.size || exportSelectedBusy} onClick={doExportSelected}>
+                <Download size={12} /> {exportSelectedBusy ? "导出中…" : "导出已选"}
+              </Button>
+              <Button size="1" variant="solid" color="red" disabled={!selectedIds.size || batchDeleting}
+                      onClick={() => setConfirmBatchDelete(true)}>
+                删除已选
+              </Button>
+              <Button size="1" variant="ghost" onClick={exitSelecting}>取消</Button>
+            </Box>
+          </Flex>
+        ) : null}
+
         {err ? (
           <Text size="1" color="red">{err} <Button size="1" variant="soft" onClick={() => load(page)}>重试</Button></Text>
         ) : null}
@@ -244,11 +340,21 @@ export default function Findings({ initialTaskId, onOpenTask, onClose }) {
           const sev = sevOf(f);
           const st = statusOf(f);
           const bindings = f.traffic_bindings || [];
+          const checked = selectedIds.has(findingKey(f));
           return (
             <div key={findingKey(f)} className="cap-row findings-row" role="button" tabIndex={0}
-                 onClick={() => setSelectedId(findingKey(f))}
-                 onKeyDown={(e) => { if (e.key === "Enter") setSelectedId(findingKey(f)); }}>
+                 style={checked ? { background: "var(--c-selected)" } : undefined}
+                 onClick={() => { if (selecting) toggleSelected(findingKey(f)); else setSelectedId(findingKey(f)); }}
+                 onKeyDown={(e) => {
+                   if (e.key === "Enter") { if (selecting) toggleSelected(findingKey(f)); else setSelectedId(findingKey(f)); }
+                   if (selecting && e.key === " ") { e.preventDefault(); toggleSelected(findingKey(f)); }
+                 }}>
               <Flex align="center" gap="2" style={{ width: "100%" }}>
+                {selecting ? (
+                  <Checkbox checked={checked} aria-label={`选择发现 ${displayName(f)}`}
+                            onClick={(e) => e.stopPropagation()}
+                            onCheckedChange={() => toggleSelected(findingKey(f))} />
+                ) : null}
                 <Badge size="1" variant="soft" color={sev.color}>{sev.label}</Badge>
                 <Badge size="1" variant="soft" color={st.color}>{st.label}</Badge>
                 <Text size="2" weight="medium" truncate>{displayName(f)}</Text>
@@ -287,7 +393,25 @@ export default function Findings({ initialTaskId, onOpenTask, onClose }) {
         <Text size="1" color="gray" style={{ lineHeight: 1.7 }}>
           列表只读发现的登记状态：确认要过验证门（证据 + 复现 + 复测），点进详情里操作。
           统计卡片可点：点「严重」只看严重，点「待确认」只看待确认，点「全部」清掉严重程度与状态筛选。
+          多选模式下可批量导出或删除已选发现（删除同时删来源探索节点，不可恢复）。
         </Text>
+
+        {/* 批量删除确认：后端没有批量删除口，确认后逐条调单条删除。 */}
+        <Dialog.Root open={confirmBatchDelete} onOpenChange={(o) => !o && setConfirmBatchDelete(false)}>
+          <Dialog.Content maxWidth="440px">
+            <Dialog.Title size="4">删除已选的 {selectedIds.size} 条发现？</Dialog.Title>
+            <Dialog.Description size="2" color="gray">
+              将同时删除这些发现的来源探索节点，删除后无法恢复。流量快照与审计记录不受影响。
+            </Dialog.Description>
+            <Flex gap="2" mt="4" justify="end">
+              <Button size="2" variant="soft" onClick={() => setConfirmBatchDelete(false)}>取消</Button>
+              <Button size="2" variant="solid" color="red" disabled={batchDeleting}
+                      onClick={() => doBatchDelete().catch((e) => toast.error(e.message))}>
+                {batchDeleting ? "删除中…" : "确认删除"}
+              </Button>
+            </Flex>
+          </Dialog.Content>
+        </Dialog.Root>
       </div>
     </div>
   );

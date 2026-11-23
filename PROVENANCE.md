@@ -541,6 +541,59 @@ Julie 2026-11-21 18:08 CST 指示：不再重跑整轮真实任务，只确保�
 
 **验证**：`npm test`、`npm run build`、`go build ./cmd/artex` 通过；浏览器实测侧栏无“工作区”标题、composer 无目录芯片、工作台无「项目」页签。
 
+### 3.33 侧栏：对话多选与批量删除
+
+**问题**（2026-11-23 Julie）：「报告撰写」agent 的对话越攒越多（一次 report_finding 触发就新开一条，截图里已有 56 条），侧栏只能一条一条删，没有多选/全选；每次点开一条还要跑一次总结显示。
+
+**核查**：后端早就有批量删除口 `POST /api/conversations/delete/batch`（`server/conversations.go` 的 `pgDeleteConversationsBatch`，一次 1–100 条，逐条回执 `{id, ok, error}`，删前先停掉该对话的进行中轮次），只是前端从来没接过；任务行没有对应的批量删除接口，所以这次只做对话区。
+
+**修复**（`web/src/Sidebar.jsx`、`web/src/ConversationHistoryRow.jsx`、`web/src/styles.css`）：
+- 「会话」分组头加「多选」按钮，进多选模式后对话行首出现复选框（复用 `ui.jsx` 的 `Checkbox`），点行即勾选/取消勾选，不打开对话、不弹右键菜单；已选行高亮（`.row.selected`）。
+- 侧栏底部出现操作条：已选 n / 全部 m、全选/取消全选、删除、取消。删除先弹确认框（写明条数、不可恢复），确认后按每批 100 条调批量删除接口，逐条回执里失败的单独计数报错；删完逐条经 `onConversationChange({removed: true})` 通知 App 关掉已打开的对话标签并更新列表。
+- 多选状态跟随列表：对话被别处删掉后，已选项自动去掉它。
+- 说明：3.28 跟进里补的对话行右键菜单，已被 3.31/3.32 期间落地的 `ConversationHistoryRow`（右键菜单 + 行尾菜单 + 归档/分支）覆盖，本节不再重复实现，只在该行组件上加多选态。
+
+**验证**：`npm test` 与 `npm run build` 通过（新产物 `index-DYqHgJWn.js` / `index-UxPdcYNE.css`）。浏览器点按仍未做：本机服务端与真实库未恢复，部署后需目视确认，重点看多选进出、全选、批量删除确认框、删完当前打开对话后主区是否正常。
+
+### 3.34 发现页：列表多选与批量删除/导出
+
+**问题**（2026-11-23 Julie）：发现页面也要支持多选全选。此前列表页根本没有删除入口——删除只在详情页里（点进一条、删、返回），多条发现要逐条进详情删；导出也只有“导出当前筛选”。
+
+**核查**：发现后端没有批量删除接口，只有一条一条的 `DELETE /api/exploration/findings/{id}`（删发现 + 来源探索节点）；导出则早就有 `scope=selected&ids=…`（逗号分隔），前端没用过。确认要过验证门、逐条结果不同，不适合批量确认，所以批量操作只做删除与导出，不做批量确认。
+
+**修复**（`web/src/Findings.jsx`，只改前端，后端未动）：
+- 列表头加「多选」按钮，进多选模式后行首出现复选框（复用 `ui.jsx` 的 `Checkbox`），点行即勾选/取消勾选，不打开详情；已选行高亮。
+- 筛选区下方出现操作条：已选 n 条、全选本页/取消全选、导出已选、删除已选、取消。全选只选当前页 20 条（列表是分页的，全站全选没有对应接口）；跨页已选保留计数，换筛选条件时已选项清掉。
+- 删除先弹确认框（写明条数、同时删来源探索节点、不可恢复），确认后逐条调单条删除口，逐条计成功/失败；一页删空且不是第一页时回上一页，删完刷新列表与统计。
+- 导出已选走已有的 `scope=selected` 导出，格式沿用页头的导出格式选择。
+
+**验证**：`npm test` 与 `npm run build` 通过（新产物 `index-DYqHgJWn.js` / `index-UxPdcYNE.css`）。浏览器点按仍未做（同 3.33 的环境原因），部署后目视确认，重点看多选进出、全选本页、批量删除确认与计数、跨页已选保留。
+
+### 3.35 强制结束：任务终于能停下来，删除/归档不再被“运行中”挡住
+
+**问题**（2026-11-23 Julie）：任务在运行时、暂停后都无法结束，删除和归档失败，报错“任务仍有运行中的 Agent”。她判断是因为有后台进程和命令执行在跑。
+
+**核查**（读源码实证）：
+- 暂停是软的：`engine.Pause` 只置 `paused` 标志、取消 planner/worker 用的 `execCtx`；harness 轮次走的是循环自己的 `rt.ctx`，轮次中间根本不检查暂停标志，得等整轮跑完才停。一轮里可能有多次模型调用、每次命令最长 120 秒（可配到 600 秒），所以暂停后任务一直显示运行中。
+- 归档比删除更弱：`archiveTask` 根本没停任务就直接等 10 秒排空，等不到就失败，还提示“请先暂停后重试”——但暂停又停不掉轮次，于是死循环。
+- 删除虽然调了 `StopTask`，但它的 `wg.Wait()` 没有超时：轮次卡在不响应取消的工具调用里，删除请求会一直挂着不出结果。
+- 后台进程方面：norma 的前台 Bash 走 `TaskManager.Spawn`，命令自带独立进程组、取消时整组杀掉，这条路本身没问题；漏的是两条同步执行路径——`runBashSync`（无任务管理器时回退，goals 类 agent 也走这条）和人工终端 `runShellCommand`——它们用 `exec.CommandContext` 只杀 shell 本体，命令里 `&` 起的后台子进程会一直占着 stdout 管道，`cmd.Run()` / `CombinedOutput()` 永远等不到返回，轮次就永远结束不了，`inflight` 计数永远不归零。
+- 另外两个次要缺口：harness 轮次被暂停打断后会把任务标成 `done`（终态），导致恢复时报“终态任务不能执行继续”；轮次在暂停时取到消息会直接 `return` 退出协程，而 `started` 标志还留着，恢复后没人再跑（与轮次结束处已修过的 park 注释同一类 bug）。
+
+**修复**：
+- 新终态 `cancelled`（用户强制结束）：`db.IsTerminal` 与 `SetTerminalStatusGuarded` 的 SQL 守卫、`ApplyTaskAdmission` / `ApplyTaskPause` 的终态排除列表都加上它；`agui.go` 的 `taskIsLive` 早就把它当终态，无需改。落下后不可恢复、不可再入队。
+- `engine.ForceStop(taskID, 30s)`（`server/engine.go`）：先装暂停屏障、取消 `execCtx` 与循环上下文，再有界等循环退出；超时返回 false 而不是挂住。`StopTask` 的无界等待保留给已确认无运行循环的收尾路径。
+- 暂停真正停轮次（`server/harness_loop.go`）：轮次上下文改走 `execContextFor`（暂停可取消的上下文，与 planner/worker 同款），取消后 Bash 前台调用走 `ctx.Done() → Kill` 整组终止、会话随 `captureRun` 的 `defer s.Close()` 清掉后台任务与 PTY 会话；轮次被暂停打断后不再标 `done`，循环改为在暂停时停在原地等恢复（经 `Task.NotifyChan()` 唤醒），取到一半的消息用 `pendingInput` 留着，恢复后接着用，不丢消息。
+- 新控制动作 `stop`（`POST /api/tasks/{id}/control` 与批量控制口都放行）：先停对话、再 `ForceStop`、落终态 `cancelled`、记一条系统活动；已终态的任务再点会报“任务已结束”。
+- 删除（`server/server_mgmt.go`）：`StopTask` 换成 `ForceStop` + 10 秒排空；排空超时不再直接失败——注册表移除后迟到的写操作只会失败，不会污染数据——而是继续删除，并在结果的 `CleanupWarning` 里写明当时还剩几个进行中操作（循环若未响应停止，会写明后台命令可能残留）；只有循环确实退出时才走最后的 `StopTask` 清理（它的无界等待不能再走到卡住的循环上）。排空报错现在会带上当时卡住的数字（进行中操作数、会话忙），且仍用 `%w` 包住 `context.DeadlineExceeded`。
+- 归档（`server/task_archives.go`）：补上删除一直有的“先停任务”一步（`ForceStop`）；排空超时仍失败——归档快照不能在轮次还在写的时候拍——但报错改为带计数的排空错误，不再让用户去试注定没用的“先暂停”。
+- 两条同步 shell 执行路径补进程组杀：`third_party/norma/tool/bash.go` 的 `runBashSync` 与 `server/harness_terminal.go` 的 `runShellCommand`，都改走独立进程组 + 取消时看门狗整组杀（新增 `server/shell_prockill_unix.go` / `shell_prockill_windows.go`，Windows 下保持只杀本进程）。
+
+**验证**：`go vet ./server/ ./db/` 与 `go build ./...` 通过；norma 模块 `go vet ./tool/` 与 `go build ./...` 通过；定向测试 9 个全过（`TestForceStopCancelsRuntimeBounded` 新加：响应取消的循环 30 秒内退出、忽略取消的循环 100ms 超时后报 false 不挂住；`TestWaitTaskQuiescentErrorNamesStuckDomain` 新加：排空错误仍满足 `errors.Is(err, context.DeadlineExceeded)` 且带进行中操作数；其余 7 个为既有删除屏障/排空测试）。数据库全量测试（`make test-db`）未跑：本机沙箱当前没有装 PostgreSQL。前端 `npm test` 与 `npm run build` 通过（新产物 `index-DYqHgJWn.js` / `index-UxPdcYNE.css`）。浏览器点按仍未做（同 3.33 的环境原因），部署后目视确认，重点看：暂停后轮次是否立刻停、强制结束按钮与确认框、停止后删除/归档是否一次成功、已停止任务的状态显示。
+
+**遗留**：浏览器 MCP 工具是否响应上下文取消未验证——若某轮次卡在浏览器工具里，`ForceStop` 会在 30 秒后报超时，删除仍会继续（带警告），归档会失败并报出卡住的计数。真机上遇到时再按那条工具链路修。
+
+
 ## 4. Go module 路径为什么保持不变
 
 本仓库继续使用 `module github.com/Autumn-27/artex`，不改为新路径。原因：
