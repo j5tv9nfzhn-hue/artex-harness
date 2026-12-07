@@ -17,7 +17,7 @@
 ```
                      ┌─────────────────────────────────────┐
   浏览器 ──HTTP─────▶ │ /app/      内嵌控制台（go:embed）      │
-                     │ /api/*     JSON API（105 条路由）      │
+                     │ /api/*     JSON API（约 270 条路由）   │
                      │ /api/agui/agent, /api/harness/stream  │ SSE
                      └──────────────┬──────────────────────┘
                                     │
@@ -34,27 +34,27 @@
 
 - 启动：`artex -addr :8797 -data ./data -proxy 127.0.0.1:8798`
 - 单二进制：控制台产物 `server/console-app/` 被 `go:embed` 打进二进制，目标机不需要 Node。
-- 数据库：`HARNESS_PG_DSN` 环境变量；首次启动自动建表（`db/schema.sql`，51 张表）。
+- 数据库：`HARNESS_PG_DSN` 环境变量；首次启动自动建表（`db/schema.sql`，53 张表）。
 
 ## 二、模块划分
 
 | 目录 | 行数 / 文件（含测试） | 职责 | 不该出现在这里 |
 |---|---|---|---|
-| `cmd/artex/` | 0.2k / 1 | 进程入口：flag、信号、自更新引导、优雅关停 | 业务逻辑 |
-| `server/` | 41k / 136 文件 | HTTP 路由、JWT 鉴权、DTO、SSE 广播、引擎调度、HARNESS 观测面、对话轨迹/检查点、存储管理 | SQL 细节、提示词正文 |
-| `db/` | 32k / 103 文件 | `schema.sql` + 各领域 store（资产/探索图/活动/发现/审批/通知/委派） | HTTP 概念 |
-| `agent/` | 12k / 62 文件 | LLM 接入与运行编排：provider、提示词、压缩钩子、工具装配 | 路由、鉴权 |
-| `harness/` | 6.2k / 32 文件 | 运行期能力包（见下表） | 数据库 schema |
-| `intercept/` + `guard/` | 1.8k / 5 文件 | 审批门：规则编译、LLM judge、pending 决议、hook 拦截与审计 | 界面 |
-| `traffic/` | 4.2k / 3 文件 | mitmproxy 流量记录与取证 | 业务决策 |
-| `notify/` | 5.1k / 15 文件 | 通知渠道与投递重试 | 任务逻辑 |
-| `selfupdate/` | 1.6k / 4 文件 | 自更新与回滚（退出码是协议的一部分） | — |
-| `llmpool/` `llmrec/` `sidequestion/` `evidence/` `mcphttp/` | 各 0.7–1.4k | 多模型故障转移 / LLM 原文录制 / 旁路问答 / 证据绑定 / MCP 客户端 | — |
-| `web/` | 6.8k / 21 文件 | React 19 + Vite 控制台，产物写 `server/console-app/` | 业务规则 |
-| `third_party/norma/` | 37.6k / 103 文件 | vendored agent SDK（本地打过补丁） | 本项目代码 |
-| `eval/` `evidence/` | — | 评测与取证（`harness-smoke` / `harness-gate` CLI） | 运行时代码 |
+| `cmd/artex/` | 0.38k / 4 文件 | 进程入口：flag、信号、自更新引导、优雅关停 | 业务逻辑 |
+| `server/` | 42k / 146 文件 | HTTP 路由、JWT 鉴权、DTO、SSE 广播、引擎调度、HARNESS 观测面、对话轨迹/检查点、存储管理 | SQL 细节、提示词正文 |
+| `db/` | 32.6k / 109 文件 | `schema.sql` + 各领域 store（资产/探索图/活动/发现/审批/通知/委派） | HTTP 概念 |
+| `agent/` | 14k / 74 文件 | LLM 接入与运行编排：provider、提示词、压缩钩子、工具装配 | 路由、鉴权 |
+| `harness/` | 7.5k / 40 文件 | 运行期能力包（见下表） | 数据库 schema |
+| `intercept/` + `guard/` | 2.8k / 14 文件 | 审批门：规则编译、LLM judge、pending 决议、hook 拦截与审计 | 界面 |
+| `traffic/` | 4.5k / 12 文件 | mitmproxy 流量记录与取证 | 业务决策 |
+| `notify/` | 5.1k / 26 文件 | 通知渠道与投递重试 | 任务逻辑 |
+| `selfupdate/` | 1.6k / 6 文件 | 自更新与回滚（退出码是协议的一部分） | — |
+| `llmpool/` `llmrec/` `sidequestion/` `evidence/` `mcphttp/` | 0.7–1.5k；合计 27 文件 | 多模型故障转移 / LLM 原文录制 / 旁路问答 / 证据绑定 / MCP 客户端 | — |
+| `web/` | 10.9k / 39 文件 | React 19 + Vite 控制台，产物写 `server/console-app/` | 业务规则 |
+| `third_party/norma/` | 37.7k / 205 文件 | vendored agent SDK（本地打过补丁） | 本项目代码 |
+| `eval/` | — | 评测与取证（`harness-smoke` / `harness-gate` CLI） | 运行时代码 |
 
-> 口径说明：上表行数**含 `_test.go`**（`server` 41k 里约 10.7k 是测试；只看非测试代码是 30.5k / 77 文件）。
+> 口径说明：上表行数**含 `_test.go`**（`server` 42k 里约 11.2k 是测试；只看非测试代码是 30.9k / 86 文件）。
 > 之所以按含测试的口径给数：它反映"改一处要连带看懂多少代码"。文件数同理。
 
 ### `harness/` 内部的包
@@ -107,8 +107,8 @@
 
 **关键事实（都从 import 里数出来的，不是画的）：**
 
-- `server` 依赖 `db`(85) > `agent`(39) > `intercept`(13) > `traffic`(8) > `harness/protocol`(7)。
-- `agent` 依赖 `db`(27) > `intercept`(7) > `sidequestion`/`llmrec`/`guard`(各 3) > `harness/delegation`(2)。
+- `server` 依赖 `db`(92) > `agent`(41) > `intercept`(10) > `traffic`(9) > `harness/protocol`(8)。
+- `agent` 依赖 `db`(35) > `intercept`(7) > `llmrec`/`harness/delegation`(各 4) > `sidequestion`/`guard`(各 3)。
 - `guard` **只**依赖 `intercept` + `db`：它是 hook 的唯一否决点，不碰 HTTP。
 - `harness/*` 只依赖 `db`(3)，**不反向依赖** `server`/`agent`——所以这些包可以单独测。
 - `db` 反向依赖 `notify`(3)：投递记录的种类由通知层定义，避免两处各写一份枚举。
@@ -356,8 +356,8 @@ HARNESS_TEST_DB=<库名> make test-db   # 需要 PG 的测试；会重建 schema
 
 | 项 | 现状 |
 |---|---|
-| 巨型文件 | `server/server.go` 4172 行、`db/exploration.go` 2195 行、`server/manager.go` 1902 行 |
-| 无 Go 测试的包 | `report`、`enrich`、`skills`、`eval` |
+| 巨型文件 | `server/server.go` 3614 行、`db/exploration.go` 2198 行、`server/manager.go` 2003 行 |
+| 无直接 Go 测试的包 | `enrich`、`eval/cmd/*`（`skills/` 是技能文件目录，不是 Go 包） |
 | F12 network 面板 | 后端未建模请求/响应表，界面明确写"不在此版本" |
 | 无任务级权限开关 | 后端没有这个能力，界面禁用并写明 |
 | 跨进程停止委派 | 需要另一个 ADR |

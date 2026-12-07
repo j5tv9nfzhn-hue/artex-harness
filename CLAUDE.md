@@ -121,5 +121,5 @@ Commit format: `<type>(<scope>): <what>`, body explains **why** (not what the di
 - `README.md` — install/run (Chinese; current operational source of truth)
 - `ARCHITECTURE.md`, `docs/16-ARCHITECTURE-DETAIL.md`, `docs/07-HARNESS-RUNTIME.md` — architecture and HARNESS runtime
 - `docs/adr/` — accepted decisions, including why ARTEX is the execution base and why planner/worker was dropped
-- `docs/RELEASE-ACCEPTANCE.md` — six manual acceptance paths (not yet verified end-to-end)
+- `docs/RELEASE-ACCEPTANCE.md` — six manual acceptance paths (owner-confirmed passed, 2026-12-07)
 - `.github/CI.md` — hard gates and the isolated-PostgreSQL checks

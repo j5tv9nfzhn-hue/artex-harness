@@ -192,7 +192,7 @@ Windows 下命令执行能力会探测 Git Bash 等 shell；可在「设置 → 
 6. 命中人工审批规则时，在事件流卡片点「允许」或「拒绝」，并核对工具是否实际执行、拒绝原因是否留下记录。
 7. 需要并行独立工作时，让模型派发子代理；后台子代理完成后会收到通知，可在「子代理」面板查看实时进度与明细。
 
-连续对话、暂停原轮次恢复、停止生成与重启续聊是本次首发需要复核的行为，**本文不宣称已完成真实模型端到端验收**。六条操作、确定判据与需要外部模型的部分见 [docs/RELEASE-ACCEPTANCE.md](docs/RELEASE-ACCEPTANCE.md)。
+连续对话、暂停原轮次恢复、停止生成与重启续聊属于首发验收范围；**业主已确认六条首发验收（含真实模型端到端）通过（2026-12-07）**，六条操作、确定判据与验收记录见 [docs/RELEASE-ACCEPTANCE.md](docs/RELEASE-ACCEPTANCE.md)。
 
 ## 配置
 
@@ -262,7 +262,7 @@ CI 的 `frontend` 与 `backend` 是硬门槛：前者测试、构建并检查提
 
 ## 文档与来源
 
-- [首发验收](docs/RELEASE-ACCEPTANCE.md)：六条操作、判据、待复核状态。
+- [首发验收](docs/RELEASE-ACCEPTANCE.md)：六条操作、判据与业主确认的验收结果。
 - [前端升级与范围](docs/design/FRONTEND-UPGRADE.md)：当前交互、历史验证的边界。
 - [CI](.github/CI.md)：硬门槛、隔离数据库、构建和发布依赖。
 - [架构](ARCHITECTURE.md)、[功能清单](docs/15-FEATURES.md)、[设计记录](docs/design/DESIGN.md)：补充资料；带阶段标记的历史说明以当前代码和首发验收记录为准。
