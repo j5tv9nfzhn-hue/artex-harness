@@ -15,22 +15,22 @@ import (
 	"time"
 
 	"github.com/Autumn-27/artex/agent"
+	"github.com/Autumn-27/artex/agentsdk"
 	"github.com/Autumn-27/artex/db"
 	"github.com/Autumn-27/artex/intercept"
-	"github.com/Autumn-27/norma/llm"
 	actool "github.com/Autumn-27/norma/tool"
 )
 
 type retestProvider struct {
-	complete func(context.Context, llm.CompletionRequest) (llm.Message, string, llm.Usage, error)
+	complete func(context.Context, agentsdk.CompletionRequest) (agentsdk.Message, string, agentsdk.Usage, error)
 }
 
-func (p retestProvider) Complete(ctx context.Context, req llm.CompletionRequest) (llm.Message, string, llm.Usage, error) {
+func (p retestProvider) Complete(ctx context.Context, req agentsdk.CompletionRequest) (agentsdk.Message, string, agentsdk.Usage, error) {
 	return p.complete(ctx, req)
 }
-func (p retestProvider) Stream(context.Context, llm.CompletionRequest) iter.Seq2[llm.StreamEvent, error] {
-	return func(yield func(llm.StreamEvent, error) bool) {
-		yield(llm.StreamEvent{}, errors.New("test expects non-streaming"))
+func (p retestProvider) Stream(context.Context, agentsdk.CompletionRequest) iter.Seq2[agentsdk.StreamEvent, error] {
+	return func(yield func(agentsdk.StreamEvent, error) bool) {
+		yield(agentsdk.StreamEvent{}, errors.New("test expects non-streaming"))
 	}
 }
 
@@ -161,14 +161,14 @@ func TestRetestHTTPThroughConversationAndTools(t *testing.T) {
 	s, fid := newRetestServer(t)
 	entered, release := make(chan struct{}), make(chan struct{})
 	var calls atomic.Int32
-	setRetestProvider(s, retestProvider{complete: func(ctx context.Context, req llm.CompletionRequest) (llm.Message, string, llm.Usage, error) {
+	setRetestProvider(s, retestProvider{complete: func(ctx context.Context, req agentsdk.CompletionRequest) (agentsdk.Message, string, agentsdk.Usage, error) {
 		n := calls.Add(1)
 		if n == 1 {
 			close(entered)
 			select {
 			case <-release:
 			case <-ctx.Done():
-				return llm.Message{}, "", llm.Usage{}, ctx.Err()
+				return agentsdk.Message{}, "", agentsdk.Usage{}, ctx.Err()
 			}
 		}
 		name, input := "get_finding_retest_context", `{}`
@@ -180,9 +180,9 @@ func TestRetestHTTPThroughConversationAndTools(t *testing.T) {
 			name, input = "record_finding_retest_result", `{"verdict":"inconclusive","summary":"缺少测试登录态","evidence":"已检查原证据；当前缺少有效登录态，无法确认修复状态。"}`
 		}
 		if n > 2 {
-			return llm.Message{Role: llm.RoleAssistant, Content: []llm.ContentBlock{llm.TextBlock("复测结论已保存")}}, "end_turn", llm.Usage{}, nil
+			return agentsdk.Message{Role: agentsdk.RoleAssistant, Content: []agentsdk.ContentBlock{agentsdk.TextBlock("复测结论已保存")}}, "end_turn", agentsdk.Usage{}, nil
 		}
-		return llm.Message{Role: llm.RoleAssistant, Content: []llm.ContentBlock{{Type: llm.BlockToolUse, ID: strconv.Itoa(int(n)), Name: name, Input: json.RawMessage(input)}}}, "tool_use", llm.Usage{}, nil
+		return agentsdk.Message{Role: agentsdk.RoleAssistant, Content: []agentsdk.ContentBlock{{Type: agentsdk.BlockToolUse, ID: strconv.Itoa(int(n)), Name: name, Input: json.RawMessage(input)}}}, "tool_use", agentsdk.Usage{}, nil
 	}})
 	w := retestRequest(s.startFindingRetest, "POST", fid, `{"notes":"仅验证原接口"}`)
 	if w.Code != 202 {
@@ -224,15 +224,15 @@ func TestRetestStopsFailuresAndNoVerdict(t *testing.T) {
 	for _, mode := range []string{"stop", "failure", "no_verdict"} {
 		t.Run(mode, func(t *testing.T) {
 			s, fid := newRetestServer(t)
-			setRetestProvider(s, retestProvider{complete: func(ctx context.Context, _ llm.CompletionRequest) (llm.Message, string, llm.Usage, error) {
+			setRetestProvider(s, retestProvider{complete: func(ctx context.Context, _ agentsdk.CompletionRequest) (agentsdk.Message, string, agentsdk.Usage, error) {
 				if mode == "stop" {
 					<-ctx.Done()
-					return llm.Message{}, "", llm.Usage{}, ctx.Err()
+					return agentsdk.Message{}, "", agentsdk.Usage{}, ctx.Err()
 				}
 				if mode == "failure" {
-					return llm.Message{}, "", llm.Usage{}, errors.New("test model failed")
+					return agentsdk.Message{}, "", agentsdk.Usage{}, errors.New("test model failed")
 				}
-				return llm.Message{Role: llm.RoleAssistant, Content: []llm.ContentBlock{llm.TextBlock("未保存结论")}}, "end_turn", llm.Usage{}, nil
+				return agentsdk.Message{Role: agentsdk.RoleAssistant, Content: []agentsdk.ContentBlock{agentsdk.TextBlock("未保存结论")}}, "end_turn", agentsdk.Usage{}, nil
 			}})
 			w := retestRequest(s.startFindingRetest, "POST", fid, `{}`)
 			if w.Code != 202 {
@@ -264,11 +264,11 @@ func TestRetestStopsFailuresAndNoVerdict(t *testing.T) {
 func TestRetestFixedUpdatesFindingThroughConversation(t *testing.T) {
 	s, fid := newRetestServer(t)
 	var calls atomic.Int32
-	setRetestProvider(s, retestProvider{complete: func(context.Context, llm.CompletionRequest) (llm.Message, string, llm.Usage, error) {
+	setRetestProvider(s, retestProvider{complete: func(context.Context, agentsdk.CompletionRequest) (agentsdk.Message, string, agentsdk.Usage, error) {
 		if calls.Add(1) == 1 {
-			return llm.Message{Role: llm.RoleAssistant, Content: []llm.ContentBlock{{Type: llm.BlockToolUse, ID: "fixed-result", Name: "record_finding_retest_result", Input: json.RawMessage(`{"verdict":"fixed","summary":"修复生效","evidence":"原触发条件失效，正常对照仍可用。"}`)}}}, "tool_use", llm.Usage{}, nil
+			return agentsdk.Message{Role: agentsdk.RoleAssistant, Content: []agentsdk.ContentBlock{{Type: agentsdk.BlockToolUse, ID: "fixed-result", Name: "record_finding_retest_result", Input: json.RawMessage(`{"verdict":"fixed","summary":"修复生效","evidence":"原触发条件失效，正常对照仍可用。"}`)}}}, "tool_use", agentsdk.Usage{}, nil
 		}
-		return llm.Message{Role: llm.RoleAssistant, Content: []llm.ContentBlock{llm.TextBlock("结论已保存")}}, "end_turn", llm.Usage{}, nil
+		return agentsdk.Message{Role: agentsdk.RoleAssistant, Content: []agentsdk.ContentBlock{agentsdk.TextBlock("结论已保存")}}, "end_turn", agentsdk.Usage{}, nil
 	}})
 	w := retestRequest(s.startFindingRetest, "POST", fid, `{}`)
 	if w.Code != http.StatusAccepted {

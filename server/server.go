@@ -17,10 +17,11 @@ import (
 	"strconv"
 	"strings"
 	"sync"
-	"unicode/utf8"
 	"time"
+	"unicode/utf8"
 
 	"github.com/Autumn-27/artex/agent"
+	"github.com/Autumn-27/artex/agentsdk"
 	"github.com/Autumn-27/artex/db"
 	"github.com/Autumn-27/artex/evidence"
 	"github.com/Autumn-27/artex/harness/browser"
@@ -29,7 +30,6 @@ import (
 	"github.com/Autumn-27/artex/llmrec"
 	"github.com/Autumn-27/artex/report"
 	"github.com/Autumn-27/artex/traffic"
-	"github.com/Autumn-27/norma/llm"
 	actool "github.com/Autumn-27/norma/tool"
 	"github.com/Autumn-27/norma/transcript"
 )
@@ -60,9 +60,9 @@ type Server struct {
 	chatAgent *agent.ChatAgent // conversational runner for the chat page; nil w/o LLM
 	// llmProv is the fully-decorated global provider (recorder + failover chain)
 	// installed by applyLLM. Task routers use it after an explicit chain is cleared.
-	llmProv   llm.Provider
-	llmDirect llm.Provider // concrete global provider, before any failover pool
-	llmCfg    agent.Config // current LLM config (key not exposed)
+	llmProv   agentsdk.Provider
+	llmDirect agentsdk.Provider // concrete global provider, before any failover pool
+	llmCfg    agent.Config      // current LLM config (key not exposed)
 	llmOn     bool
 	llmProf   string // active LLM profile name (for llmrec tagging)
 
@@ -147,7 +147,7 @@ type Server struct {
 
 // provEntry is a cached provider + its config for one LLM profile id.
 type provEntry struct {
-	prov llm.Provider
+	prov agentsdk.Provider
 	cfg  agent.Config
 }
 
@@ -186,18 +186,8 @@ func New(ctx context.Context, m *Manager, skillDir string, dataDir string, keyDi
 	// 熔断阈值/冷却是失败路径上的热参数，启动时把全局重试策略推给 Registry 一次；
 	// 之后每次保存策略再推一次（saveLLMRetryPolicy）。
 	s.applyRetryPolicy()
-	// Every task uses a stable task router. An empty explicit chain is resolved by
-	// that router through Agent bindings and then the global provider, so adding a
-	// first chain to a running task takes effect on its very next LLM call.
-	s.engine.SetAuthoritativeAgentResolver(func(t *Task) (*agent.Planner, *agent.Worker) {
-		if !s.taskRuntimeAvailable(t, "planner", "worker") {
-			return nil, nil
-		}
-		b := s.agentsForTask(t)
-		return b.pl, b.wk
-	})
 	// Global readiness (Ready()/llm_configured): a global active LLM provider is
-	// installed. Task-level runnability is separate (ReadyFor → the resolver above).
+	// installed. Task-level runnability is separate (ReadyFor → harness resolver).
 	s.engine.SetReadiness(func() bool {
 		s.cfgMu.Lock()
 		defer s.cfgMu.Unlock()
@@ -302,6 +292,10 @@ func New(ctx context.Context, m *Manager, skillDir string, dataDir string, keyDi
 		log.Printf("[engine] no LLM provider configured — engine idle until set via /api/llm or env")
 	}
 	s.restoreTaskRuntimes()
+	// 对话侧的重启续答：崩溃时在跑的轮次若无 result 行，启动后自动继续一轮
+	// （任务侧由 restoreTaskRuntimes→harnessLoop 的 resume-input 机制负责）。
+	s.resumeInterruptedConversations()
+	s.resumeInterruptedConversationDelegations()
 	go s.reconcileConcurrency()
 	s.startTaskArchiveWorker()
 	s.wireInterceptReviewer() // LLM 兜底审批:未命中拦截规则的命令交给模型判定
@@ -316,11 +310,8 @@ func (s *Server) restoreTaskRuntimes() {
 	// restore persisted paused state (so a task paused before restart stays paused).
 	for _, t := range m.LoadExisting() {
 		lifecycle := t.lifecycleSnapshot()
-		// clear stale 'running' intents from a prior crash/restart (no live worker
-		// owns them) so they re-claim instead of spinning forever in the UI.
-		if n, _ := t.Store.ResetRunningIntents(); n > 0 {
-			log.Printf("[engine] task %s 重置 %d 个残留 running 意图为 open", t.ID, n)
-		}
+		// ADR-0006: 无意图队列可重置；崩溃时在跑的轮次由 harnessLoop 的
+		// resume-input 机制在重启后自动续跑（见 harness_loop.go 的 first 判定）。
 		if lifecycle.Paused {
 			s.engine.Pause(t.ID, agent.AbortPausedOnReload)
 		}
@@ -340,6 +331,7 @@ func (s *Server) restoreTaskRuntimes() {
 		lifecycle := t.lifecycleSnapshot()
 		if !lifecycle.Queued && !isTerminalStatus(lifecycle.Status) {
 			s.engine.Run(s.ctx, t)
+			s.resumeTaskDelegations(t)
 		}
 	}
 }
@@ -483,7 +475,7 @@ func maxTokensResolver(cfg agent.Config) func() int {
 // applyLLM (re)builds the planner/worker/main-agent from cfg and installs them on
 // the running engine as the GLOBAL active pair. Safe to call at runtime (UI configures LLM).
 func (s *Server) applyLLM(cfg agent.Config) error {
-	var prov llm.Provider
+	var prov agentsdk.Provider
 	// A persisted active profile must use the same cached provider as task chains
 	// and Agent bindings, otherwise each path owns a separate rate limiter.
 	if active, _ := s.m.pg.ActiveProfile(); active != nil {
@@ -664,7 +656,7 @@ func (s *Server) chatUnavailableReason() string {
 // override applied. It is deliberately kept out of provByProfile: that cache is
 // keyed by profile id alone, so a task-specific effort stored there would leak into
 // every other task using the same profile.
-func (s *Server) tunedProvider(id int64, thinkingType, effort string) (llm.Provider, agent.Config, bool) {
+func (s *Server) tunedProvider(id int64, thinkingType, effort string) (agentsdk.Provider, agent.Config, bool) {
 	cfg, ok := s.loadProfileConfig(id)
 	if !ok {
 		return nil, agent.Config{}, false
@@ -687,7 +679,7 @@ func (s *Server) tunedProvider(id int64, thinkingType, effort string) (llm.Provi
 	return prov, cfg, true
 }
 
-func (s *Server) providerForProfile(id int64) (llm.Provider, agent.Config, bool) {
+func (s *Server) providerForProfile(id int64) (agentsdk.Provider, agent.Config, bool) {
 	s.provCacheMu.Lock()
 	if e := s.provByProfile[id]; e != nil {
 		s.provCacheMu.Unlock()
@@ -1081,6 +1073,7 @@ func (s *Server) Handler() http.Handler {
 	mux.HandleFunc("GET /api/llm/pool", s.pgLLMPoolStatus)
 	mux.HandleFunc("POST /api/llm/pool/reset", s.pgLLMPoolReset)
 	mux.HandleFunc("POST /api/llm/models", s.pgListModels)
+	mux.HandleFunc("POST /api/llm/test", s.pgTestLLM)
 	mux.HandleFunc("GET /api/llm/model-catalog", s.pgModelCatalog)
 
 	// 拦截规则管理
@@ -1547,20 +1540,13 @@ func (s *Server) createTask(w http.ResponseWriter, r *http.Request) {
 		return
 	}
 	req.CompanyIDs = companyIDs
-	// HARNESS runtime is the default for new tasks (docs/07). Existing tasks keep
-	// whatever they were created with, so an upgrade never changes behaviour.
-	harnessMode := req.HarnessMode
-	if harnessMode == nil {
-		on := s.harnessRuntimeOn()
-		harnessMode = &on
-	}
+	// ADR-0006: 双轨已移除，新任务恒为 HARNESS 单 agent；请求里的 harness_mode
+	// 仅为兼容旧客户端而保留，false 也按 true 建（存量在启动迁移时已翻转）。
+	trueVal := true
+	harnessMode := &trueVal
 	// 项目目录：仅 harness 模式有意义（历史管线按任务自有目录工作）。
 	projectDir := cleanDir(req.ProjectDir)
 	if projectDir != "" {
-		if *harnessMode == false {
-			writeErr(w, 400, "project_dir 仅适用于 HARNESS 运行模式")
-			return
-		}
 		if !filepath.IsAbs(projectDir) {
 			writeErr(w, 400, "project_dir 必须是绝对路径")
 			return
@@ -1820,24 +1806,6 @@ func (s *Server) seed(t *Task, text string) {
 	// 不在这里 Notify:首轮是否触发统一由 engine.Run 的 HasActiveIntent 决定(种子意图任务
 	// 跳过首轮)。seed 早于 Run 执行,若在此 Notify 会 buffered 到通道、被 plannerLoop 启动时
 	// 消费掉而绕过 Run 的门控 → 种子任务仍误触发首轮。
-}
-
-// seedFirstIntent writes ONE open intent (summary = 描述+目标) into the task's
-// frontier at creation, so a worker can claim and run it immediately without first
-// waiting a planner round. Mirrors a planner top-level intent: it links from the
-// origin fact (RelDerivedFrom) so it still traces back to a fact node. Best-effort —
-// a failure just falls back to the normal planner-driven flow.
-func (s *Server) seedFirstIntent(t *Task) {
-	summary := fmt.Sprintf("完成任务目标：%s（任务：%s）", t.Goal, t.Description)
-	id, err := t.Store.AddIntent(map[string]any{"summary": summary}, 8, nil, "seed")
-	if err != nil {
-		log.Printf("[seed] task %s: 下发种子意图失败: %v", t.ID, err)
-		return
-	}
-	if origin, _ := t.Store.OriginFactID(); origin > 0 {
-		_ = t.Store.Link(origin, db.RelDerivedFrom, id)
-	}
-	log.Printf("[seed] task %s: 已下发种子意图 #%d", t.ID, id)
 }
 
 func (s *Server) getTask(w http.ResponseWriter, r *http.Request) {
@@ -3184,7 +3152,7 @@ func (s *Server) putSettings(w http.ResponseWriter, r *http.Request) {
 		// Git Bash 路径（Windows 裸机的 POSIX shell）。null=不改，""=清空回自动探测。
 		// 保存即生效：执行层每条命令重新解析，不需要重启或重建 agent。
 		GitBashPath *string `json:"git_bash_path"`
-		Workers     *int    `json:"workers"` // 并发工作 agent 数(>0)；对之后启动的任务生效
+		Workers     *int    `json:"workers"`               // 并发工作 agent 数(>0)；对之后启动的任务生效
 		SubagentMax *int    `json:"subagent_max_parallel"` // 子代理并发上限(0=不限)；下一条派发即生效
 		// 任务并发上限:同时「运行中」的任务数上限。关闭=不限;开启后新建任务超限则排队,有空位自动启动。
 		ConcurrencyEnabled *bool `json:"task_concurrency_enabled"`

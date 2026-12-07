@@ -10,8 +10,8 @@ import (
 	"testing"
 
 	"github.com/Autumn-27/artex/agent"
+	"github.com/Autumn-27/artex/agentsdk"
 	"github.com/Autumn-27/artex/llmrec"
-	"github.com/Autumn-27/norma/llm"
 	"github.com/Autumn-27/norma/transcript"
 )
 
@@ -58,7 +58,7 @@ func TestRecorderPersistsRawWireBodies(t *testing.T) {
 	}))
 	defer srv.Close()
 
-	cfg := agent.Config{Format: llm.FormatAnthropic, BaseURL: srv.URL, APIKey: "k", Model: "claude-raw-test"}
+	cfg := agent.Config{Format: agentsdk.FormatAnthropic, BaseURL: srv.URL, APIKey: "k", Model: "claude-raw-test"}
 	inner, err := cfg.NewProvider()
 	if err != nil {
 		t.Fatalf("NewProvider: %v", err)
@@ -76,10 +76,10 @@ func TestRecorderPersistsRawWireBodies(t *testing.T) {
 	}()
 
 	ctx := transcript.WithSessionID(context.Background(), session)
-	for _, err := range rec.Stream(ctx, llm.CompletionRequest{
+	for _, err := range rec.Stream(ctx, agentsdk.CompletionRequest{
 		System:   []string{"system prompt"},
-		Messages: []llm.Message{{Role: "user", Content: []llm.ContentBlock{{Type: "text", Text: "go"}}}},
-		Tools: []llm.ToolSchema{{
+		Messages: []agentsdk.Message{{Role: "user", Content: []agentsdk.ContentBlock{{Type: "text", Text: "go"}}}},
+		Tools: []agentsdk.ToolSchema{{
 			Name:        "bash",
 			Description: "run a shell command",
 			InputSchema: map[string]any{"type": "object"},

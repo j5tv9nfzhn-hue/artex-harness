@@ -8,7 +8,7 @@ import (
 	"testing"
 	"time"
 
-	"github.com/Autumn-27/norma/llm"
+	"github.com/Autumn-27/artex/agentsdk"
 	actool "github.com/Autumn-27/norma/tool"
 )
 
@@ -19,38 +19,38 @@ type fakeSubagentProvider struct{ calls int }
 // Stream emits a minimal, valid text response. Subagents always stream (norma's
 // subagent.Definition has no NonStreaming switch), so the fake must speak the stream
 // protocol rather than the non-streaming one.
-func (p *fakeSubagentProvider) Stream(ctx context.Context, _ llm.CompletionRequest) iter.Seq2[llm.StreamEvent, error] {
-	return func(yield func(llm.StreamEvent, error) bool) {
+func (p *fakeSubagentProvider) Stream(ctx context.Context, _ agentsdk.CompletionRequest) iter.Seq2[agentsdk.StreamEvent, error] {
+	return func(yield func(agentsdk.StreamEvent, error) bool) {
 		p.calls++
 		// Stay "in flight" long enough for the parent cancellation to land.
 		select {
 		case <-time.After(80 * time.Millisecond):
 		case <-ctx.Done():
-			yield(llm.StreamEvent{}, ctx.Err())
+			yield(agentsdk.StreamEvent{}, ctx.Err())
 			return
 		}
-		if !yield(llm.StreamEvent{Type: llm.SEMessageStart}, nil) {
+		if !yield(agentsdk.StreamEvent{Type: agentsdk.SEMessageStart}, nil) {
 			return
 		}
-		if !yield(llm.StreamEvent{Type: llm.SETextDelta, Text: "recon done: 2 endpoints"}, nil) {
+		if !yield(agentsdk.StreamEvent{Type: agentsdk.SETextDelta, Text: "recon done: 2 endpoints"}, nil) {
 			return
 		}
-		if !yield(llm.StreamEvent{Type: llm.SEMessageDelta, StopReason: "end_turn"}, nil) {
+		if !yield(agentsdk.StreamEvent{Type: agentsdk.SEMessageDelta, StopReason: "end_turn"}, nil) {
 			return
 		}
-		yield(llm.StreamEvent{Type: llm.SEMessageStop}, nil)
+		yield(agentsdk.StreamEvent{Type: agentsdk.SEMessageStop}, nil)
 	}
 }
 
-func (p *fakeSubagentProvider) Complete(ctx context.Context, _ llm.CompletionRequest) (llm.Message, string, llm.Usage, error) {
+func (p *fakeSubagentProvider) Complete(ctx context.Context, _ agentsdk.CompletionRequest) (agentsdk.Message, string, agentsdk.Usage, error) {
 	p.calls++
 	// Emulate a slow-ish subagent so the parent cancellation lands mid-run.
 	select {
 	case <-time.After(60 * time.Millisecond):
 	case <-ctx.Done():
-		return llm.Message{}, "", llm.Usage{}, ctx.Err()
+		return agentsdk.Message{}, "", agentsdk.Usage{}, ctx.Err()
 	}
-	return llm.Message{Role: llm.RoleAssistant, Content: []llm.ContentBlock{llm.TextBlock("recon done: 2 endpoints")}}, "stop", llm.Usage{}, nil
+	return agentsdk.Message{Role: agentsdk.RoleAssistant, Content: []agentsdk.ContentBlock{agentsdk.TextBlock("recon done: 2 endpoints")}}, "stop", agentsdk.Usage{}, nil
 }
 
 // TestAgentToolSurvivesParentCancel is the integration-level regression test for

@@ -19,12 +19,12 @@ func newAdmissionTestServer(m *Manager, available func(*Task) bool) *Server {
 	ctx, cancel := context.WithCancel(context.Background())
 	cancel()
 	e := NewEngine(m)
-	planner, worker := new(agent.Planner), new(agent.Worker)
-	e.SetAuthoritativeAgentResolver(func(task *Task) (*agent.Planner, *agent.Worker) {
+	hx := new(agent.HarnessAgent)
+	e.SetHarnessResolver(func(task *Task) (*agent.HarnessAgent, bool) {
 		if available == nil || available(task) {
-			return planner, worker
+			return hx, true
 		}
-		return nil, nil
+		return nil, false
 	})
 	return &Server{m: m, engine: e, ctx: ctx, chatBusy: map[string]bool{}, chatCancel: map[string]context.CancelCauseFunc{}}
 }

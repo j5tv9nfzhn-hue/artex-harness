@@ -85,7 +85,7 @@ func (s *Server) rebuildProjectGuard() {
 		return
 	}
 	for _, t := range s.m.List() {
-		if t == nil || !t.HarnessMode || strings.TrimSpace(t.ProjectDir) == "" {
+		if t == nil || strings.TrimSpace(t.ProjectDir) == "" {
 			continue
 		}
 		if err := s.projectDirs.claim(t.ProjectDir, t.ID); err != nil {

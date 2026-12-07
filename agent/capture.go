@@ -2,17 +2,18 @@ package agent
 
 import (
 	"context"
+	"github.com/Autumn-27/artex/agentsdk/normabackend"
 	"strings"
 	"sync"
 	"time"
 	"unicode/utf8"
 
+	"github.com/Autumn-27/artex/agentsdk"
 	"github.com/Autumn-27/artex/db"
 	"github.com/Autumn-27/artex/intercept"
 	"github.com/Autumn-27/artex/sidequestion"
 	"github.com/Autumn-27/norma/agentcore"
 	"github.com/Autumn-27/norma/harness"
-	"github.com/Autumn-27/norma/llm"
 )
 
 // previewInterval is how often a streaming host gets a partial-text callback.
@@ -53,7 +54,7 @@ func captureRunSession(ctx context.Context, s *agentcore.Session, input string, 
 
 // captureRunSessionStream is captureRunSession with the onDelta preview hook.
 func captureRunSessionStream(ctx context.Context, s *agentcore.Session, input string, emit func(db.Activity), onDelta func(kind, text string)) (string, harness.TerminalReason, error) {
-	ctx, auditTrace := intercept.WithTrace(ctx, input, approvalHistory(s.Messages()))
+	ctx, auditTrace := intercept.WithTrace(ctx, input, approvalHistory(normabackend.FromNormaMessages(s.Messages())))
 	defer auditTrace.Finish()
 	var reason harness.TerminalReason
 	rec := func(r db.Activity) {
@@ -127,7 +128,7 @@ func captureRunSessionStream(ctx context.Context, s *agentcore.Session, input st
 		}()
 	}
 	lastTool := &runTrace{startedAt: time.Now()}
-	var lastUsage *llm.Usage
+	var lastUsage *agentsdk.Usage
 
 	var finalText string
 	var rerr error
@@ -159,7 +160,7 @@ func captureRunSessionStream(ctx context.Context, s *agentcore.Session, input st
 				continue
 			}
 			flush()
-			out := blocksText(ev.ToolResult.Content)
+			out := blocksText(normabackend.FromNormaBlocks(ev.ToolResult.Content))
 			lastTool.done(ev.ToolResult.ToolUseID)
 			auditTrace.Complete(ev.ToolResult.ToolUseID, out, ev.ToolResult.IsError)
 			rec(db.Activity{Kind: "tool_result", Tool: toolNames[ev.ToolResult.ToolUseID], ToolUseID: ev.ToolResult.ToolUseID,
@@ -174,7 +175,7 @@ func captureRunSessionStream(ctx context.Context, s *agentcore.Session, input st
 			// one for a running session's live token count. Don't flush() here — the
 			// buffered final-answer text must stay for the KindResult de-dup.
 			if ev.Usage != nil {
-				u := *ev.Usage
+				u := normabackend.FromNormaUsage(*ev.Usage)
 				lastUsage = &u
 				rec(db.Activity{Kind: "usage",
 					InputTokens: &u.InputTokens, OutputTokens: &u.OutputTokens,
@@ -183,7 +184,7 @@ func captureRunSessionStream(ctx context.Context, s *agentcore.Session, input st
 		case harness.KindResult:
 			if ev.Terminal != nil {
 				if ev.Terminal.Reason != harness.ReasonAbortedStreaming {
-					sidequestion.Finish(ctx, ev.Terminal.Messages)
+					sidequestion.Finish(ctx, normabackend.FromNormaMessages(ev.Terminal.Messages))
 				}
 				finalText = ev.Terminal.Text
 				reason = ev.Terminal.Reason
@@ -219,7 +220,7 @@ func captureRunSessionStream(ctx context.Context, s *agentcore.Session, input st
 	return finalText, reason, rerr
 }
 
-func activityWithUsage(activity db.Activity, usage *llm.Usage) db.Activity {
+func activityWithUsage(activity db.Activity, usage *agentsdk.Usage) db.Activity {
 	if usage == nil {
 		return activity
 	}
@@ -232,10 +233,10 @@ func activityWithUsage(activity db.Activity, usage *llm.Usage) db.Activity {
 }
 
 // blocksText concatenates the text of a tool-result's content blocks.
-func blocksText(blocks []llm.ContentBlock) string {
+func blocksText(blocks []agentsdk.ContentBlock) string {
 	var b strings.Builder
 	for _, bl := range blocks {
-		if bl.Type == llm.BlockText && bl.Text != "" {
+		if bl.Type == agentsdk.BlockText && bl.Text != "" {
 			if b.Len() > 0 {
 				b.WriteByte('\n')
 			}
@@ -260,17 +261,17 @@ func firstLine(s string, max int) string {
 // Preserve the recorded session's visible messages, excluding thinking blocks.
 // This is audit context; the judge receives only bounded, paired execution
 // evidence selected from it, never assistant prose or thinking blocks.
-func approvalHistory(messages []llm.Message) []db.InterceptContextEntry {
+func approvalHistory(messages []agentsdk.Message) []db.InterceptContextEntry {
 	var entries []db.InterceptContextEntry
 	for _, message := range messages {
 		for _, block := range message.Content {
 			entry := db.InterceptContextEntry{Kind: string(message.Role)}
 			switch block.Type {
-			case llm.BlockText:
+			case agentsdk.BlockText:
 				entry.Text = block.Text
-			case llm.BlockToolUse:
+			case agentsdk.BlockToolUse:
 				entry.Kind, entry.Tool, entry.ToolUseID, entry.Text = "tool_use", block.Name, block.ID, string(block.Input)
-			case llm.BlockToolResult:
+			case agentsdk.BlockToolResult:
 				entry.Kind, entry.ToolUseID, entry.Text, entry.IsError = "tool_result", block.ToolUseID, blocksText(block.Content), block.IsError
 			default:
 				continue

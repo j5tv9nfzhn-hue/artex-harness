@@ -9,7 +9,7 @@ import (
 	"sync/atomic"
 	"testing"
 
-	"github.com/Autumn-27/norma/llm"
+	"github.com/Autumn-27/artex/agentsdk"
 )
 
 type roundTripperFunc func(*http.Request) (*http.Response, error)
@@ -189,8 +189,8 @@ func TestProviderDoesNotRetryExplicitQuota429(t *testing.T) {
 		t.Fatal(err)
 	}
 	var streamErr error
-	for _, err := range provider.Stream(context.Background(), llm.CompletionRequest{
-		Messages: []llm.Message{llm.UserText("ping")},
+	for _, err := range provider.Stream(context.Background(), agentsdk.CompletionRequest{
+		Messages: []agentsdk.Message{agentsdk.UserText("ping")},
 	}) {
 		if err != nil {
 			streamErr = err

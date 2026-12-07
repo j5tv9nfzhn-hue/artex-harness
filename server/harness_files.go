@@ -604,13 +604,15 @@ func (s *Server) harnessWorkers(w http.ResponseWriter, r *http.Request) {
 	})
 }
 
-// delegationState maps a registry status onto the panel's running|done|error.
+// delegationState maps a registry status onto the panel's state vocabulary.
 func delegationState(s delegation.Status) string {
 	switch s {
 	case delegation.StatusDone:
 		return "done"
 	case delegation.StatusRunning:
 		return "running"
+	case delegation.StatusInterrupted:
+		return "interrupted"
 	default:
 		return "error"
 	}

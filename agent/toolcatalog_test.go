@@ -22,18 +22,19 @@ func TestBuiltinToolSeeds(t *testing.T) {
 		}
 		byKey[s.Key] = s
 	}
-	// record_fact is bound to worker (also mainagent, which can log confirmed facts).
+	// record_fact is bound to the single-agent surface (mainagent key; ADR-0006
+	// removed the worker/planner roles).
 	rf, ok := byKey["record_fact"]
-	hasWorker := false
+	hasMain := false
 	for _, a := range rf.Agents {
-		if a == "worker" {
-			hasWorker = true
+		if a == "mainagent" {
+			hasMain = true
 		}
 	}
-	if !ok || !hasWorker {
-		t.Errorf("record_fact agents = %v, want to include worker", rf.Agents)
+	if !ok || !hasMain {
+		t.Errorf("record_fact agents = %v, want to include mainagent", rf.Agents)
 	}
-	// add_task_scope is bound to the planner (deliberate scope widening).
+	// add_task_scope is bound (deliberate scope widening).
 	if ts, ok := byKey["add_task_scope"]; !ok || len(ts.Agents) == 0 {
 		t.Errorf("add_task_scope not seeded / has no agent binding: %v", ts.Agents)
 	}

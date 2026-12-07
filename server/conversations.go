@@ -2,11 +2,13 @@ package server
 
 import (
 	"context"
+	"encoding/json"
 	"errors"
 	"fmt"
 	"log"
 	"math"
 	"net/http"
+	"os"
 	"path/filepath"
 	"strconv"
 	"strings"
@@ -558,6 +560,123 @@ func (s *Server) runConversation(c *db.Conversation, msg, busyKey string, userMe
 func (s *Server) runConversationSync(c *db.Conversation, msg, busyKey string) {
 	ctx, cancel := s.conversationRunContext(c.ID, busyKey)
 	s.runConversationTurn(ctx, cancel, c, msg, busyKey)
+}
+
+// resumeInterruptedConversations re-drives conversation turns that were in
+// flight when the process died (hard kill / crash / drain timeout). Detection
+// is durable: latest user activity with no result step after it (see
+// db.UnansweredConversations). Two cases:
+//   - turn never started (no agent steps): the transcript lacks the user
+//     message, so re-send the ORIGINAL text from the activity detail;
+//   - turn crashed mid-flight: the transcript already has the user message and
+//     completed steps, so send a continuation instruction (re-sending the
+//     original would duplicate it in the transcript).
+//
+// A visible system step explains the extra turn. Finding-retest conversations
+// are excluded: they have their own sealed recovery (RecoverFindingRetests).
+// Conversations without a resolvable agent right now are skipped (logged) —
+// once a model is configured the next manual message resumes the transcript
+// anyway, so nothing is silently lost, just not auto-driven.
+func (s *Server) resumeInterruptedConversations() {
+	if s.m == nil || s.m.pg == nil {
+		return
+	}
+	turns, err := s.m.pg.UnansweredConversations()
+	if err != nil {
+		log.Printf("[conv-resume] 扫描未答对话失败: %v", err)
+		return
+	}
+	for _, t := range turns {
+		c, err := s.m.pg.GetConversation(t.ConversationID)
+		if err != nil || c == nil {
+			if err != nil {
+				log.Printf("[conv-resume] conv %d 读取失败: %v", t.ConversationID, err)
+			}
+			continue
+		}
+		if c.Archived || c.AgentKey == db.FindingRetestAgentKey {
+			continue
+		}
+		if s.resolveChatAgent(c) == nil {
+			log.Printf("[conv-resume] conv %d 无可用模型，跳过自动续答（手动发消息仍会从 transcript 续上）", c.ID)
+			continue
+		}
+		if !s.reserveConversation(c.ID) {
+			continue // 启动期不应 busy；保守跳过避免与并发操作打架
+		}
+		msg := "继续刚才因服务重启中断的回答。保留已有上下文和已完成的工作，从中断处接着完成；不要重复已经做过的步骤。"
+		if !t.HasSteps {
+			detail, derr := s.m.pg.ConvActivityDetail(c.ID, t.UserActivityID)
+			if derr == nil {
+				if text := chatUserTextFromDetail(detail); text != "" {
+					msg = text
+				}
+			}
+		}
+		if _, err := s.m.pg.AppendConvActivity(c.ID, db.Activity{
+			Worker: "system", Kind: "text",
+			Summary: "（服务重启：上一轮在完成前中断，已自动继续）",
+		}); err != nil {
+			log.Printf("[conv-resume] conv %d 写续答说明失败: %v", c.ID, err)
+		}
+		log.Printf("[conv-resume] conv %d 自动继续未答轮次（steps=%v）", c.ID, t.HasSteps)
+		s.runConversation(c, msg, s.convBusyKey(c.ID))
+	}
+}
+
+// resumeInterruptedConversationDelegations relaunches background subagents of
+// conversations that were running when the process died. The delegation
+// journals live under <data>/delegations/conv-<id>/; scan those keys (the
+// registry itself is lazy per key). Conversations without a resolvable agent
+// are skipped — their records stay interrupted for the next startup.
+func (s *Server) resumeInterruptedConversationDelegations() {
+	if s.m == nil || s.m.pg == nil {
+		return
+	}
+	entries, err := os.ReadDir(filepath.Join(s.m.dir, "delegations"))
+	if err != nil {
+		return // 没跑过任何委派：目录尚不存在是正常状态
+	}
+	for _, e := range entries {
+		name := e.Name()
+		if !e.IsDir() || !strings.HasPrefix(name, "conv-") {
+			continue
+		}
+		id, perr := strconv.ParseInt(strings.TrimPrefix(name, "conv-"), 10, 64)
+		if perr != nil || id <= 0 {
+			continue
+		}
+		c, err := s.m.pg.GetConversation(id)
+		if err != nil || c == nil || c.Archived || c.AgentKey == db.FindingRetestAgentKey {
+			continue
+		}
+		ca := s.resolveChatAgent(c)
+		if ca == nil {
+			continue
+		}
+		if n := ca.ResumeInterruptedDelegationsForConversation(id); n > 0 {
+			log.Printf("[delegation-resume] conv %d 自动重派 %d 个中断子代理", id, n)
+		}
+	}
+}
+
+// chatUserTextFromDetail extracts the plain human text from a user activity's
+// detail blob (either raw text, or the {text, attachments} JSON form).
+func chatUserTextFromDetail(detail string) string {
+	detail = strings.TrimSpace(detail)
+	if detail == "" {
+		return ""
+	}
+	if strings.HasPrefix(detail, "{") {
+		var blob struct {
+			Text string `json:"text"`
+		}
+		if err := json.Unmarshal([]byte(detail), &blob); err == nil && strings.TrimSpace(blob.Text) != "" {
+			return blob.Text
+		}
+		return ""
+	}
+	return detail
 }
 
 // Register cancellation before returning 202, so an immediate stop/delete cannot

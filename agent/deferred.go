@@ -3,7 +3,7 @@ package agent
 import (
 	"encoding/json"
 
-	"github.com/Autumn-27/norma/llm"
+	"github.com/Autumn-27/artex/agentsdk"
 	actool "github.com/Autumn-27/norma/tool"
 )
 
@@ -31,7 +31,7 @@ func deferredSystem(sysText string, def DeferredInfo) (system []string, boundary
 // main agent builds a fresh session each turn; its in-memory unlock set would
 // otherwise reset, leaving the model able to see a skill-revealed tool name yet
 // unable to call it. No-op when unlockSkill is nil (no deferred tools).
-func seedUnlockFromHistory(msgs []llm.Message, unlockSkill func(string)) {
+func seedUnlockFromHistory(msgs []agentsdk.Message, unlockSkill func(string)) {
 	if unlockSkill == nil {
 		return
 	}

@@ -5,7 +5,7 @@ import (
 	"strings"
 	"testing"
 
-	"github.com/Autumn-27/norma/llm"
+	"github.com/Autumn-27/artex/agentsdk"
 	actool "github.com/Autumn-27/norma/tool"
 )
 
@@ -51,13 +51,13 @@ func TestDeferredSystem_GatedNotInBlock(t *testing.T) {
 }
 
 func TestSeedUnlockFromHistory(t *testing.T) {
-	skillCall := func(name string) llm.ContentBlock {
-		return llm.ContentBlock{Type: llm.BlockToolUse, Name: "Skill", Input: json.RawMessage(`{"name":"` + name + `"}`)}
+	skillCall := func(name string) agentsdk.ContentBlock {
+		return agentsdk.ContentBlock{Type: agentsdk.BlockToolUse, Name: "Skill", Input: json.RawMessage(`{"name":"` + name + `"}`)}
 	}
-	msgs := []llm.Message{
-		{Role: llm.RoleAssistant, Content: []llm.ContentBlock{skillCall("browsing")}},
-		{Role: llm.RoleAssistant, Content: []llm.ContentBlock{
-			{Type: llm.BlockToolUse, Name: "Bash", Input: json.RawMessage(`{}`)}, // ignored
+	msgs := []agentsdk.Message{
+		{Role: agentsdk.RoleAssistant, Content: []agentsdk.ContentBlock{skillCall("browsing")}},
+		{Role: agentsdk.RoleAssistant, Content: []agentsdk.ContentBlock{
+			{Type: agentsdk.BlockToolUse, Name: "Bash", Input: json.RawMessage(`{}`)}, // ignored
 			skillCall("recon"),
 		}},
 	}

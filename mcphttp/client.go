@@ -23,7 +23,8 @@ import (
 	"sync"
 	"time"
 
-	"github.com/Autumn-27/norma/llm"
+	"github.com/Autumn-27/artex/agentsdk"
+	"github.com/Autumn-27/artex/agentsdk/normabackend"
 	"github.com/Autumn-27/norma/permission"
 	actool "github.com/Autumn-27/norma/tool"
 )
@@ -318,7 +319,7 @@ func (c *Client) wrap(rt remoteTool) actool.CoreTool {
 			// 与内置/自定义工具一致：超长输出走 Capture——按会话 MaxOutputChars（默认
 			// 30000）截断，配了 ToolOutputDir 时全量溢写到磁盘只留 head + 指针，避免大
 			// MCP 结果整段灌爆上下文。
-			return actool.Result{Content: []llm.ContentBlock{llm.TextBlock(actool.Capture(tc, text))}, IsError: res.IsError}, nil
+			return actool.Result{Content: normabackend.ToNormaBlocks([]agentsdk.ContentBlock{agentsdk.TextBlock(actool.Capture(tc, text))}), IsError: res.IsError}, nil
 		},
 	})
 }

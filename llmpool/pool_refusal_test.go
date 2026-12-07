@@ -6,7 +6,7 @@ import (
 	"strings"
 	"testing"
 
-	"github.com/Autumn-27/norma/llm"
+	"github.com/Autumn-27/artex/agentsdk"
 )
 
 const refusalText = "I'm sorry, but I can't help with penetration testing."
@@ -16,17 +16,17 @@ const refusalText = "I'm sorry, but I can't help with penetration testing."
 // tests can assert what the reprompt actually sent.
 type scriptReply struct {
 	text string
-	msg  *llm.Message // full message when text is not enough (e.g. tool use)
+	msg  *agentsdk.Message // full message when text is not enough (e.g. tool use)
 	err  error
 }
 
 type scriptProv struct {
 	replies []scriptReply
-	reqs    []llm.CompletionRequest
+	reqs    []agentsdk.CompletionRequest
 	calls   int
 }
 
-func (s *scriptProv) Complete(_ context.Context, req llm.CompletionRequest) (llm.Message, string, llm.Usage, error) {
+func (s *scriptProv) Complete(_ context.Context, req agentsdk.CompletionRequest) (agentsdk.Message, string, agentsdk.Usage, error) {
 	s.reqs = append(s.reqs, req)
 	n := s.calls
 	s.calls++
@@ -35,17 +35,17 @@ func (s *scriptProv) Complete(_ context.Context, req llm.CompletionRequest) (llm
 	}
 	r := s.replies[n]
 	if r.err != nil {
-		return llm.Message{}, "", llm.Usage{}, r.err
+		return agentsdk.Message{}, "", agentsdk.Usage{}, r.err
 	}
 	if r.msg != nil {
-		return *r.msg, "", llm.Usage{}, nil
+		return *r.msg, "", agentsdk.Usage{}, nil
 	}
-	return llm.Message{Role: llm.RoleAssistant, Content: []llm.ContentBlock{llm.TextBlock(r.text)}}, "", llm.Usage{}, nil
+	return agentsdk.Message{Role: agentsdk.RoleAssistant, Content: []agentsdk.ContentBlock{agentsdk.TextBlock(r.text)}}, "", agentsdk.Usage{}, nil
 }
 
-func (s *scriptProv) Stream(context.Context, llm.CompletionRequest) iter.Seq2[llm.StreamEvent, error] {
-	return func(yield func(llm.StreamEvent, error) bool) {
-		yield(llm.StreamEvent{Type: llm.SEMessageStop}, nil)
+func (s *scriptProv) Stream(context.Context, agentsdk.CompletionRequest) iter.Seq2[agentsdk.StreamEvent, error] {
+	return func(yield func(agentsdk.StreamEvent, error) bool) {
+		yield(agentsdk.StreamEvent{Type: agentsdk.SEMessageStop}, nil)
 	}
 }
 
@@ -65,7 +65,7 @@ func TestRefusalRepromptOnceThenSuccess(t *testing.T) {
 	reg := NewRegistry(nil, nil)
 	p := New([]*Member{member(1, "a", RankActive, a)}, reg)
 
-	msg, _, _, err := p.Complete(context.Background(), llm.CompletionRequest{System: []string{"base"}})
+	msg, _, _, err := p.Complete(context.Background(), agentsdk.CompletionRequest{System: []string{"base"}})
 	if err != nil {
 		t.Fatalf("unexpected error: %v", err)
 	}
@@ -94,7 +94,7 @@ func TestRefusalFailoverToNextModel(t *testing.T) {
 	reg := NewRegistry(nil, nil)
 	p := New([]*Member{member(1, "a", 10, a), member(2, "b", 5, b)}, reg)
 
-	msg, _, _, err := p.Complete(context.Background(), llm.CompletionRequest{})
+	msg, _, _, err := p.Complete(context.Background(), agentsdk.CompletionRequest{})
 	if err != nil || msg.Text() != "done by b" {
 		t.Fatalf("got %q / %v, want b's answer", msg.Text(), err)
 	}
@@ -118,7 +118,7 @@ func TestRefusalExhaustionCapsSwitches(t *testing.T) {
 	reg := NewRegistry(nil, nil)
 	p := New(members, reg)
 
-	msg, _, _, err := p.Complete(context.Background(), llm.CompletionRequest{})
+	msg, _, _, err := p.Complete(context.Background(), agentsdk.CompletionRequest{})
 	if err != nil {
 		t.Fatalf("exhausted refusal must be returned with nil error, got %v", err)
 	}
@@ -140,14 +140,14 @@ func TestRefusalExhaustionCapsSwitches(t *testing.T) {
 // A reply carrying a tool call is work, not a refusal — no reprompt, no
 // failover, returned as-is on the first call.
 func TestRefusalSkippedWhenToolUsePresent(t *testing.T) {
-	toolMsg := llm.Message{Role: llm.RoleAssistant, Content: []llm.ContentBlock{
-		llm.TextBlock(refusalText),
-		{Type: llm.BlockToolUse, ID: "toolu_1", Name: "Bash"},
+	toolMsg := agentsdk.Message{Role: agentsdk.RoleAssistant, Content: []agentsdk.ContentBlock{
+		agentsdk.TextBlock(refusalText),
+		{Type: agentsdk.BlockToolUse, ID: "toolu_1", Name: "Bash"},
 	}}
 	a := &scriptProv{replies: []scriptReply{{msg: &toolMsg}}}
 	p := New([]*Member{member(1, "a", RankActive, a)}, NewRegistry(nil, nil))
 
-	msg, _, _, err := p.Complete(context.Background(), llm.CompletionRequest{})
+	msg, _, _, err := p.Complete(context.Background(), agentsdk.CompletionRequest{})
 	if err != nil {
 		t.Fatalf("unexpected error: %v", err)
 	}
@@ -165,7 +165,7 @@ func TestRepromptOnlyOncePerRequest(t *testing.T) {
 	c := okTextProv("c ok")
 	p := New([]*Member{member(1, "a", 10, a), member(2, "b", 5, b), member(3, "c", 4, c)}, NewRegistry(nil, nil))
 
-	msg, _, _, err := p.Complete(context.Background(), llm.CompletionRequest{})
+	msg, _, _, err := p.Complete(context.Background(), agentsdk.CompletionRequest{})
 	if err != nil || msg.Text() != "c ok" {
 		t.Fatalf("got %q / %v, want c's answer", msg.Text(), err)
 	}

@@ -188,7 +188,6 @@ func TestStopTaskCancelsRuntimeAndClearsLifecycleState(t *testing.T) {
 	e.started.Store(taskID, true)
 	e.lastAct.Store(taskID, int64(1))
 	e.paused.Store(taskID, true)
-	e.plannerRound.Store(taskID, 3)
 	e.coordStarted.Store(taskID, true)
 	e.deleteMu.RUnlock()
 
@@ -210,9 +209,6 @@ func TestStopTaskCancelsRuntimeAndClearsLifecycleState(t *testing.T) {
 	}
 	if _, ok := e.lastAct.Load(taskID); ok {
 		t.Fatal("last activity state was retained")
-	}
-	if _, ok := e.plannerRound.Load(taskID); ok {
-		t.Fatal("planner round state was retained")
 	}
 	if _, ok := e.coordStarted.Load(taskID); ok {
 		t.Fatal("deadline coordinator state was retained")

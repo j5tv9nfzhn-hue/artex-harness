@@ -9,8 +9,8 @@ import (
 	"strings"
 	"testing"
 
+	"github.com/Autumn-27/artex/agentsdk"
 	"github.com/Autumn-27/artex/llmrec"
-	"github.com/Autumn-27/norma/llm"
 )
 
 // End-to-end through a real norma provider: the Capture rides the context into
@@ -50,7 +50,7 @@ func TestCapturePropagatesThroughNormaProvider(t *testing.T) {
 	defer srv.Close()
 
 	cfg := Config{
-		Format:  llm.FormatAnthropic,
+		Format:  agentsdk.FormatAnthropic,
 		BaseURL: srv.URL,
 		APIKey:  "test-key",
 		Model:   "claude-test",
@@ -61,10 +61,10 @@ func TestCapturePropagatesThroughNormaProvider(t *testing.T) {
 	}
 
 	ctx, capt := llmrec.NewCapture(context.Background())
-	req := llm.CompletionRequest{
+	req := agentsdk.CompletionRequest{
 		System:   []string{"you are a scanner"},
-		Messages: []llm.Message{{Role: "user", Content: []llm.ContentBlock{{Type: "text", Text: "go"}}}},
-		Tools: []llm.ToolSchema{{
+		Messages: []agentsdk.Message{{Role: "user", Content: []agentsdk.ContentBlock{{Type: "text", Text: "go"}}}},
+		Tools: []agentsdk.ToolSchema{{
 			Name:        "bash",
 			Description: "run a shell command",
 			InputSchema: map[string]any{"type": "object", "properties": map[string]any{"command": map[string]any{"type": "string"}}},
@@ -77,7 +77,7 @@ func TestCapturePropagatesThroughNormaProvider(t *testing.T) {
 		if err != nil {
 			t.Fatalf("stream: %v", err)
 		}
-		if ev.Type == llm.SETextDelta {
+		if ev.Type == agentsdk.SETextDelta {
 			text.WriteString(ev.Text)
 		}
 	}

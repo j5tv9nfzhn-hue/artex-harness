@@ -350,3 +350,46 @@ func (d *DB) ConvActivityDetail(convID, id int64) (string, error) {
 	}
 	return s.String, err
 }
+
+// UnansweredTurn is one conversation whose latest human message never got a
+// terminal result step — the signature of a process crash/kill mid-turn (a
+// graceful drain lets the turn finish and write its result row). HasSteps
+// reports whether any non-system activity followed the user message: false
+// means the turn never started (the transcript lacks the user message, so
+// recovery must re-send the original text); true means it started (the
+// transcript has it, recovery sends a continuation instruction instead).
+type UnansweredTurn struct {
+	ConversationID int64
+	UserActivityID int64
+	HasSteps       bool
+}
+
+// UnansweredConversations lists conversations awaiting an answer after a
+// restart, oldest user activity first. Archived conversations are excluded.
+func (d *DB) UnansweredConversations() ([]UnansweredTurn, error) {
+	rows, err := d.Query(`
+SELECT c.id, u.id,
+  EXISTS (SELECT 1 FROM conversation_activities a
+          WHERE a.conversation_id = c.id AND a.id > u.id
+            AND COALESCE(a.worker, '') <> 'system')
+FROM conversations c
+JOIN conversation_activities u ON u.conversation_id = c.id AND u.kind = 'user'
+WHERE c.archived_at IS NULL
+  AND u.id = (SELECT MAX(id) FROM conversation_activities WHERE conversation_id = c.id AND kind = 'user')
+  AND NOT EXISTS (SELECT 1 FROM conversation_activities r
+          WHERE r.conversation_id = c.id AND r.id > u.id AND r.kind = 'result')
+ORDER BY u.id`)
+	if err != nil {
+		return nil, err
+	}
+	defer rows.Close()
+	out := []UnansweredTurn{}
+	for rows.Next() {
+		var t UnansweredTurn
+		if err := rows.Scan(&t.ConversationID, &t.UserActivityID, &t.HasSteps); err != nil {
+			return nil, err
+		}
+		out = append(out, t)
+	}
+	return out, rows.Err()
+}

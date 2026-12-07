@@ -10,9 +10,9 @@ import (
 	"testing"
 	"time"
 
+	"github.com/Autumn-27/artex/agentsdk"
 	"github.com/Autumn-27/artex/db"
 	"github.com/Autumn-27/artex/sidequestion"
-	"github.com/Autumn-27/norma/llm"
 	"github.com/Autumn-27/norma/transcript"
 )
 
@@ -21,38 +21,38 @@ type sideAgentProvider struct {
 	path  string
 }
 
-func (p *sideAgentProvider) Stream(ctx context.Context, req llm.CompletionRequest) iter.Seq2[llm.StreamEvent, error] {
-	return func(y func(llm.StreamEvent, error) bool) {
+func (p *sideAgentProvider) Stream(ctx context.Context, req agentsdk.CompletionRequest) iter.Seq2[agentsdk.StreamEvent, error] {
+	return func(y func(agentsdk.StreamEvent, error) bool) {
 		msg, stop, _, err := p.Complete(ctx, req)
 		if err != nil {
-			y(llm.StreamEvent{}, err)
+			y(agentsdk.StreamEvent{}, err)
 			return
 		}
 		for _, b := range msg.Content {
-			if b.Type == llm.BlockToolUse {
-				if !y(llm.StreamEvent{Type: llm.SEToolUseStart, ToolID: b.ID, ToolName: b.Name}, nil) {
+			if b.Type == agentsdk.BlockToolUse {
+				if !y(agentsdk.StreamEvent{Type: agentsdk.SEToolUseStart, ToolID: b.ID, ToolName: b.Name}, nil) {
 					return
 				}
-				if !y(llm.StreamEvent{Type: llm.SEToolInputJSON, Text: string(b.Input)}, nil) {
+				if !y(agentsdk.StreamEvent{Type: agentsdk.SEToolInputJSON, Text: string(b.Input)}, nil) {
 					return
 				}
-			} else if !y(llm.StreamEvent{Type: llm.SETextDelta, Text: b.Text}, nil) {
+			} else if !y(agentsdk.StreamEvent{Type: agentsdk.SETextDelta, Text: b.Text}, nil) {
 				return
 			}
 		}
-		if !y(llm.StreamEvent{Type: llm.SEMessageDelta, StopReason: stop}, nil) {
+		if !y(agentsdk.StreamEvent{Type: agentsdk.SEMessageDelta, StopReason: stop}, nil) {
 			return
 		}
-		y(llm.StreamEvent{Type: llm.SEMessageStop}, nil)
+		y(agentsdk.StreamEvent{Type: agentsdk.SEMessageStop}, nil)
 	}
 }
-func (p *sideAgentProvider) Complete(_ context.Context, req llm.CompletionRequest) (llm.Message, string, llm.Usage, error) {
+func (p *sideAgentProvider) Complete(_ context.Context, req agentsdk.CompletionRequest) (agentsdk.Message, string, agentsdk.Usage, error) {
 	p.calls++
 	if p.calls == 1 {
 		input, _ := json.Marshal(map[string]string{"file_path": p.path})
-		return llm.Message{Role: llm.RoleAssistant, Content: []llm.ContentBlock{{Type: llm.BlockToolUse, ID: "fixture-read", Name: "Read", Input: input}}}, "tool_use", llm.Usage{}, nil
+		return agentsdk.Message{Role: agentsdk.RoleAssistant, Content: []agentsdk.ContentBlock{{Type: agentsdk.BlockToolUse, ID: "fixture-read", Name: "Read", Input: input}}}, "tool_use", agentsdk.Usage{}, nil
 	}
-	return llm.Message{Role: llm.RoleAssistant, Content: []llm.ContentBlock{llm.TextBlock("main finished")}}, "end_turn", llm.Usage{}, nil
+	return agentsdk.Message{Role: agentsdk.RoleAssistant, Content: []agentsdk.ContentBlock{agentsdk.TextBlock("main finished")}}, "end_turn", agentsdk.Usage{}, nil
 }
 
 func TestSideActualChatCheckpointToolResultAndTranscriptIsolation(t *testing.T) {

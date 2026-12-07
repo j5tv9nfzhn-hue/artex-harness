@@ -3,37 +3,38 @@ package agent
 import (
 	"bytes"
 	"encoding/json"
+	"github.com/Autumn-27/artex/agentsdk/normabackend"
 	"os"
 	"path/filepath"
 	"reflect"
 	"strings"
 	"testing"
 
+	"github.com/Autumn-27/artex/agentsdk"
 	"github.com/Autumn-27/artex/db"
 	"github.com/Autumn-27/norma/agentcore"
-	"github.com/Autumn-27/norma/llm"
 	"github.com/Autumn-27/norma/tool"
 	"github.com/Autumn-27/norma/transcript"
 )
 
-func resumeFork(t *testing.T, dir, sessionID string) []llm.Message {
+func resumeFork(t *testing.T, dir, sessionID string) []agentsdk.Message {
 	t.Helper()
 	s := agentcore.NewSession(agentcore.Options{Transcript: transcript.NewStore(filepath.Join(dir, "transcripts")), SessionID: sessionID, Tools: []tool.CoreTool{}, DisableBackgroundTasks: true})
 	defer s.Close()
 	if err := s.Resume(sessionID); err != nil {
 		t.Fatal(err)
 	}
-	return s.Messages()
+	return normabackend.FromNormaMessages(s.Messages())
 }
 
 func TestForkChatTranscriptResumesIndependentToolHistory(t *testing.T) {
 	dir := t.TempDir()
 	store := transcript.NewStore(filepath.Join(dir, "transcripts"))
 	writer := store.NewWriter("conv-1", "")
-	writer.RecordMessage(llm.UserText("remember fact: jade-482"), llm.Usage{})
-	writer.RecordMessage(llm.Message{Role: llm.RoleAssistant, Content: []llm.ContentBlock{{Type: llm.BlockToolUse, ID: "call-1", Name: "Read", Input: json.RawMessage(`{"path":"note.txt"}`)}}}, llm.Usage{})
-	writer.RecordMessage(llm.Message{Role: llm.RoleUser, Content: []llm.ContentBlock{llm.ToolResultText("call-1", "full multiline\nresult", false)}}, llm.Usage{})
-	writer.RecordMessage(llm.Message{Role: llm.RoleAssistant, Content: []llm.ContentBlock{llm.TextBlock("remembered")}}, llm.Usage{InputTokens: 9})
+	writer.RecordMessage(normabackend.ToNormaMessage(agentsdk.UserText("remember fact: jade-482")), normabackend.ToNormaUsage(agentsdk.Usage{}))
+	writer.RecordMessage(normabackend.ToNormaMessage(agentsdk.Message{Role: agentsdk.RoleAssistant, Content: []agentsdk.ContentBlock{{Type: agentsdk.BlockToolUse, ID: "call-1", Name: "Read", Input: json.RawMessage(`{"path":"note.txt"}`)}}}), normabackend.ToNormaUsage(agentsdk.Usage{}))
+	writer.RecordMessage(normabackend.ToNormaMessage(agentsdk.Message{Role: agentsdk.RoleUser, Content: []agentsdk.ContentBlock{agentsdk.ToolResultText("call-1", "full multiline\nresult", false)}}), normabackend.ToNormaUsage(agentsdk.Usage{}))
+	writer.RecordMessage(normabackend.ToNormaMessage(agentsdk.Message{Role: agentsdk.RoleAssistant, Content: []agentsdk.ContentBlock{agentsdk.TextBlock("remembered")}}), normabackend.ToNormaUsage(agentsdk.Usage{InputTokens: 9}))
 	if err := writer.Err(); err != nil {
 		t.Fatal(err)
 	}
@@ -52,7 +53,7 @@ func TestForkChatTranscriptResumesIndependentToolHistory(t *testing.T) {
 			t.Fatalf("fork identity/chain is not independent: %+v", rec)
 		}
 	}
-	store.ResumeWriter("conv-2", transcript.LastUUID(fork)).RecordMessage(llm.UserText("fork-only follow-up"), llm.Usage{})
+	store.ResumeWriter("conv-2", transcript.LastUUID(fork)).RecordMessage(normabackend.ToNormaMessage(agentsdk.UserText("fork-only follow-up")), normabackend.ToNormaUsage(agentsdk.Usage{}))
 	after, _ := os.ReadFile(store.MainPath("conv-1"))
 	if !bytes.Equal(before, after) {
 		t.Fatal("fork or follow-up mutated source")
@@ -71,18 +72,18 @@ func TestForkChatTranscriptPreservesCompactedContext(t *testing.T) {
 	dir := t.TempDir()
 	store := transcript.NewStore(filepath.Join(dir, "transcripts"))
 	w := store.NewWriter("conv-1", "")
-	w.RecordMessage(llm.UserText("old raw history"), llm.Usage{})
-	w.RecordBoundary(llm.BoundaryMeta{Trigger: "auto"})
-	w.RecordMessage(llm.BoundaryMessage(llm.BoundaryMeta{Trigger: "auto"}), llm.Usage{})
-	w.RecordMessage(llm.UserText("summary: fact jade-482"), llm.Usage{})
-	w.RecordMessage(llm.UserText("recent tail"), llm.Usage{})
+	w.RecordMessage(normabackend.ToNormaMessage(agentsdk.UserText("old raw history")), normabackend.ToNormaUsage(agentsdk.Usage{}))
+	w.RecordBoundary(normabackend.ToNormaBoundaryMeta(agentsdk.BoundaryMeta{Trigger: "auto"}))
+	w.RecordMessage(normabackend.ToNormaMessage(agentsdk.BoundaryMessage(agentsdk.BoundaryMeta{Trigger: "auto"})), normabackend.ToNormaUsage(agentsdk.Usage{}))
+	w.RecordMessage(normabackend.ToNormaMessage(agentsdk.UserText("summary: fact jade-482")), normabackend.ToNormaUsage(agentsdk.Usage{}))
+	w.RecordMessage(normabackend.ToNormaMessage(agentsdk.UserText("recent tail")), normabackend.ToNormaUsage(agentsdk.Usage{}))
 	if err := w.Err(); err != nil {
 		t.Fatal(err)
 	}
 	if _, err := ForkChatTranscript(dir, "conv-1", "conv-2", nil); err != nil {
 		t.Fatal(err)
 	}
-	view := llm.MessagesForAPI(resumeFork(t, dir, "conv-2"))
+	view := agentsdk.MessagesForAPI(resumeFork(t, dir, "conv-2"))
 	if len(view) != 2 || view[0].Text() != "summary: fact jade-482" || view[1].Text() != "recent tail" {
 		t.Fatalf("compaction context changed: %+v", view)
 	}
@@ -101,7 +102,7 @@ func TestForkChatTranscriptMissingDiskRestoresDatabaseBodies(t *testing.T) {
 		t.Fatal(err)
 	}
 	messages := resumeFork(t, dir, "conv-2")
-	if len(messages) != 5 || messages[0].Role != llm.RoleUser {
+	if len(messages) != 5 || messages[0].Role != agentsdk.RoleUser {
 		t.Fatalf("DB context missing: %+v", messages)
 	}
 	for i, a := range history {

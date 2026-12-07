@@ -59,7 +59,7 @@ WHERE key = ANY($1) AND NOT (agents @> '["harness"]'::jsonb)`, harnessToolBindin
 // not in harness mode / no model is available (the loop then idles instead of
 // silently degrading to the legacy pipeline).
 func (s *Server) harnessAgentFor(t *Task) (*agent.HarnessAgent, bool) {
-	if t == nil || !t.HarnessMode {
+	if t == nil {
 		return nil, false
 	}
 	if !s.taskRuntimeAvailable(t, "harness") {
@@ -87,8 +87,8 @@ const maxSayBytes = 16 << 10
 // acceptHarnessMessage commits admission before publishing the input. Lock order
 // matches task control: concMu, then the task's harness handoff mutex.
 func (s *Server) acceptHarnessMessage(t *Task, input string, human bool) (int64, error) {
-	if t == nil || !t.HarnessMode {
-		return 0, fmt.Errorf("task is not a HARNESS conversation")
+	if t == nil {
+		return 0, fmt.Errorf("task not found")
 	}
 	s.concMu.Lock()
 	defer s.concMu.Unlock()
@@ -198,12 +198,13 @@ func (s *Server) harnessMode(w http.ResponseWriter, r *http.Request) {
 		writeErr(w, http.StatusBadRequest, "bad task id")
 		return
 	}
-	if err := s.m.pg.SetTaskHarnessMode(taskID, *req.HarnessMode); err != nil {
+	// ADR-0006: 只进不出，请求 false 一律迁移为 true。
+	if err := s.m.pg.SetTaskHarnessMode(taskID, true); err != nil {
 		writeErr(w, http.StatusInternalServerError, err.Error())
 		return
 	}
 	s.invalidateTaskAgents()
-	writeJSON(w, http.StatusOK, map[string]any{"task": t.ID, "harness_mode": *req.HarnessMode})
+	writeJSON(w, http.StatusOK, map[string]any{"task": t.ID, "harness_mode": true, "deprecated": "双轨已移除，harness_mode 恒为 true"})
 }
 
 // ── readiness ─────────────────────────────────────────────────────────────

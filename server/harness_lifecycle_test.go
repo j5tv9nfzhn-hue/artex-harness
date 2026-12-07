@@ -12,14 +12,14 @@ import (
 	"time"
 
 	"github.com/Autumn-27/artex/agent"
+	"github.com/Autumn-27/artex/agentsdk"
 	"github.com/Autumn-27/artex/db"
 	"github.com/Autumn-27/artex/harness/protocol"
-	"github.com/Autumn-27/norma/llm"
 	"github.com/Autumn-27/norma/transcript"
 )
 
 type harnessLifecycleCall struct {
-	request   llm.CompletionRequest
+	request   agentsdk.CompletionRequest
 	reply     chan string
 	cancelled chan struct{}
 }
@@ -31,11 +31,11 @@ type harnessLifecycleProvider struct {
 	cancelGate <-chan struct{}
 }
 
-func (p *harnessLifecycleProvider) Stream(ctx context.Context, req llm.CompletionRequest) iter.Seq2[llm.StreamEvent, error] {
-	return func(yield func(llm.StreamEvent, error) bool) {
+func (p *harnessLifecycleProvider) Stream(ctx context.Context, req agentsdk.CompletionRequest) iter.Seq2[agentsdk.StreamEvent, error] {
+	return func(yield func(agentsdk.StreamEvent, error) bool) {
 		call := &harnessLifecycleCall{request: req, reply: make(chan string, 1), cancelled: make(chan struct{})}
-		if !yield(llm.StreamEvent{Type: llm.SEMessageStart}, nil) ||
-			!yield(llm.StreamEvent{Type: llm.SETextDelta, Text: "partial lifecycle answer\n"}, nil) {
+		if !yield(agentsdk.StreamEvent{Type: agentsdk.SEMessageStart}, nil) ||
+			!yield(agentsdk.StreamEvent{Type: agentsdk.SETextDelta, Text: "partial lifecycle answer\n"}, nil) {
 			return
 		}
 		select {
@@ -45,22 +45,22 @@ func (p *harnessLifecycleProvider) Stream(ctx context.Context, req llm.Completio
 		}
 		select {
 		case answer := <-call.reply:
-			if !yield(llm.StreamEvent{Type: llm.SETextDelta, Text: answer}, nil) ||
-				!yield(llm.StreamEvent{Type: llm.SEMessageDelta, StopReason: "end_turn"}, nil) {
+			if !yield(agentsdk.StreamEvent{Type: agentsdk.SETextDelta, Text: answer}, nil) ||
+				!yield(agentsdk.StreamEvent{Type: agentsdk.SEMessageDelta, StopReason: "end_turn"}, nil) {
 				return
 			}
-			yield(llm.StreamEvent{Type: llm.SEMessageStop}, nil)
+			yield(agentsdk.StreamEvent{Type: agentsdk.SEMessageStop}, nil)
 		case <-ctx.Done():
 			close(call.cancelled)
 			if p.cancelGate != nil {
 				<-p.cancelGate
 			}
-			yield(llm.StreamEvent{}, ctx.Err())
+			yield(agentsdk.StreamEvent{}, ctx.Err())
 		}
 	}
 }
 
-func (p *harnessLifecycleProvider) Complete(ctx context.Context, req llm.CompletionRequest) (llm.Message, string, llm.Usage, error) {
+func (p *harnessLifecycleProvider) Complete(ctx context.Context, req agentsdk.CompletionRequest) (agentsdk.Message, string, agentsdk.Usage, error) {
 	return accumulateStreamForTest(ctx, p.Stream, req)
 }
 
@@ -194,7 +194,7 @@ func (f *harnessLifecycleFixture) done(task *Task) {
 	})
 }
 
-func lifecycleRequestText(req llm.CompletionRequest) string {
+func lifecycleRequestText(req agentsdk.CompletionRequest) string {
 	var text strings.Builder
 	for _, message := range req.Messages {
 		text.WriteString(message.Text())

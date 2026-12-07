@@ -41,7 +41,7 @@ func (s *Server) wireCheckpoints() {
 		return
 	}
 	s.engine.SetTurnOpenedHook(func(t *Task, turn protocol.Turn) {
-		if t == nil || turn.Revision <= 0 || !t.HarnessMode {
+		if t == nil || turn.Revision <= 0 {
 			return
 		}
 		id, err := strconv.ParseInt(t.ID, 10, 64)

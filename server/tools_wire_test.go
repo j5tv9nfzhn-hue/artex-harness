@@ -5,9 +5,9 @@ import (
 	"encoding/json"
 	"testing"
 
-	actool "github.com/Autumn-27/norma/tool"
 	"github.com/Autumn-27/artex/agent"
 	"github.com/Autumn-27/artex/db"
+	actool "github.com/Autumn-27/norma/tool"
 )
 
 func names(tools []actool.CoreTool) map[string]actool.CoreTool {
@@ -46,15 +46,15 @@ func TestWireTools(t *testing.T) {
 		t.Fatalf("record_fact not seeded: %v", err)
 	}
 
-	// Build a base as the worker does: its domain tools + defaults, resolved for
-	// "worker" then for "planner".
+	// Build a base as the single agent does: its domain tools + defaults, resolved
+	// for "mainagent" (bound to record_fact) then for "auto" (not bound).
 	ts := agent.NewToolSet(nil, "")
-	base := append(ts.WorkerTools(), actool.DefaultTools()...)
+	base := append(ts.MainAgentTools(), actool.DefaultTools()...)
 	ctx := context.Background()
 
-	worker := names(agent.ToolResolve(ctx, "worker", base))
+	worker := names(agent.ToolResolve(ctx, "mainagent", base))
 	if _, ok := worker["record_fact"]; !ok {
-		t.Error("worker lost record_fact")
+		t.Error("mainagent lost record_fact")
 	}
 	// SDK generic tools aren't seeded → ToolResolve passes them through unchanged
 	// (same object, original description — not decorated). No startup prune touches
@@ -64,10 +64,10 @@ func TestWireTools(t *testing.T) {
 	} else if bash.Description() != actool.NewBash().Description() {
 		t.Error("Bash should pass through undecorated, but description changed")
 	}
-	// planner is not bound to record_fact → resolving a base that contains it drops it.
-	planner := names(agent.ToolResolve(ctx, "planner", base))
+	// auto is not bound to record_fact → resolving a base that contains it drops it.
+	planner := names(agent.ToolResolve(ctx, "auto", base))
 	if _, ok := planner["record_fact"]; ok {
-		t.Error("planner should not get record_fact (not bound)")
+		t.Error("auto should not get record_fact (not bound)")
 	}
 
 	// Edit description + add a default to a scalar param, then confirm the resolved
@@ -81,11 +81,11 @@ func TestWireTools(t *testing.T) {
 		}
 	}
 	edited := mustJSON(schema)
-	if err := pg.UpdateTool(rf.Key, "EDITED DESC", edited, mustJSON([]string{"worker"}), true); err != nil {
+	if err := pg.UpdateTool(rf.Key, "EDITED DESC", edited, mustJSON([]string{"mainagent"}), true); err != nil {
 		t.Fatal(err)
 	}
 
-	worker2 := names(agent.ToolResolve(ctx, "worker", base))
+	worker2 := names(agent.ToolResolve(ctx, "mainagent", base))
 	got := worker2["record_fact"]
 	if got == nil {
 		t.Fatal("record_fact missing after edit")

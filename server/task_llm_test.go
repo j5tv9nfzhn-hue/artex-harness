@@ -12,19 +12,18 @@ import (
 	"time"
 
 	"github.com/Autumn-27/artex/agent"
+	"github.com/Autumn-27/artex/agentsdk"
 	"github.com/Autumn-27/artex/db"
-	"github.com/Autumn-27/norma/harness"
-	"github.com/Autumn-27/norma/llm"
 )
 
 type scriptedLLMProvider struct {
-	events []llm.StreamEvent
+	events []agentsdk.StreamEvent
 	err    error
 	calls  int
 }
 
-func (p *scriptedLLMProvider) Stream(context.Context, llm.CompletionRequest) iter.Seq2[llm.StreamEvent, error] {
-	return func(yield func(llm.StreamEvent, error) bool) {
+func (p *scriptedLLMProvider) Stream(context.Context, agentsdk.CompletionRequest) iter.Seq2[agentsdk.StreamEvent, error] {
+	return func(yield func(agentsdk.StreamEvent, error) bool) {
 		p.calls++
 		for _, event := range p.events {
 			if !yield(event, nil) {
@@ -32,22 +31,22 @@ func (p *scriptedLLMProvider) Stream(context.Context, llm.CompletionRequest) ite
 			}
 		}
 		if p.err != nil {
-			yield(llm.StreamEvent{}, p.err)
+			yield(agentsdk.StreamEvent{}, p.err)
 		}
 	}
 }
 
-func (p *scriptedLLMProvider) Complete(ctx context.Context, req llm.CompletionRequest) (llm.Message, string, llm.Usage, error) {
+func (p *scriptedLLMProvider) Complete(ctx context.Context, req agentsdk.CompletionRequest) (agentsdk.Message, string, agentsdk.Usage, error) {
 	return accumulateStreamForTest(ctx, p.Stream, req)
 }
 
 // accumulateStreamForTest drains a mock's Stream to satisfy the non-streaming
 // Complete method.
-func accumulateStreamForTest(ctx context.Context, stream func(context.Context, llm.CompletionRequest) iter.Seq2[llm.StreamEvent, error], req llm.CompletionRequest) (llm.Message, string, llm.Usage, error) {
-	acc := llm.NewAccumulator()
+func accumulateStreamForTest(ctx context.Context, stream func(context.Context, agentsdk.CompletionRequest) iter.Seq2[agentsdk.StreamEvent, error], req agentsdk.CompletionRequest) (agentsdk.Message, string, agentsdk.Usage, error) {
+	acc := agentsdk.NewAccumulator()
 	for ev, err := range stream(ctx, req) {
 		if err != nil {
-			return llm.Message{}, "", llm.Usage{}, err
+			return agentsdk.Message{}, "", agentsdk.Usage{}, err
 		}
 		acc.Add(ev)
 	}
@@ -68,18 +67,18 @@ func withZeroRetryBackoff() func() {
 type flakyThenOKProvider struct {
 	failCount int
 	failErr   error
-	okEvents  []llm.StreamEvent
+	okEvents  []agentsdk.StreamEvent
 	calls     int
 }
 
-func (p *flakyThenOKProvider) Stream(context.Context, llm.CompletionRequest) iter.Seq2[llm.StreamEvent, error] {
-	return func(yield func(llm.StreamEvent, error) bool) {
+func (p *flakyThenOKProvider) Stream(context.Context, agentsdk.CompletionRequest) iter.Seq2[agentsdk.StreamEvent, error] {
+	return func(yield func(agentsdk.StreamEvent, error) bool) {
 		p.calls++
 		if p.calls <= p.failCount {
-			if !yield(llm.StreamEvent{Type: llm.SEMessageStart}, nil) {
+			if !yield(agentsdk.StreamEvent{Type: agentsdk.SEMessageStart}, nil) {
 				return
 			}
-			yield(llm.StreamEvent{}, p.failErr)
+			yield(agentsdk.StreamEvent{}, p.failErr)
 			return
 		}
 		for _, ev := range p.okEvents {
@@ -90,12 +89,12 @@ func (p *flakyThenOKProvider) Stream(context.Context, llm.CompletionRequest) ite
 	}
 }
 
-func (p *flakyThenOKProvider) Complete(ctx context.Context, req llm.CompletionRequest) (llm.Message, string, llm.Usage, error) {
+func (p *flakyThenOKProvider) Complete(ctx context.Context, req agentsdk.CompletionRequest) (agentsdk.Message, string, agentsdk.Usage, error) {
 	return accumulateStreamForTest(ctx, p.Stream, req)
 }
 
-func collectTaskLLMStream(seq iter.Seq2[llm.StreamEvent, error]) ([]llm.StreamEvent, error) {
-	var events []llm.StreamEvent
+func collectTaskLLMStream(seq iter.Seq2[agentsdk.StreamEvent, error]) ([]agentsdk.StreamEvent, error) {
+	var events []agentsdk.StreamEvent
 	var streamErr error
 	for event, err := range seq {
 		if err != nil {
@@ -242,7 +241,7 @@ func TestTaskLLMStreamRetriesPreStreamQuotaOnNextProfile(t *testing.T) {
 	t.Parallel()
 	quota := errors.New("openai: status 402: insufficient_quota")
 	first := &scriptedLLMProvider{err: quota}
-	second := &scriptedLLMProvider{events: []llm.StreamEvent{{Type: llm.SETextDelta, Text: "fallback"}}}
+	second := &scriptedLLMProvider{events: []agentsdk.StreamEvent{{Type: agentsdk.SETextDelta, Text: "fallback"}}}
 	active := int64(11)
 	transitions := 0
 	hooks := taskLLMStreamHooks{
@@ -263,7 +262,7 @@ func TestTaskLLMStreamRetriesPreStreamQuotaOnNextProfile(t *testing.T) {
 		transition: func(taskLLMSelection, db.TaskLLMTransition, error) { transitions++ },
 	}
 
-	events, err := collectTaskLLMStream(streamTaskLLM(context.Background(), "7", llm.CompletionRequest{}, hooks))
+	events, err := collectTaskLLMStream(streamTaskLLM(context.Background(), "7", agentsdk.CompletionRequest{}, hooks))
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -279,12 +278,12 @@ func TestTaskLLMStreamRetriesAfterNonContentStartEvent(t *testing.T) {
 	t.Parallel()
 	quota := errors.New("anthropic: status 402: insufficient credit balance")
 	first := &scriptedLLMProvider{
-		events: []llm.StreamEvent{{Type: llm.SEMessageStart}},
+		events: []agentsdk.StreamEvent{{Type: agentsdk.SEMessageStart}},
 		err:    quota,
 	}
-	second := &scriptedLLMProvider{events: []llm.StreamEvent{
-		{Type: llm.SEMessageStart},
-		{Type: llm.SETextDelta, Text: "fallback"},
+	second := &scriptedLLMProvider{events: []agentsdk.StreamEvent{
+		{Type: agentsdk.SEMessageStart},
+		{Type: agentsdk.SETextDelta, Text: "fallback"},
 	}}
 	active := int64(11)
 	hooks := taskLLMStreamHooks{
@@ -301,11 +300,11 @@ func TestTaskLLMStreamRetriesAfterNonContentStartEvent(t *testing.T) {
 		},
 	}
 
-	events, err := collectTaskLLMStream(streamTaskLLM(context.Background(), "7", llm.CompletionRequest{}, hooks))
+	events, err := collectTaskLLMStream(streamTaskLLM(context.Background(), "7", agentsdk.CompletionRequest{}, hooks))
 	if err != nil {
 		t.Fatal(err)
 	}
-	if len(events) != 2 || events[0].Type != llm.SEMessageStart || events[1].Text != "fallback" {
+	if len(events) != 2 || events[0].Type != agentsdk.SEMessageStart || events[1].Text != "fallback" {
 		t.Fatalf("non-content event from failed attempt leaked or fallback missing: %+v", events)
 	}
 	if first.calls != 1 || second.calls != 1 {
@@ -316,7 +315,7 @@ func TestTaskLLMStreamRetriesAfterNonContentStartEvent(t *testing.T) {
 func TestTaskLLMStreamRetriesStalePreStreamFailureAgainstReplacementChain(t *testing.T) {
 	t.Parallel()
 	first := &scriptedLLMProvider{err: errors.New("status 402: insufficient_quota")}
-	second := &scriptedLLMProvider{events: []llm.StreamEvent{{Type: llm.SETextDelta, Text: "replacement"}}}
+	second := &scriptedLLMProvider{events: []agentsdk.StreamEvent{{Type: agentsdk.SETextDelta, Text: "replacement"}}}
 	current := first
 	hooks := taskLLMStreamHooks{
 		current: func() (taskLLMSelection, error) {
@@ -332,7 +331,7 @@ func TestTaskLLMStreamRetriesStalePreStreamFailureAgainstReplacementChain(t *tes
 		},
 	}
 
-	events, err := collectTaskLLMStream(streamTaskLLM(context.Background(), "7", llm.CompletionRequest{}, hooks))
+	events, err := collectTaskLLMStream(streamTaskLLM(context.Background(), "7", agentsdk.CompletionRequest{}, hooks))
 	if err != nil || len(events) != 1 || events[0].Text != "replacement" {
 		t.Fatalf("stale call did not continue on replacement chain: events=%+v err=%v", events, err)
 	}
@@ -361,7 +360,7 @@ func TestTaskLLMStreamDoesNotSwitchForOrdinaryErrors(t *testing.T) {
 					return db.TaskLLMTransition{}, nil
 				},
 			}
-			_, err := collectTaskLLMStream(streamTaskLLM(context.Background(), "7", llm.CompletionRequest{}, hooks))
+			_, err := collectTaskLLMStream(streamTaskLLM(context.Background(), "7", agentsdk.CompletionRequest{}, hooks))
 			if err == nil || err.Error() != message {
 				t.Fatalf("error=%v, want %q", err, message)
 			}
@@ -376,10 +375,10 @@ func TestTaskLLMStreamAdvancesAfterMidStreamQuotaWithoutReplay(t *testing.T) {
 	t.Parallel()
 	quota := errors.New("anthropic: status 402: credit balance is too low")
 	first := &scriptedLLMProvider{
-		events: []llm.StreamEvent{{Type: llm.SETextDelta, Text: "partial"}},
+		events: []agentsdk.StreamEvent{{Type: agentsdk.SETextDelta, Text: "partial"}},
 		err:    quota,
 	}
-	second := &scriptedLLMProvider{events: []llm.StreamEvent{{Type: llm.SETextDelta, Text: "next-call"}}}
+	second := &scriptedLLMProvider{events: []agentsdk.StreamEvent{{Type: agentsdk.SETextDelta, Text: "next-call"}}}
 	active := int64(11)
 	hooks := taskLLMStreamHooks{
 		current: func() (taskLLMSelection, error) {
@@ -395,7 +394,7 @@ func TestTaskLLMStreamAdvancesAfterMidStreamQuotaWithoutReplay(t *testing.T) {
 		},
 	}
 
-	events, err := collectTaskLLMStream(streamTaskLLM(context.Background(), "7", llm.CompletionRequest{}, hooks))
+	events, err := collectTaskLLMStream(streamTaskLLM(context.Background(), "7", agentsdk.CompletionRequest{}, hooks))
 	if len(events) != 1 || events[0].Text != "partial" || err == nil {
 		t.Fatalf("mid-stream result events=%+v err=%v", events, err)
 	}
@@ -403,7 +402,7 @@ func TestTaskLLMStreamAdvancesAfterMidStreamQuotaWithoutReplay(t *testing.T) {
 		t.Fatalf("mid-stream call was replayed: first=%d second=%d", first.calls, second.calls)
 	}
 
-	nextEvents, nextErr := collectTaskLLMStream(streamTaskLLM(context.Background(), "7", llm.CompletionRequest{}, hooks))
+	nextEvents, nextErr := collectTaskLLMStream(streamTaskLLM(context.Background(), "7", agentsdk.CompletionRequest{}, hooks))
 	if nextErr != nil || len(nextEvents) != 1 || nextEvents[0].Text != "next-call" || second.calls != 1 {
 		t.Fatalf("next call did not use fallback: events=%+v err=%v calls=%d", nextEvents, nextErr, second.calls)
 	}
@@ -414,7 +413,7 @@ func TestTaskLLMStreamMarkFailureAfterToolStartSkipsWorkerReplay(t *testing.T) {
 	quota := errors.New("openai: status 402: insufficient_quota")
 	markFailure := errors.New("database temporarily unavailable")
 	provider := &scriptedLLMProvider{
-		events: []llm.StreamEvent{{Type: llm.SEToolUseStart}},
+		events: []agentsdk.StreamEvent{{Type: agentsdk.SEToolUseStart}},
 		err:    quota,
 	}
 	hooks := taskLLMStreamHooks{
@@ -426,32 +425,15 @@ func TestTaskLLMStreamMarkFailureAfterToolStartSkipsWorkerReplay(t *testing.T) {
 		},
 	}
 
-	events, err := collectTaskLLMStream(streamTaskLLM(context.Background(), "7", llm.CompletionRequest{}, hooks))
-	if len(events) != 1 || events[0].Type != llm.SEToolUseStart || err == nil {
+	events, err := collectTaskLLMStream(streamTaskLLM(context.Background(), "7", agentsdk.CompletionRequest{}, hooks))
+	if len(events) != 1 || events[0].Type != agentsdk.SEToolUseStart || err == nil {
 		t.Fatalf("committed tool stream events=%+v err=%v", events, err)
 	}
 	if !isTaskLLMRuntimeError(err) {
 		t.Fatalf("committed mark failure must be router-classified: %T %v", err, err)
 	}
-	if retryableWorkerModelError(harness.ReasonModelError, err) {
-		t.Fatal("worker must not replay after a committed tool stream when quota persistence fails")
-	}
 	if provider.calls != 1 {
 		t.Fatalf("provider calls=%d, want 1", provider.calls)
-	}
-}
-
-func TestTaskLLMRuntimeErrorSkipsWorkerReplay(t *testing.T) {
-	partialStreamErr := &taskLLMError{
-		taskID:         "7",
-		chainExhausted: false,
-		cause:          errors.New("insufficient_quota after partial output"),
-	}
-	if retryableWorkerModelError(harness.ReasonModelError, partialStreamErr) {
-		t.Fatal("worker must not replay an intent after the task router handled a mid-stream quota error")
-	}
-	if !retryableWorkerModelError(harness.ReasonModelError, errors.New("temporary network error")) {
-		t.Fatal("ordinary model errors should retain the existing worker retry behavior")
 	}
 }
 
@@ -463,7 +445,7 @@ func TestTaskLLMStreamRetriesTransientPreCommitOnSameProvider(t *testing.T) {
 	provider := &flakyThenOKProvider{
 		failCount: 2, // fail twice, succeed on the 3rd attempt (initial + 2 retries)
 		failErr:   errors.New("anthropic: overloaded_error"),
-		okEvents:  []llm.StreamEvent{{Type: llm.SEMessageStart}, {Type: llm.SETextDelta, Text: "ok"}},
+		okEvents:  []agentsdk.StreamEvent{{Type: agentsdk.SEMessageStart}, {Type: agentsdk.SETextDelta, Text: "ok"}},
 	}
 	exhausted := 0
 	hooks := taskLLMStreamHooks{
@@ -475,7 +457,7 @@ func TestTaskLLMStreamRetriesTransientPreCommitOnSameProvider(t *testing.T) {
 			return db.TaskLLMTransition{}, nil
 		},
 	}
-	events, err := collectTaskLLMStream(streamTaskLLM(context.Background(), "7", llm.CompletionRequest{}, hooks))
+	events, err := collectTaskLLMStream(streamTaskLLM(context.Background(), "7", agentsdk.CompletionRequest{}, hooks))
 	if err != nil {
 		t.Fatalf("transient pre-commit failure should have been retried to success, got %v", err)
 	}
@@ -506,7 +488,7 @@ func TestTaskLLMStreamSurfacesTransientAfterRetriesExhausted(t *testing.T) {
 			return db.TaskLLMTransition{}, nil
 		},
 	}
-	_, err := collectTaskLLMStream(streamTaskLLM(context.Background(), "7", llm.CompletionRequest{}, hooks))
+	_, err := collectTaskLLMStream(streamTaskLLM(context.Background(), "7", agentsdk.CompletionRequest{}, hooks))
 	if err == nil {
 		t.Fatal("persistent transient failure must still surface an error")
 	}
@@ -531,7 +513,7 @@ func TestTaskLLMStreamDoesNotRetryDeterministicRejection(t *testing.T) {
 			return db.TaskLLMTransition{}, nil
 		},
 	}
-	_, err := collectTaskLLMStream(streamTaskLLM(context.Background(), "7", llm.CompletionRequest{}, hooks))
+	_, err := collectTaskLLMStream(streamTaskLLM(context.Background(), "7", agentsdk.CompletionRequest{}, hooks))
 	if err == nil {
 		t.Fatal("expected the deterministic rejection to surface")
 	}
@@ -546,8 +528,8 @@ func TestEngineReadyForTaskOverride(t *testing.T) {
 	if e.Ready() {
 		t.Fatal("engine without a global provider must not be globally ready")
 	}
-	e.SetAgentResolver(func(*Task) (*agent.Planner, *agent.Worker) {
-		return &agent.Planner{}, &agent.Worker{}
+	e.SetHarnessResolver(func(*Task) (*agent.HarnessAgent, bool) {
+		return &agent.HarnessAgent{}, true
 	})
 	if !e.ReadyFor(&Task{ID: "7"}) {
 		t.Fatal("task-specific provider chain must make that task ready")
@@ -598,20 +580,20 @@ func TestTaskRuntimeAvailableUnboundRoleFollowsChainThenGlobal(t *testing.T) {
 	}
 }
 
-func TestAuthoritativeTaskResolverDoesNotFallBackWhenChainUnavailable(t *testing.T) {
+func TestHarnessResolverUnavailableDoesNotFallBack(t *testing.T) {
 	t.Parallel()
 	e := &Engine{}
-	e.SetAuthoritativeAgentResolver(func(*Task) (*agent.Planner, *agent.Worker) {
-		return &agent.Planner{}, &agent.Worker{}
+	e.SetHarnessResolver(func(*Task) (*agent.HarnessAgent, bool) {
+		return &agent.HarnessAgent{}, true
 	})
 	if !e.ReadyFor(&Task{ID: "7"}) {
-		t.Fatal("an available authoritative chain should make the task ready")
+		t.Fatal("an available harness runtime should make the task ready")
 	}
-	e.SetAuthoritativeAgentResolver(func(*Task) (*agent.Planner, *agent.Worker) {
-		return nil, nil
+	e.SetHarnessResolver(func(*Task) (*agent.HarnessAgent, bool) {
+		return nil, false
 	})
 	if e.ReadyFor(&Task{ID: "7"}) {
-		t.Fatal("unavailable authoritative task chain must not fall back to global provider")
+		t.Fatal("unavailable harness runtime must not report ready (no fallback path exists)")
 	}
 }
 
@@ -629,7 +611,7 @@ func TestTaskLLMStreamStopsWhenChainExhausted(t *testing.T) {
 		transition: func(taskLLMSelection, db.TaskLLMTransition, error) { transitions++ },
 	}
 
-	_, err := collectTaskLLMStream(streamTaskLLM(context.Background(), "7", llm.CompletionRequest{}, hooks))
+	_, err := collectTaskLLMStream(streamTaskLLM(context.Background(), "7", agentsdk.CompletionRequest{}, hooks))
 	if !isTaskLLMChainExhausted(err) {
 		t.Fatalf("expected chain-exhausted error, got %v", err)
 	}

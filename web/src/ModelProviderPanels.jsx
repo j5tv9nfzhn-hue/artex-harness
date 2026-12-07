@@ -1,5 +1,5 @@
 import { cloneElement, useEffect, useId, useRef, useState } from "react";
-import { Check, Cpu, Globe, KeyRound, RefreshCw, Search, Server, Wand2, X } from "lucide-react";
+import { Check, Cpu, Globe, KeyRound, RefreshCw, Search, Server, Wand2, X, Zap } from "lucide-react";
 import { Badge, Button, Dialog, IconButton } from "./ui.jsx";
 import { requestJSON } from "./lib/request.js";
 import ThemeSelect from "./ThemeSelect.jsx";
@@ -53,6 +53,8 @@ export function ProviderDialog({ open, seed, onClose, onSave }) {
   const [picked, setPicked] = useState({});
   const [query, setQuery] = useState("");
   const [discovering, setDiscovering] = useState(false);
+  const [testing, setTesting] = useState(false);
+  const [testResult, setTestResult] = useState(null);
   const [saving, setSaving] = useState(false);
   const [error, setError] = useState("");
   const operation = useRef(false);
@@ -63,7 +65,7 @@ export function ProviderDialog({ open, seed, onClose, onSave }) {
     setProviderName(seed?.provider_name || "");
     setFormat(seed?.format || "openai"); setBaseURL(seed?.base_url || "");
     setAPIKey(""); setProxy(seed?.proxy || ""); setManual(""); setList(null); setPicked({});
-    setProbe(null); setQuery(""); setError(""); setDiscovering(false);
+    setProbe(null); setQuery(""); setError(""); setDiscovering(false); setTesting(false); setTestResult(null);
     return () => discovery.current?.abort();
   }, [open, seed]);
 
@@ -91,6 +93,22 @@ export function ProviderDialog({ open, seed, onClose, onSave }) {
   const rows = chosen.length ? chosen : manual.trim() ? [{ model: manual.trim() }] : [];
   const valid = rows.length > 0 && (!isNew || providerName.trim().length > 0);
   const toggle = detail => setPicked(previous => { const next = { ...previous }; if (next[detail.model]) delete next[detail.model]; else next[detail.model] = detail; return next; });
+  // 真实连接测试：发一轮最小补全（POST /api/llm/test），能区分「列表拉得到、补全连不上」
+  // （格式/路径错配、代理劫持回环）——获取模型按钮给不出这个信号。
+  async function testConnection() {
+    const model = chosen[0]?.model || manual.trim() || seed?.models?.[0]?.model || rows[0]?.model;
+    if (testing || discovering || saving || !model) return;
+    setTesting(true); setTestResult(null);
+    try {
+      const result = await requestJSON("/api/llm/test", { method: "POST", body: JSON.stringify({
+        provider: format, model, base_url: baseURL.trim(), api_key: apiKey, proxy: proxy.trim(),
+        profile_id: seed?.id || seed?.models?.[0]?.id,
+      }) });
+      if (!result?.ok) throw new Error(result?.error || "连接测试失败");
+      setTestResult({ ok: true, latencyMs: result.latency_ms, reply: result.reply || "" });
+    } catch (e) { setTestResult({ error: e.message }); }
+    finally { setTesting(false); }
+  }
   async function save() {
     if (operation.current || discovering || !valid) return;
     operation.current = true; setSaving(true); setError("");
@@ -116,7 +134,8 @@ export function ProviderDialog({ open, seed, onClose, onSave }) {
       </Section> : null}
       <Section step={isNew ? "02" : undefined} title="选择模型" description="可从端点获取模型，也可直接填写供应商的模型 ID。">
         {!isNew ? <div className="provider-connection-summary"><Globe size={16} /><div><strong>{providerLabel(seed)}</strong><span>{formatLabel(format)} · {baseURL || "默认端点"}</span></div><Badge color="green"><KeyRound size={11} />使用已保存密钥</Badge></div> : null}
-        <div className="provider-discovery-bar"><Button variant="soft" onClick={discover} disabled={discovering || saving || !baseURL || (isNew && !apiKey)}><RefreshCw size={14} className={discovering ? "spin" : ""} />{discovering ? "正在获取…" : "获取可用模型"}</Button>{probe?.ok ? <span role="status">发现 {probe.count} 个模型</span> : null}</div>
+        <div className="provider-discovery-bar"><Button variant="soft" onClick={discover} disabled={discovering || saving || testing || !baseURL || (isNew && !apiKey)}><RefreshCw size={14} className={discovering ? "spin" : ""} />{discovering ? "正在获取…" : "获取可用模型"}</Button>{probe?.ok ? <span role="status">发现 {probe.count} 个模型</span> : null}<Button variant="ghost" onClick={testConnection} disabled={testing || discovering || saving || !(chosen[0]?.model || manual.trim() || seed?.models?.[0]?.model)}><Zap size={14} className={testing ? "spin" : ""} />{testing ? "测试中…" : "测试连接"}</Button>{testResult?.ok ? <span role="status">连接成功（{testResult.latencyMs}ms）{testResult.reply ? `：${testResult.reply}` : ""}</span> : null}</div>
+        <ErrorMessage>{testResult?.error ? `连接测试失败：${testResult.error}` : ""}</ErrorMessage>
         <ErrorMessage>{probe?.error ? `获取失败：${probe.error}。可检查连接后重试，或手动输入模型 ID。` : ""}</ErrorMessage>
         {list ? <div className="provider-model-picker">
           <label className="provider-model-search"><Search size={15} /><input aria-label="搜索可用模型" value={query} onChange={e => setQuery(e.target.value)} placeholder="搜索模型名称…" disabled={saving} /></label>

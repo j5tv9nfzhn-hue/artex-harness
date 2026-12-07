@@ -54,7 +54,7 @@ func TestHarnessReadToolsAreParallel(t *testing.T) {
 }
 
 func TestHarnessWriteToolsAreExclusive(t *testing.T) {
-	for _, name := range []string{"add_intent", "record_fact", "Write", "Edit", "Bash"} {
+	for _, name := range []string{"record_fact", "Write", "Edit", "Bash"} {
 		t.Run(name, func(t *testing.T) {
 			tl := findTool(t, name)
 			in := json.RawMessage(`{}`)

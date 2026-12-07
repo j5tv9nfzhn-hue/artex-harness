@@ -36,6 +36,11 @@ const (
 	StatusDone    Status = "done"
 	StatusFailed  Status = "failed"
 	StatusKilled  Status = "killed"
+	// StatusInterrupted: 进程重启时 journal 里仍为 running 的委派被 Restore 标记为
+	// 此状态（不再直接判 failed）：运行时（agent 层）随后用 Resume 重新派发后台委派
+	// 并继续，前台委派则由 FailInterrupted 显式落 failed。它算「终态」仅为并发计数
+	// 口径（不占在跑名额）；语义上仍可经 Resume 回到 running。
+	StatusInterrupted Status = "interrupted"
 )
 
 func (s Status) Terminal() bool { return s != StatusRunning }
@@ -224,14 +229,19 @@ func (r *Registry) Restore() (int, error) {
 			continue
 		}
 		if !rec.Status.Terminal() {
-			rec.Status = StatusFailed
-			rec.Error = "进程重启：该委派已中断（历史记录已保留，无法再停止）"
+			// ADR-0006 重启续跑：不再直接判 failed。标记 interrupted 并落 journal，
+			// 由 agent 层在启动恢复时重派后台委派（Resume）续跑同一条记录。
+			rec.Status = StatusInterrupted
+			rec.Error = "进程重启：该委派随进程中断，等待自动恢复重派"
 			if rec.EndedAt.IsZero() {
 				rec.EndedAt = rec.StartedAt
 			}
 			rec.DurationMS = rec.EndedAt.Sub(rec.StartedAt).Milliseconds()
+			r.entries[rec.ID] = &entry{rec: rec}
+			r.persistLocked(rec.ID)
+		} else {
+			r.entries[rec.ID] = &entry{rec: rec}
 		}
-		r.entries[rec.ID] = &entry{rec: rec}
 		r.order = append(r.order, rec.ID)
 		if n, err := strconv.Atoi(strings.TrimPrefix(rec.ID, "d")); err == nil && n > r.seq {
 			r.seq = n
@@ -240,6 +250,58 @@ func (r *Registry) Restore() (int, error) {
 	}
 	sort.SliceStable(r.order, func(i, j int) bool { return seqOf(r.order[i]) < seqOf(r.order[j]) })
 	return restored, nil
+}
+
+// Interrupted returns the records Restore marked interrupted (process died
+// while they were running), in journal order. The agent layer relaunches the
+// background ones at startup; foreground ones are failed explicitly.
+func (r *Registry) Interrupted() []Record {
+	r.mu.Lock()
+	defer r.mu.Unlock()
+	var out []Record
+	for _, id := range r.order {
+		if e, ok := r.entries[id]; ok && e.rec.Status == StatusInterrupted {
+			out = append(out, e.rec)
+		}
+	}
+	return out
+}
+
+// Resume flips an interrupted record back to running for relaunch. Returns
+// false when the record is unknown or not interrupted. The original
+// StartedAt/Prompt/WorkDir are kept — it is the same delegation continuing,
+// and the journal keeps the full audit trail of both attempts.
+func (r *Registry) Resume(id string) bool {
+	r.mu.Lock()
+	defer r.mu.Unlock()
+	e, ok := r.entries[id]
+	if !ok || e.rec.Status != StatusInterrupted {
+		return false
+	}
+	e.rec.Status = StatusRunning
+	e.rec.Error = ""
+	e.rec.EndedAt = time.Time{}
+	e.rec.DurationMS = 0
+	r.persistLocked(id)
+	return true
+}
+
+// FailInterrupted seals an interrupted record as failed without a relaunch
+// (used for foreground delegations, whose parent turn resumes separately and
+// may re-dispatch on its own judgement).
+func (r *Registry) FailInterrupted(id, errText string) bool {
+	r.mu.Lock()
+	defer r.mu.Unlock()
+	e, ok := r.entries[id]
+	if !ok || e.rec.Status != StatusInterrupted {
+		return false
+	}
+	e.rec.Status = StatusFailed
+	e.rec.Error = errText
+	e.rec.EndedAt = time.Now()
+	e.rec.DurationMS = e.rec.EndedAt.Sub(e.rec.StartedAt).Milliseconds()
+	r.persistLocked(id)
+	return true
 }
 
 func seqOf(id string) int {

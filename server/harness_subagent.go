@@ -22,7 +22,8 @@ import (
 	"strings"
 	"time"
 
-	"github.com/Autumn-27/norma/llm"
+	"github.com/Autumn-27/artex/agentsdk"
+	"github.com/Autumn-27/artex/agentsdk/normabackend"
 	"github.com/Autumn-27/norma/transcript"
 )
 
@@ -228,7 +229,8 @@ func stepsFromRecords(recs []transcript.Record) []subagentStep {
 			continue
 		}
 		role := string(r.Message.Role)
-		for _, b := range r.Message.Content {
+		for _, rawBlock := range r.Message.Content {
+			b := normabackend.FromNormaBlock(rawBlock)
 			switch string(b.Type) {
 			case "text":
 				if strings.TrimSpace(b.Text) == "" {
@@ -261,7 +263,7 @@ func stepsFromRecords(recs []transcript.Record) []subagentStep {
 }
 
 // blockTexts 把一个 tool_result 的嵌套内容摊平成字符串。
-func blockTexts(bs []llm.ContentBlock) string {
+func blockTexts(bs []agentsdk.ContentBlock) string {
 	parts := make([]string, 0, len(bs))
 	for _, b := range bs {
 		if strings.TrimSpace(b.Text) != "" {

@@ -1,7 +1,6 @@
 package server
 
 import (
-	"context"
 	"encoding/json"
 	"fmt"
 	"log"
@@ -180,100 +179,6 @@ func (s *Server) applyTaskControlWithCause(t *Task, action string, pauseCause er
 		return out, fmt.Errorf("action must be pause|resume|stop")
 	}
 	log.Printf("[task] #%s %s", t.ID, map[string]string{"pause": "已暂停", "resume": "已继续", "stop": "已强制结束"}[action])
-	return out, nil
-}
-
-// intentSummaryOf 取意图 payload 里的 summary,供删除通知在意图节点消失(真删除)前留档。
-func intentSummaryOf(n *db.Node) string {
-	if n == nil {
-		return ""
-	}
-	var p map[string]any
-	if json.Unmarshal(n.Payload, &p) == nil {
-		if s, ok := p["summary"].(string); ok {
-			return s
-		}
-	}
-	return ""
-}
-
-func (s *Server) applyIntentControl(ctx context.Context, t *Task, iid int64, action, reason, mode string) (intentControlResult, error) {
-	out := intentControlResult{ID: iid}
-	node, err := t.Store.GetNode(iid)
-	if err != nil {
-		return out, err
-	}
-	if node == nil {
-		if inherited, sourceErr := t.Store.GetNodeWithSources(iid); sourceErr == nil && inherited != nil && inherited.Inherited {
-			return out, fmt.Errorf("继承意图为只读，不能控制")
-		}
-		return out, fmt.Errorf("intent not found")
-	}
-	if node.Kind != db.KindIntent {
-		return out, fmt.Errorf("node is not an intent")
-	}
-	switch action {
-	case "pause":
-		if node.State != "running" {
-			return out, fmt.Errorf("仅运行中的意图可以暂停")
-		}
-		if err := s.engine.ControlWork(ctx, iid, "pause"); err != nil {
-			return out, err
-		}
-		out.State = "paused"
-	case "resume":
-		if node.State != "paused" {
-			return out, fmt.Errorf("仅已暂停的意图可以恢复")
-		}
-		changed, err := t.Store.CompareAndSetIntentState(iid, "paused", "open")
-		if err != nil {
-			return out, err
-		}
-		if !changed {
-			return out, fmt.Errorf("%w: 意图不再是 paused 状态", db.ErrIntentStateConflict)
-		}
-		t.Notify()
-		out.State = "open"
-	case "cancel":
-		// 删除支持两种模式:
-		//   soft(默认,假删除):意图停到 state='deleted'、删除原因记入 delete_reason 字段,
-		//     保留意图节点与全部产出/血缘,不再在图上另挂 fact。
-		//   hard(真删除):物理删除该意图及"仅由它支撑"的独占子孙节点(级联到叶子),避免留下
-		//     孤立数据;共享节点、goal、任务根事实保留。
-		// 两种模式都用 cancelled 触发告知 planner(意图内容 + 删除原因),让它据此重规划。
-		if node.State != "running" && node.State != "paused" && node.State != "open" {
-			return out, fmt.Errorf("仅待领/运行中/已暂停的意图可以删除")
-		}
-		reason = strings.TrimSpace(reason)
-		if reason == "" {
-			return out, fmt.Errorf("请填写删除原因")
-		}
-		if node.State == "running" {
-			if err := s.engine.ControlWork(ctx, iid, "cancel"); err != nil {
-				return out, err
-			}
-		}
-		summary := intentSummaryOf(node)
-		if mode == "hard" {
-			cleanup, err := t.Store.CancelIntent(iid)
-			if err != nil {
-				return out, err
-			}
-			s.cancelWorkerSide(t.ID, t.ExpID, iid)
-			t.NotifyCancelled(iid, summary, reason)
-			out.Deleted = &cleanup
-			out.State = "" // 节点已删除,前端据 Deleted 从列表移除
-		} else {
-			if _, err := t.Store.SoftDeleteIntent(iid, reason); err != nil {
-				return out, err
-			}
-			s.cancelWorkerSide(t.ID, t.ExpID, iid)
-			t.NotifyCancelled(iid, summary, reason)
-			out.State = db.StateIntentDeleted
-		}
-	default:
-		return out, fmt.Errorf("action must be pause|resume|cancel")
-	}
 	return out, nil
 }
 

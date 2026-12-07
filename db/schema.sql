@@ -1514,3 +1514,10 @@ BEGIN
             CHECK (status IN ('created','running','paused','done','failed','timeout','cancelled'));
     END IF;
 END $$;
+
+-- ADR-0006 (2026-12-07) 去双轨：planner/worker 执行核已移除，所有任务恒为
+-- HARNESS 单 agent。存量 harness_mode=false 行翻转为 true，列默认值同步翻转。
+-- 历史上的建表/加列语句不改（迁移只追加在尾部）；本段每次启动幂等执行：
+-- 已翻转的行 UPDATE 不命中，SET DEFAULT 重复执行无副作用。
+UPDATE tasks SET harness_mode = true WHERE harness_mode = false;
+ALTER TABLE tasks ALTER COLUMN harness_mode SET DEFAULT true;

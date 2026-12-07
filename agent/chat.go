@@ -2,16 +2,17 @@ package agent
 
 import (
 	"context"
+	"github.com/Autumn-27/artex/agentsdk/normabackend"
 	"os"
 	"path/filepath"
 	"time"
 
+	"github.com/Autumn-27/artex/agentsdk"
 	"github.com/Autumn-27/artex/db"
 	"github.com/Autumn-27/artex/guard"
 	"github.com/Autumn-27/artex/intercept"
 	"github.com/Autumn-27/norma/agentcore"
 	"github.com/Autumn-27/norma/harness"
-	"github.com/Autumn-27/norma/llm"
 	"github.com/Autumn-27/norma/permission"
 	actool "github.com/Autumn-27/norma/tool"
 	"github.com/Autumn-27/norma/transcript"
@@ -24,7 +25,7 @@ import (
 // LS/Glob/Grep) plus whatever skills/MCP the key is made visible; NO pentest
 // graph/task context is injected (that stays exclusive to MainAgent).
 type ChatAgent struct {
-	prov           llm.Provider
+	prov           agentsdk.Provider
 	model          string
 	workDir        string
 	tx             *transcript.Store
@@ -61,7 +62,7 @@ func (c *ChatAgent) SetDelegationNotifier(fn func(key, text string) bool) {
 	c.delegationNotify = fn
 }
 
-func NewChatAgent(prov llm.Provider, model, workDir string, tx *transcript.Store, window int) *ChatAgent {
+func NewChatAgent(prov agentsdk.Provider, model, workDir string, tx *transcript.Store, window int) *ChatAgent {
 	return &ChatAgent{prov: prov, model: model, workDir: workDir, tx: tx, window: window}
 }
 
@@ -202,7 +203,7 @@ func (c *ChatAgent) ChatStream(ctx context.Context, agentKey, sessionID, message
 	}
 	system, boundary := deferredSystem(sysBody, def)
 	opts := agentcore.Options{
-		Provider:        c.prov,
+		Provider:        normabackend.ToNormaProvider(c.prov),
 		SystemPrompt:    system,
 		DynamicBoundary: boundary,
 		Tools:           tools,
@@ -241,7 +242,7 @@ func (c *ChatAgent) ChatStream(ctx context.Context, agentKey, sessionID, message
 	}
 	// re-unlock skill-gated MCPs from prior Skill() calls in the reloaded history so
 	// revealed tools stay callable across the fresh session.
-	seedUnlockFromHistory(s.Messages(), def.UnlockSkill)
+	seedUnlockFromHistory(normabackend.FromNormaMessages(s.Messages()), def.UnlockSkill)
 	text, _, err := captureRunSessionStream(ctx, s, message, func(r db.Activity) {
 		if emit != nil {
 			r.Worker = agentKey

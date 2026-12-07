@@ -43,7 +43,16 @@ func (e *Engine) harnessLoop(ctx context.Context, t *Task) {
 	// finish. A newly started consumer must observe that message before deciding
 	// whether the task needs its generic first input.
 	t.harnessMu.Lock()
-	first := !isTerminalStatus(t.lifecycleSnapshot().Status) && !t.HasPendingHarnessMessage()
+	loopState := t.lifecycleSnapshot()
+	first := !isTerminalStatus(loopState.Status) && !t.HasPendingHarnessMessage()
+	// Crash/restart mid-turn: FirstRunAt 已盖章说明真跑过至少一轮，合成输入应是
+	// 「继续刚才中断的执行」而非「开始执行这个任务」——后者会让已部分执行的会话
+	// 以为从零开始（transcript 已有半程输出与工具结果）。暂停恢复走的是同一条
+	// resume 输入（循环内 pendingInput 分支），这里补上重启路径的等价语义。
+	firstInput := harnessFirstInput
+	if loopState.FirstRunAt > 0 {
+		firstInput = harnessResumeInput
+	}
 	t.harnessMu.Unlock()
 	var pendingInput db.HarnessMessage
 	hasPending := false
@@ -90,7 +99,7 @@ func (e *Engine) harnessLoop(ctx context.Context, t *Task) {
 		if hasPending {
 			input, hasPending = pendingInput, false
 		} else if first {
-			input, first = db.HarnessMessage{ID: -1, Input: harnessFirstInput}, false
+			input, first = db.HarnessMessage{ID: -1, Input: firstInput}, false
 		} else {
 			// Notify only releases a pause wait. An idle resume cannot manufacture
 			// another model turn; only an actual inbox message does that.
@@ -261,7 +270,7 @@ const harnessWakePreamble = "后台子代理已完成。请阅读下面的通知
 // NotifyDelegation returns true only after admission and enqueue succeed. A
 // paused/deleted/cancelled task or full inbox leaves the registry entry pending.
 func (e *Engine) NotifyDelegation(t *Task, text string) bool {
-	if t == nil || !t.HarnessMode || e.harnessAdmission == nil {
+	if t == nil || e.harnessAdmission == nil {
 		return false
 	}
 	body := strings.TrimSpace(text)
@@ -277,9 +286,6 @@ func (e *Engine) NotifyDelegation(t *Task, text string) bool {
 func (e *Engine) Say(t *Task, message string) (int64, error) {
 	if t == nil {
 		return 0, fmt.Errorf("task not found")
-	}
-	if !t.HarnessMode {
-		return 0, fmt.Errorf("该任务不是 HARNESS 运行模式（harness_mode=false），不支持会话消息")
 	}
 	if strings.TrimSpace(message) == "" {
 		return 0, fmt.Errorf("消息不能为空")

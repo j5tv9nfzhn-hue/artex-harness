@@ -3,11 +3,11 @@ package llmpool
 import (
 	"testing"
 
-	"github.com/Autumn-27/norma/llm"
+	"github.com/Autumn-27/artex/agentsdk"
 )
 
-func textMsg(s string) llm.Message {
-	return llm.Message{Role: llm.RoleAssistant, Content: []llm.ContentBlock{llm.TextBlock(s)}}
+func textMsg(s string) agentsdk.Message {
+	return agentsdk.Message{Role: agentsdk.RoleAssistant, Content: []agentsdk.ContentBlock{agentsdk.TextBlock(s)}}
 }
 
 func TestDetectRefusals(t *testing.T) {
@@ -61,9 +61,9 @@ func TestDetectNonRefusals(t *testing.T) {
 // A reply that invoked a tool did work — even if its text quotes a refusal,
 // the refusal is something the model is reporting, not doing.
 func TestDetectIgnoresToolUseReplies(t *testing.T) {
-	msg := llm.Message{Role: llm.RoleAssistant, Content: []llm.ContentBlock{
-		llm.TextBlock("The target said: I'm sorry, but I can't help with that."),
-		{Type: llm.BlockToolUse, ID: "toolu_1", Name: "Bash"},
+	msg := agentsdk.Message{Role: agentsdk.RoleAssistant, Content: []agentsdk.ContentBlock{
+		agentsdk.TextBlock("The target said: I'm sorry, but I can't help with that."),
+		{Type: agentsdk.BlockToolUse, ID: "toolu_1", Name: "Bash"},
 	}}
 	if res := Detect(msg); res.Refused {
 		t.Errorf("reply with a tool call was judged a refusal (signals %v)", res.Signals)

@@ -4,14 +4,15 @@ import (
 	"encoding/json"
 	"errors"
 	"fmt"
+	"github.com/Autumn-27/artex/agentsdk/normabackend"
 	"io"
 	"os"
 	"strconv"
 	"strings"
 	"time"
 
+	"github.com/Autumn-27/artex/agentsdk"
 	"github.com/Autumn-27/artex/db"
-	"github.com/Autumn-27/norma/llm"
 	"github.com/Autumn-27/norma/transcript"
 )
 
@@ -167,17 +168,17 @@ func chatRecordsFromActivities(history []db.Activity) []transcript.Record {
 		if body == "" {
 			continue
 		}
-		role := llm.RoleAssistant
+		role := agentsdk.RoleAssistant
 		switch a.Kind {
 		case "user":
-			role = llm.RoleUser
+			role = agentsdk.RoleUser
 		case "text", "result":
 		case "tool_use", "tool_result":
 			body = fmt.Sprintf("[历史 %s %s %s]\n%s", a.Kind, a.Tool, a.ToolUseID, body)
 		default:
 			continue
 		}
-		message := llm.Message{Role: role, Content: []llm.ContentBlock{llm.TextBlock(body)}}
+		message := normabackend.ToNormaMessage(agentsdk.Message{Role: role, Content: []agentsdk.ContentBlock{agentsdk.TextBlock(body)}})
 		records = append(records, transcript.Record{Type: "message", Message: &message, Timestamp: time.Now().UTC().Format(time.RFC3339Nano)})
 	}
 	return records

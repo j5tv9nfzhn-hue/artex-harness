@@ -129,11 +129,11 @@ func TestGraphOverviewExpandsAssociatedCompanyScope(t *testing.T) {
 	if !strings.Contains(fmt.Sprint(byCompany), domain) {
 		t.Fatalf("company asset missing from company-scoped agent query: %#v", byCompany)
 	}
-	assetJSON, _ := json.Marshal(assetID)
-	intentID, err := tools.addOneIntent(intentItem{
-		Summary:  "test associated company asset",
-		AssetIDs: []json.RawMessage{assetJSON},
-	})
+	// ADR-0006: add_intent 工具已随双轨移除；测试直接用 store 建意图并锚定资产。
+	intentID, err := tools.ts.AddIntent(map[string]any{
+		"summary":   "test associated company asset",
+		"asset_ids": []int64{assetID},
+	}, 5, []int64{assetID}, "test")
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -168,10 +168,10 @@ func TestGraphOverviewExpandsAssociatedCompanyScope(t *testing.T) {
 	if linked, err := assets.QueryByTask(disabledTask.ID, "root_domain", 10, 0); err != nil || len(linked) != 1 || linked[0].ID != assetID {
 		t.Fatalf("coverage-disabled task asset link=%+v err=%v", linked, err)
 	}
-	disabledIntentID, err := disabledTools.addOneIntent(intentItem{
-		Summary:  "test associated company asset without coverage metrics",
-		AssetIDs: []json.RawMessage{assetJSON},
-	})
+	disabledIntentID, err := disabledTools.ts.AddIntent(map[string]any{
+		"summary":   "test associated company asset without coverage metrics",
+		"asset_ids": []int64{assetID},
+	}, 5, []int64{assetID}, "test")
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -266,9 +266,11 @@ func TestBlackboardToolsReadDirectSources(t *testing.T) {
 	tools.SetTaskID(current.ID)
 	tools.SetAssetStore(assets, assets.Companies())
 	parentID, _ := json.Marshal(sourceFact)
-	derivedID, err := tools.addOneIntent(intentItem{
-		Summary: "derive locally from shared fact", ParentIDs: []json.RawMessage{parentID},
-	})
+	_ = parentID
+	derivedID, err := tools.ts.AddIntent(map[string]any{"summary": "derive locally from shared fact"}, 5, nil, "test")
+	if err == nil {
+		_ = tools.ts.Link(sourceFact, db.RelDerivedFrom, derivedID)
+	}
 	if err != nil {
 		t.Fatalf("derive from inherited fact: %v", err)
 	}

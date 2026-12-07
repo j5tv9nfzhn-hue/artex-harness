@@ -6,26 +6,26 @@ import (
 	"os"
 	"testing"
 
+	"github.com/Autumn-27/artex/agentsdk"
 	"github.com/Autumn-27/artex/db"
-	"github.com/Autumn-27/norma/llm"
 	"github.com/Autumn-27/norma/transcript"
 	"github.com/google/uuid"
 )
 
 type completeProvider struct{}
 
-func (completeProvider) Stream(context.Context, llm.CompletionRequest) iter.Seq2[llm.StreamEvent, error] {
-	return func(func(llm.StreamEvent, error) bool) {}
+func (completeProvider) Stream(context.Context, agentsdk.CompletionRequest) iter.Seq2[agentsdk.StreamEvent, error] {
+	return func(func(agentsdk.StreamEvent, error) bool) {}
 }
 
-func (completeProvider) Complete(context.Context, llm.CompletionRequest) (llm.Message, string, llm.Usage, error) {
-	return llm.Message{
-		Role: llm.RoleAssistant,
-		Content: []llm.ContentBlock{
-			{Type: llm.BlockThinking, Thinking: "reasoning"},
-			llm.TextBlock("answer"),
+func (completeProvider) Complete(context.Context, agentsdk.CompletionRequest) (agentsdk.Message, string, agentsdk.Usage, error) {
+	return agentsdk.Message{
+		Role: agentsdk.RoleAssistant,
+		Content: []agentsdk.ContentBlock{
+			{Type: agentsdk.BlockThinking, Thinking: "reasoning"},
+			agentsdk.TextBlock("answer"),
 		},
-	}, "stop", llm.Usage{InputTokens: 7, OutputTokens: 3}, nil
+	}, "stop", agentsdk.Usage{InputTokens: 7, OutputTokens: 3}, nil
 }
 
 func TestTaskIDContextUsesExplicitRegistryID(t *testing.T) {
@@ -53,7 +53,7 @@ func TestParseSessionFallbackIsExplorationScoped(t *testing.T) {
 
 func TestCompleteForwardsAtomicResponse(t *testing.T) {
 	recorder := Wrap(completeProvider{}, nil, "model", "profile", "", "", func() bool { return false })
-	msg, stopReason, usage, err := recorder.Complete(context.Background(), llm.CompletionRequest{})
+	msg, stopReason, usage, err := recorder.Complete(context.Background(), agentsdk.CompletionRequest{})
 	if err != nil {
 		t.Fatalf("Complete() error: %v", err)
 	}
@@ -70,15 +70,15 @@ func TestCompleteForwardsAtomicResponse(t *testing.T) {
 
 type meteredStreamProvider struct{ completeProvider }
 
-func (meteredStreamProvider) Stream(context.Context, llm.CompletionRequest) iter.Seq2[llm.StreamEvent, error] {
-	return func(yield func(llm.StreamEvent, error) bool) {
-		if !yield(llm.StreamEvent{Type: llm.SEMessageStart, Usage: llm.Usage{InputTokens: 23}}, nil) {
+func (meteredStreamProvider) Stream(context.Context, agentsdk.CompletionRequest) iter.Seq2[agentsdk.StreamEvent, error] {
+	return func(yield func(agentsdk.StreamEvent, error) bool) {
+		if !yield(agentsdk.StreamEvent{Type: agentsdk.SEMessageStart, Usage: agentsdk.Usage{InputTokens: 23}}, nil) {
 			return
 		}
-		if !yield(llm.StreamEvent{Type: llm.SEMessageDelta, Usage: llm.Usage{OutputTokens: 5}}, nil) {
+		if !yield(agentsdk.StreamEvent{Type: agentsdk.SEMessageDelta, Usage: agentsdk.Usage{OutputTokens: 5}}, nil) {
 			return
 		}
-		yield(llm.StreamEvent{Type: llm.SEMessageStop}, nil)
+		yield(agentsdk.StreamEvent{Type: agentsdk.SEMessageStop}, nil)
 	}
 }
 
@@ -101,11 +101,11 @@ func TestSideUsageRecordedOnceOnConsumerCancellation(t *testing.T) {
 		profile := "btw-metering-" + uuid.NewString()
 		ctx, cancel := context.WithCancel(transcript.WithSessionID(t.Context(), "exp0-btw-test"))
 		recorder := Wrap(meteredStreamProvider{}, pg, "fixture", profile, "", "", func() bool { return false })
-		for event, err := range recorder.Stream(ctx, llm.CompletionRequest{}) {
+		for event, err := range recorder.Stream(ctx, agentsdk.CompletionRequest{}) {
 			if err != nil {
 				t.Fatal(err)
 			}
-			if early && event.Type == llm.SEMessageDelta {
+			if early && event.Type == agentsdk.SEMessageDelta {
 				cancel()
 				break // Consumer exits before the provider can return a cancellation event.
 			}

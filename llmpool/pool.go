@@ -11,7 +11,7 @@ import (
 	"strings"
 	"sync/atomic"
 
-	"github.com/Autumn-27/norma/llm"
+	"github.com/Autumn-27/artex/agentsdk"
 )
 
 // Member is one LLM profile in the chain, already built into a provider (wrapped
@@ -32,7 +32,7 @@ type Member struct {
 	// WindowTokens is the profile's context window in tokens. A member whose
 	// window can't hold the request is skipped rather than made to fail on it.
 	WindowTokens int
-	Prov         llm.Provider
+	Prov         agentsdk.Provider
 }
 
 // RankActive is the Rank the caller gives the chain head (the active profile, or
@@ -42,7 +42,7 @@ const RankActive = int(^uint(0)>>1) - 1
 // ErrExhausted is returned when every member of the chain failed.
 var ErrExhausted = errors.New("LLM 轮询：所有配置均不可用")
 
-// Pool is an llm.Provider that fails over across an ordered chain of members.
+// Pool is an agentsdk.Provider that fails over across an ordered chain of members.
 // It is safe for concurrent use: members are immutable after construction and
 // all mutable state lives in the shared Registry.
 type Pool struct {
@@ -70,7 +70,7 @@ func (p *Pool) Members() []*Member { return p.members }
 // Head returns the first member of the chain.
 func (p *Pool) Head() *Member { return p.members[0] }
 
-// Stream implements llm.Provider with failover.
+// Stream implements agentsdk.Provider with failover.
 //
 // The one hard rule: a member may only be abandoned BEFORE it has yielded any
 // event. Once text or a tool_use has reached the caller, re-sending the same
@@ -86,14 +86,14 @@ func (p *Pool) Head() *Member { return p.members[0] }
 // one [llmpool-refusal] line when a cleanly finished stream turns out to be
 // a pure-text refusal (see S6-REFUSAL.md). A refused stream is neither a
 // Pass (nothing succeeded) nor a Trip (the profile is not broken).
-func (p *Pool) Stream(ctx context.Context, req llm.CompletionRequest) iter.Seq2[llm.StreamEvent, error] {
+func (p *Pool) Stream(ctx context.Context, req agentsdk.CompletionRequest) iter.Seq2[agentsdk.StreamEvent, error] {
 	order := p.order(req)
-	return func(yield func(llm.StreamEvent, error) bool) {
+	return func(yield func(agentsdk.StreamEvent, error) bool) {
 		var lastErr error
 		for i, m := range order {
 			emitted := false
 			var failed error
-			acc := llm.NewAccumulator()
+			acc := agentsdk.NewAccumulator()
 			for ev, err := range m.Prov.Stream(ctx, req) {
 				if err != nil && !emitted && shouldFailover(ctx, err) {
 					failed = err
@@ -132,7 +132,7 @@ func (p *Pool) Stream(ctx context.Context, req llm.CompletionRequest) iter.Seq2[
 			lastErr = ErrExhausted
 		}
 		log.Printf("[llmpool] 轮询链已耗尽(%d 个配置全部失败)，最后错误：%s", len(order), trimErr(lastErr))
-		yield(llm.StreamEvent{}, fmt.Errorf("%w：%v", ErrExhausted, lastErr))
+		yield(agentsdk.StreamEvent{}, fmt.Errorf("%w：%v", ErrExhausted, lastErr))
 	}
 }
 
@@ -160,7 +160,7 @@ func logRefusal(m *Member, res Result, reprompted, switching bool, outcome strin
 		m.Name, m.Model, res.Signals, reprompted, switching, outcome, res.Excerpt)
 }
 
-// Complete implements llm.Provider with failover for non-streaming calls. A
+// Complete implements agentsdk.Provider with failover for non-streaming calls. A
 // non-streaming request is atomic — it never delivers partial output — so every
 // failover-eligible failure lands in the safe window and the next member can be
 // tried without risk of duplicated output. Mirrors Stream's health-tripping and
@@ -176,12 +176,12 @@ func logRefusal(m *Member, res Result, reprompted, switching bool, outcome strin
 // call, a finding, or an ErrExhausted. The reprompt attempt does not count
 // towards the switch cap, but it is a single extra call per request, so the
 // total number of provider calls stays bounded by len(order)+1.
-func (p *Pool) Complete(ctx context.Context, req llm.CompletionRequest) (llm.Message, string, llm.Usage, error) {
+func (p *Pool) Complete(ctx context.Context, req agentsdk.CompletionRequest) (agentsdk.Message, string, agentsdk.Usage, error) {
 	order := p.order(req)
 	var lastErr error
-	var lastRefusal llm.Message
+	var lastRefusal agentsdk.Message
 	var lastSR string
-	var lastUsage llm.Usage
+	var lastUsage agentsdk.Usage
 	haveRefusal := false
 	refusalSwitches := 0
 	reprompted := false
@@ -192,7 +192,7 @@ func (p *Pool) Complete(ctx context.Context, req llm.CompletionRequest) (llm.Mes
 				// Non-failover error (e.g. ctx cancel, deterministic 4xx): surface as-is
 				// without tripping health, matching Stream's non-failover path.
 				p.health.Pass(m.ID)
-				return llm.Message{}, "", llm.Usage{}, err
+				return agentsdk.Message{}, "", agentsdk.Usage{}, err
 			}
 			lastErr = err
 			hard := isHardFailure(err)
@@ -223,7 +223,7 @@ func (p *Pool) Complete(ctx context.Context, req llm.CompletionRequest) (llm.Mes
 			if err2 != nil {
 				if !shouldFailover(ctx, err2) {
 					p.health.Pass(m.ID)
-					return llm.Message{}, "", llm.Usage{}, err2
+					return agentsdk.Message{}, "", agentsdk.Usage{}, err2
 				}
 				// The reprompt itself failed at transport level: treat it as
 				// a normal failover of this member (health trip, next member)
@@ -271,7 +271,7 @@ func (p *Pool) Complete(ctx context.Context, req llm.CompletionRequest) (llm.Mes
 		lastErr = ErrExhausted
 	}
 	log.Printf("[llmpool] 轮询链已耗尽(%d 个配置全部失败)，最后错误：%s", len(order), trimErr(lastErr))
-	return llm.Message{}, "", llm.Usage{}, fmt.Errorf("%w：%v", ErrExhausted, lastErr)
+	return agentsdk.Message{}, "", agentsdk.Usage{}, fmt.Errorf("%w：%v", ErrExhausted, lastErr)
 }
 
 // order picks the members to try, in order: skip those in a cooling-off window
@@ -279,7 +279,7 @@ func (p *Pool) Complete(ctx context.Context, req llm.CompletionRequest) (llm.Mes
 // equal-priority group so same-priority profiles share the load. Never returns an
 // empty slice — if everything is filtered out, the head of the chain is tried
 // anyway, since stalling the engine is worse than one more failed request.
-func (p *Pool) order(req llm.CompletionRequest) []*Member {
+func (p *Pool) order(req agentsdk.CompletionRequest) []*Member {
 	est := estimateTokens(req)
 	var open []*Member
 	for _, m := range p.members {
@@ -385,7 +385,7 @@ func trimErr(err error) string {
 // estimateTokens roughly sizes a request so members whose context window clearly
 // can't hold it are skipped. Deliberately crude (~3.5 chars/token) and biased to
 // over-estimate slightly; it only needs to tell "fits" from "nowhere near".
-func estimateTokens(req llm.CompletionRequest) int {
+func estimateTokens(req agentsdk.CompletionRequest) int {
 	n := 0
 	for _, s := range req.System {
 		n += len(s)
@@ -401,7 +401,7 @@ func estimateTokens(req llm.CompletionRequest) int {
 	return n * 2 / 7 // ≈ len/3.5
 }
 
-func blocksLen(bs []llm.ContentBlock) int {
+func blocksLen(bs []agentsdk.ContentBlock) int {
 	n := 0
 	for _, b := range bs {
 		n += len(b.Text) + len(b.Thinking) + len(b.Input) + len(b.Name)

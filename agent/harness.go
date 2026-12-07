@@ -18,6 +18,7 @@ import (
 	"context"
 	"encoding/json"
 	"fmt"
+	"github.com/Autumn-27/artex/agentsdk/normabackend"
 	"log"
 	"os"
 	"path/filepath"
@@ -25,13 +26,13 @@ import (
 	"strings"
 	"time"
 
+	"github.com/Autumn-27/artex/agentsdk"
 	"github.com/Autumn-27/artex/db"
 	"github.com/Autumn-27/artex/harness/delegation"
 	"github.com/Autumn-27/artex/llmpool"
 	"github.com/Autumn-27/artex/llmrec"
 	"github.com/Autumn-27/norma/agentcore"
 	"github.com/Autumn-27/norma/harness"
-	"github.com/Autumn-27/norma/llm"
 	acperm "github.com/Autumn-27/norma/permission"
 	"github.com/Autumn-27/norma/subagent"
 	actool "github.com/Autumn-27/norma/tool"
@@ -40,7 +41,7 @@ import (
 
 // HarnessAgent is the single agent that drives one task end to end.
 type HarnessAgent struct {
-	prov            llm.Provider
+	prov            agentsdk.Provider
 	model           string
 	workDir         string
 	tx              *transcript.Store
@@ -78,7 +79,7 @@ type HarnessAgent struct {
 
 // NewHarnessAgent builds the runtime for one task. Same construction contract as
 // the other runners so the shared ModelRunConfig applies unchanged.
-func NewHarnessAgent(prov llm.Provider, model, workDir string, tx *transcript.Store, window, maxTurns int) *HarnessAgent {
+func NewHarnessAgent(prov agentsdk.Provider, model, workDir string, tx *transcript.Store, window, maxTurns int) *HarnessAgent {
 	return &HarnessAgent{
 		prov: prov, model: model, workDir: workDir, tx: tx,
 		window: window, maxTurns: maxTurns,
@@ -217,7 +218,11 @@ func (h *HarnessAgent) Run(ctx context.Context, req HarnessRunRequest) (string, 
 
 	base := h.domainTools(tsx)
 	base = append(base, defaultToolsExcept("MultiEdit")...) // keep Edit/LS/Glob/Grep/Bash/Read/Write
-	base = append(base, h.agentTool(base, emit, req.TaskID))
+	parentSID := ""
+	if req.Store != nil {
+		parentSID = fmt.Sprintf("exp%d-harness", req.Store.ID())
+	}
+	base = append(base, h.agentToolFor(base, emit, req.TaskID, parentSID))
 	// Browser tools come from the session Manager (one session per task, shared by
 	// Playwright and DevTools). When it is wired we add them here and drop the copies
 	// the per-run augmentation would add, so there is exactly one browser stack.
@@ -246,7 +251,7 @@ func (h *HarnessAgent) Run(ctx context.Context, req HarnessRunRequest) (string, 
 
 	runCfg := h.modelRunConfig()
 	opts := agentcore.Options{
-		Provider:        h.prov,
+		Provider:        normabackend.ToNormaProvider(h.prov),
 		SystemPrompt:    system,
 		DynamicBoundary: boundary,
 		Tools:           tools,
@@ -312,7 +317,7 @@ func captureHarnessRun(ctx context.Context, opts agentcore.Options, input string
 			return fail(fmt.Errorf("resume harness session %q: %w", opts.SessionID, err))
 		}
 	}
-	seedUnlockFromHistory(s.Messages(), unlockSkill)
+	seedUnlockFromHistory(normabackend.FromNormaMessages(s.Messages()), unlockSkill)
 	if err := ctx.Err(); err != nil {
 		return "", "", err
 	}
@@ -514,9 +519,19 @@ func liveAgentEvent(reg *delegation.Registry, id string) func(harness.Event) {
 // (one authoritative registry per task) and announce completion with a
 // <task-notification> activity the parent consumes on its next turn.
 func (h *HarnessAgent) agentTool(base []actool.CoreTool, emit func(db.Activity), taskID int64) actool.CoreTool {
+	return h.agentToolFor(base, emit, taskID, "")
+}
+
+// agentToolFor is agentTool with the parent harness session id ("exp<N>-harness").
+// Background children stamp it into their context so norma writes their
+// sidechain transcript under <parentSID>/subagents/ where the detail view can
+// find it; without it subagent.Run mints a random parent id and the sidechain
+// lands in an orphan directory keyed by a UUID stored nowhere (found in the
+// restart audit; conversation delegations already did this correctly).
+func (h *HarnessAgent) agentToolFor(base []actool.CoreTool, emit func(db.Activity), taskID int64, parentSessionID string) actool.CoreTool {
 	registry := actool.NewRegistry(base...)
 	cfg := subagent.Config{
-		Provider:    h.prov,
+		Provider:    normabackend.ToNormaProvider(h.prov),
 		ParentTools: registry,
 		Transcript:  h.tx,
 		CanUseTool: func(context.Context, string, json.RawMessage, acperm.Context) acperm.Decision {
@@ -577,7 +592,7 @@ func (h *HarnessAgent) agentTool(base []actool.CoreTool, emit func(db.Activity),
 				})
 			}
 			if background {
-				h.startBackgroundDelegation(reg, id, cfg, agentType, in, tc, emit, taskID)
+				h.startBackgroundDelegation(reg, id, cfg, agentType, in, tc, emit, taskID, parentSessionID)
 				return actool.Text(fmt.Sprintf(
 					"后台子代理已启动：id=%s agent_type=%s。它会独立运行，完成后你会收到 <task-notification>；"+
 						"现在可以继续做别的事。用 /api/harness/delegations/%d 查看状态。",
@@ -586,7 +601,7 @@ func (h *HarnessAgent) agentTool(base []actool.CoreTool, emit func(db.Activity),
 			// Foreground: attach the same live tap so the panel streams too.
 			cfg.OnEvent = liveAgentEvent(reg, id)
 			cfg.OnAgentID = func(aid string) { reg.SetAgentID(id, aid) }
-	cfg.WrapContext = subagentWrapContext
+			cfg.WrapContext = subagentWrapContext
 			live := subagent.NewTool(cfg)
 			res, err := h.callDelegation(ctx, live, in, tc, agentType)
 			h.finishDelegation(reg, id, res, err, emit, false, taskID)
@@ -666,13 +681,17 @@ func (h *HarnessAgent) callDelegation(ctx context.Context, inner actool.CoreTool
 // context is detached from the parent's turn cancellation (so a finished parent
 // turn does not kill it); it is unbounded unless the operator set a timeout.
 func (h *HarnessAgent) startBackgroundDelegation(reg *delegation.Registry, id string, cfg subagent.Config,
-	agentType string, in json.RawMessage, tc *actool.ToolContext, emit func(db.Activity), taskID int64) {
+	agentType string, in json.RawMessage, tc *actool.ToolContext, emit func(db.Activity), taskID int64, parentSessionID string) {
+	baseCtx := context.Background()
+	if parentSessionID != "" {
+		baseCtx = transcript.WithSessionID(baseCtx, parentSessionID)
+	}
 	var bgCtx context.Context
 	var cancel context.CancelFunc
 	if d := subagentTimeout(); d > 0 {
-		bgCtx, cancel = context.WithTimeout(context.Background(), d)
+		bgCtx, cancel = context.WithTimeout(baseCtx, d)
 	} else {
-		bgCtx, cancel = context.WithCancel(context.Background())
+		bgCtx, cancel = context.WithCancel(baseCtx)
 	}
 	reg.AttachCancel(id, cancel)
 	cfg.OnEvent = liveAgentEvent(reg, id)
@@ -735,8 +754,8 @@ func (h *HarnessAgent) finishDelegation(reg *delegation.Registry, id string, res
 	// has no retry/upgrade point for delegations, so the model sees the
 	// "子代理拒答" tool_result and decides itself whether to rephrase or
 	// escalate. What matters is that the refusal is never silently swallowed.
-	refused := llmpool.Detect(llm.Message{Role: llm.RoleAssistant,
-		Content: []llm.ContentBlock{llm.TextBlock(body)}}).Refused
+	refused := llmpool.Detect(agentsdk.Message{Role: agentsdk.RoleAssistant,
+		Content: []agentsdk.ContentBlock{agentsdk.TextBlock(body)}}).Refused
 	if refused {
 		log.Printf("[delegation] %s 子代理拒答（状态 %s 不变）", id, status)
 	}

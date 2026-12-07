@@ -7,7 +7,7 @@ import (
 	"testing"
 	"time"
 
-	"github.com/Autumn-27/norma/llm"
+	nllm "github.com/Autumn-27/norma/llm"
 	actool "github.com/Autumn-27/norma/tool"
 )
 
@@ -28,7 +28,7 @@ func TestBrokenCallRetriesOnRevivedServer(t *testing.T) {
 				if gen == 1 {
 					return actool.Result{}, errors.New("write |1: file already closed")
 				}
-				return actool.Result{Content: []llm.ContentBlock{llm.TextBlock("ok")}}, nil
+				return actool.Result{Content: []nllm.ContentBlock{nllm.TextBlock("ok")}}, nil
 			},
 		})
 		return &fakeConn{name: server, tools: []actool.CoreTool{tool}}, nil

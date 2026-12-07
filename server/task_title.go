@@ -18,7 +18,7 @@ import (
 	"time"
 	"unicode/utf8"
 
-	"github.com/Autumn-27/norma/llm"
+	"github.com/Autumn-27/artex/agentsdk"
 )
 
 const (
@@ -44,9 +44,9 @@ func (s *Server) ensureTaskTitle(ctx context.Context, t *Task) {
 	defer cancel()
 
 	rt := &taskLLMRuntime{s: s, taskID: t.ID, agentKey: "harness"}
-	msg, _, _, err := rt.Complete(ctx, llm.CompletionRequest{
+	msg, _, _, err := rt.Complete(ctx, agentsdk.CompletionRequest{
 		System:    []string{titlePromptSys},
-		Messages:  []llm.Message{llm.UserText("任务：" + clipRunes(goal, 400))},
+		Messages:  []agentsdk.Message{agentsdk.UserText("任务：" + clipRunes(goal, 400))},
 		MaxTokens: 48,
 	})
 	if err != nil {
@@ -67,9 +67,9 @@ func (s *Server) ensureTaskTitle(ctx context.Context, t *Task) {
 }
 
 // messageText returns the first text block of a message.
-func messageText(m llm.Message) string {
+func messageText(m agentsdk.Message) string {
 	for _, b := range m.Content {
-		if b.Type == llm.BlockText && strings.TrimSpace(b.Text) != "" {
+		if b.Type == agentsdk.BlockText && strings.TrimSpace(b.Text) != "" {
 			return b.Text
 		}
 	}

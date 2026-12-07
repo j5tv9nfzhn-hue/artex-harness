@@ -42,14 +42,14 @@ type Task struct {
 	HarnessMode bool `json:"harness_mode"`
 	// ProjectDir, when non-empty, is the task's working directory (an existing path).
 	// Empty = <data>/tasks/<id>.
-	ProjectDir  string     `json:"project_dir,omitempty"`
+	ProjectDir string `json:"project_dir,omitempty"`
 	// ThinkingType / ReasoningEffort 是**任务级**的思考覆盖：空串 = 跟随 profile。
 	// 为什么单独存：同一个模型常要按场景调深度（对话用 low、跑任务用 high），
 	// 只改 profile 会把同一模型的所有会话一起改掉。
-	ThinkingType    string `json:"thinking_type,omitempty"`
-	ReasoningEffort string `json:"reasoning_effort,omitempty"`
-	CreatedAt   time.Time  `json:"created_at"`
-	CompletedAt *time.Time `json:"completed_at,omitempty"` // 进入终态(done/failed/timeout)的时刻;非终态为 nil
+	ThinkingType    string     `json:"thinking_type,omitempty"`
+	ReasoningEffort string     `json:"reasoning_effort,omitempty"`
+	CreatedAt       time.Time  `json:"created_at"`
+	CompletedAt     *time.Time `json:"completed_at,omitempty"` // 进入终态(done/failed/timeout)的时刻;非终态为 nil
 	// 任务级超时(见 docs/任务级超时与收尾设计.md)。
 	TimeoutSeconds int        `json:"timeout_seconds"`        // 0=不限时
 	FirstRunAt     *time.Time `json:"first_run_at,omitempty"` // 首次真正开始运行的时刻(非 created_at);nil=尚未运行
@@ -259,7 +259,7 @@ VALUES ($1, 'goal', $2, 0, 'open', 'user')`, expID, string(goalPayload)); err !=
 	}
 	opts.PlanHeartbeatSeconds = normalizeHeartbeat(opts.PlanHeartbeatSeconds)
 	coverageEnabled := opts.CoverageEnabled == nil || *opts.CoverageEnabled
-	harnessMode := opts.HarnessMode != nil && *opts.HarnessMode
+	harnessMode := opts.HarnessMode == nil || *opts.HarnessMode // ADR-0006: 默认 true（旧双轨已移除）
 	var categoryName string
 	if opts.CategoryID != nil {
 		if *opts.CategoryID <= 0 {
@@ -286,7 +286,7 @@ VALUES ($1, 'goal', $2, 0, 'open', 'user')`, expID, string(goalPayload)); err !=
 		CompanyIDs:     append([]int64(nil), opts.CompanyIDs...),
 		TimeoutSeconds: opts.TimeoutSeconds, PlanHeartbeatSeconds: opts.PlanHeartbeatSeconds,
 		RunBudgetMinutes: opts.RunBudgetMinutes,
-		CoverageEnabled: coverageEnabled, HarnessMode: harnessMode, ProjectDir: strings.TrimSpace(opts.ProjectDir),
+		CoverageEnabled:  coverageEnabled, HarnessMode: harnessMode, ProjectDir: strings.TrimSpace(opts.ProjectDir),
 	}
 	if err := tx.QueryRow(`
 INSERT INTO tasks(name, category_id, description, goal, exploration_id, llm_profile_id, active_llm_profile_id, timeout_seconds, plan_heartbeat_seconds, run_budget_minutes, coverage_enabled, harness_mode, project_dir)

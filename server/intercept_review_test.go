@@ -7,20 +7,20 @@ import (
 	"strings"
 	"testing"
 
+	"github.com/Autumn-27/artex/agentsdk"
 	"github.com/Autumn-27/artex/db"
 	"github.com/Autumn-27/artex/intercept"
-	"github.com/Autumn-27/norma/llm"
 )
 
-type reviewCaptureProvider struct{ request llm.CompletionRequest }
+type reviewCaptureProvider struct{ request agentsdk.CompletionRequest }
 
-func (p *reviewCaptureProvider) Stream(_ context.Context, request llm.CompletionRequest) iter.Seq2[llm.StreamEvent, error] {
+func (p *reviewCaptureProvider) Stream(_ context.Context, request agentsdk.CompletionRequest) iter.Seq2[agentsdk.StreamEvent, error] {
 	p.request = request
-	return func(yield func(llm.StreamEvent, error) bool) {
-		yield(llm.StreamEvent{Type: llm.SETextDelta, Text: `{"decision":"ask","comment":"实际操作：删除文件；成功后的后果：文件会丢失，归属尚未确认；命中规则：ASK（归属不明）"}`}, nil)
+	return func(yield func(agentsdk.StreamEvent, error) bool) {
+		yield(agentsdk.StreamEvent{Type: agentsdk.SETextDelta, Text: `{"decision":"ask","comment":"实际操作：删除文件；成功后的后果：文件会丢失，归属尚未确认；命中规则：ASK（归属不明）"}`}, nil)
 	}
 }
-func (p *reviewCaptureProvider) Complete(ctx context.Context, req llm.CompletionRequest) (llm.Message, string, llm.Usage, error) {
+func (p *reviewCaptureProvider) Complete(ctx context.Context, req agentsdk.CompletionRequest) (agentsdk.Message, string, agentsdk.Usage, error) {
 	return accumulateStreamForTest(ctx, p.Stream, req)
 }
 

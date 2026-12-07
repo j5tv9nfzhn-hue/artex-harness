@@ -2,14 +2,15 @@ package agent
 
 import (
 	"context"
+	"github.com/Autumn-27/artex/agentsdk/normabackend"
 	"strings"
 	"sync"
 	"testing"
 	"time"
 
+	"github.com/Autumn-27/artex/agentsdk"
 	"github.com/Autumn-27/artex/db"
 	"github.com/Autumn-27/norma/agentcore"
-	"github.com/Autumn-27/norma/llm"
 	"github.com/Autumn-27/norma/tool"
 )
 
@@ -23,19 +24,19 @@ func TestCaptureStreamPreviewsTextAndDoesNotDuplicate(t *testing.T) {
 	var activities []db.Activity
 
 	want := strings.Repeat("渐进回答", 40)
-	provider := captureUsageProvider{stream: func(_ context.Context, yield func(llm.StreamEvent, error) bool) {
-		yield(llm.StreamEvent{Type: llm.SEMessageStart}, nil)
+	provider := captureUsageProvider{stream: func(_ context.Context, yield func(agentsdk.StreamEvent, error) bool) {
+		yield(agentsdk.StreamEvent{Type: agentsdk.SEMessageStart}, nil)
 		for _, part := range []string{want[:12], want[12:36], want[36:]} {
-			yield(llm.StreamEvent{Type: llm.SETextDelta, Text: part}, nil)
+			yield(agentsdk.StreamEvent{Type: agentsdk.SETextDelta, Text: part}, nil)
 			// Long enough for the 120ms preview ticker to fire at least once.
 			time.Sleep(previewInterval * 2)
 		}
-		yield(llm.StreamEvent{Type: llm.SEMessageDelta, StopReason: "end_turn"}, nil)
-		yield(llm.StreamEvent{Type: llm.SEMessageStop}, nil)
+		yield(agentsdk.StreamEvent{Type: agentsdk.SEMessageDelta, StopReason: "end_turn"}, nil)
+		yield(agentsdk.StreamEvent{Type: agentsdk.SEMessageStop}, nil)
 	}}
 
 	text, _, err := captureRunStream(t.Context(), agentcore.Options{
-		Provider: provider, Tools: []tool.CoreTool{}, MaxTurns: 1, DisableBackgroundTasks: true,
+		Provider: normabackend.ToNormaProvider(provider), Tools: []tool.CoreTool{}, MaxTurns: 1, DisableBackgroundTasks: true,
 	}, "stream please", func(a db.Activity) {
 		mu.Lock()
 		activities = append(activities, a)

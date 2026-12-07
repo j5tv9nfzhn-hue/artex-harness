@@ -91,7 +91,7 @@ func TestFindingWorkflowAutoHintToPlannerAndSetting(t *testing.T) {
 	ts.SetFindingRecorder(s.evidenceStore())
 	notices := 0
 	ts.SetNotifyFinding(func(int64, string) { notices++ })
-	tools, def, cleanup := agent.AugmentTools(ctx, "planner", ts.PlannerTools())
+	tools, def, cleanup := agent.AugmentTools(ctx, "mainagent", ts.MainAgentTools())
 	defer cleanup()
 	if !strings.Contains(def.FindingGuidance, "evidence_hint_id") || !strings.Contains(def.FindingGuidance, "取消 Worker") {
 		t.Fatal("Planner missed runtime guidance")
@@ -183,7 +183,7 @@ func TestFindingWorkflowAutoHintToPlannerAndSetting(t *testing.T) {
 		t.Fatal("optional no-packet report failed")
 	}
 	workflowCall(t, ctx, s.toolGetFindingTraffic(), map[string]any{"finding_id": recorded.FindingID}, false)
-	tools, def, closeTools := agent.AugmentTools(ctx, "planner", ts.PlannerTools())
+	tools, def, closeTools := agent.AugmentTools(ctx, "mainagent", ts.MainAgentTools())
 	defer closeTools()
 	if def.FindingGuidance != "" {
 		t.Fatal("disabled feature still injects guidance")

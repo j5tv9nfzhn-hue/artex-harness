@@ -1,40 +1,24 @@
 package server
 
 import (
-	"context"
 	"fmt"
 	"log"
 	"sort"
 	"strconv"
-	"strings"
 
 	"github.com/Autumn-27/artex/agent"
 	"github.com/Autumn-27/artex/db"
 )
 
-type goalSpec struct {
-	Text      string
-	VulnClass string
-}
-
 // launchTask runs the shared post-creation sequence for a task created via ANY
-// path (HTTP createTask 或 orchestration spawn_task),避免两处复制粘贴:
-//  1. seed 根资产,喂给事件驱动 loop;
-//  2. 可选种子意图,worker 免等首轮 planner 直接开跑;
-//  3. 后台异步做目标分解(发「第 0 轮目标拆解」round + LLM 分解步骤 + 逐条 goal,页面可见),
-//     分解完再 engine.Run —— 引擎在 goal 节点就绪后才启动,避免 planner 抢在 goal 之前跑的竞态。
-//
-// 异步(goroutine)所以调用方立即返回,两条路径行为一致:秒建任务、后台拆目标。
+// path (HTTP createTask 或 orchestration spawn_task):
+// seed 根资产后 admit 启动。目标原文直达 agent，不再做目标分解/种子意图
+// （ADR-0006 去双轨：意图是旧 planner 的工作单位，单 agent 不需要）。
 func (s *Server) launchTask(t *Task, seedText string, seedFirstIntent bool) {
 	if !s.engine.beginTaskOperation(t.ID) {
 		return
 	}
 	s.seed(t, seedText)
-	// HARNESS: no seed intent. An intent is the planner's unit of work; the single
-	// harness agent needs none (docs/07).
-	if seedFirstIntent && !t.HarnessMode {
-		s.seedFirstIntent(t)
-	}
 	s.engine.decInflight(t.ID)
 	if _, err := s.admitTask(t, "bootstrap"); err != nil {
 		log.Printf("[concurrency] task %s 启动失败: %v", t.ID, err)
@@ -46,34 +30,11 @@ func (s *Server) startTaskEngine(t *Task) {
 	if ctx.Err() != nil || s.engine.IsDeleting(t.ID) {
 		return
 	}
-	if t.HarnessMode {
-		// HARNESS: the agent receives the goal verbatim and decides for itself.
-		// No goal decomposition, no round-0 marker, no planner at all (docs/07).
-		// The workspace is snapshotted first so the console can show a diff of what
-		// the agent changes (no VCS required on the target machine).
-		if id, err := strconv.ParseInt(t.ID, 10, 64); err == nil {
-			s.ensureBaseline(id)
-		}
-		s.engine.Run(s.ctx, t)
-		return
-	}
-	s.engine.emitActivity(t, db.Activity{Worker: "planner", Kind: "round",
-		Summary: "第 0 轮目标拆解"})
-	goals := s.createGoals(ctx, t, func(r db.Activity) {
-		s.engine.emitActivity(t, r)
-	})
-	if ctx.Err() != nil || s.engine.IsDeleting(t.ID) {
-		return
-	}
-	for _, g := range goals {
-		summary := g.Text
-		if g.VulnClass != "" {
-			summary = fmt.Sprintf("[%s] %s", g.VulnClass, g.Text)
-		}
-		s.engine.emitActivity(t, db.Activity{Worker: "planner", Kind: "text", Summary: summary})
-	}
-	if ctx.Err() != nil || s.engine.IsDeleting(t.ID) {
-		return
+	// The agent receives the goal verbatim and decides for itself. No goal
+	// decomposition, no round-0 marker. The workspace is snapshotted first so
+	// the console can show a diff of what the agent changes (no VCS required).
+	if id, err := strconv.ParseInt(t.ID, 10, 64); err == nil {
+		s.ensureBaseline(id)
 	}
 	s.engine.Run(s.ctx, t)
 }
@@ -123,7 +84,7 @@ func (s *Server) admitPausedTask(t *Task) (queued bool, err error) {
 func (s *Server) admitTaskWhen(t *Task, mode string, requirePaused bool) (queued bool, err error) {
 	s.concMu.Lock()
 	defer s.concMu.Unlock()
-	if t != nil && t.HarnessMode {
+	if t != nil {
 		t.harnessMu.Lock()
 		defer t.harnessMu.Unlock()
 	}
@@ -385,51 +346,4 @@ func (s *Server) reviveTask(t *Task) {
 	if _, err := s.admitTask(t, "resume"); err != nil {
 		log.Printf("[revive] task %s 恢复失败: %v", t.ID, err)
 	}
-}
-
-// createGoals materializes the goal node(s) under the task root (rel objective).
-// Decomposition is done ENTIRELY by the LLM (the project requires an LLM). There is
-// no rule-based fallback splitter — it only ever produced garbage (shredded URLs,
-// meaningless 2-way splits). If the LLM yields nothing (an error), the raw task goal
-// is used verbatim as a single goal so the task still has something to judge against.
-// Returns the seeded specs so callers can emit activity records for them.
-// emit, when non-nil, is forwarded to DecomposeGoals so LLM steps are visible in the UI.
-func (s *Server) createGoals(ctx context.Context, t *Task, emit func(db.Activity)) []goalSpec {
-	if t == nil {
-		return nil
-	}
-	// Use the SAME LLM the task runs on (its pinned profile, else the active profile),
-	// NOT agent.FromEnv() — the LLM is configured via the UI (DB profile), not env vars,
-	// so FromEnv returned empty and every task silently fell back to the crude rule
-	// splitter (which shredded URLs / made meaningless 2-way splits).
-	var specs []goalSpec
-	var as *db.AssetStore
-	if s.m != nil {
-		as = s.m.Assets()
-	}
-	taskID, _ := strconv.ParseInt(t.ID, 10, 64)
-	s.engine.BeginLLMCall(t.ID)
-	goalRuntime := s.agentsForTask(t).runtime
-	decomposed := agent.DecomposeGoalsWithProvider(ctx, goalRuntime, s.m.dir, t.Goal, t.Description, as, t.Store, taskID, goalRuntime.nonStreaming(), goalRuntime.maxTokens(), emit)
-	s.engine.EndLLMCall(t.ID)
-	for _, g := range decomposed {
-		if strings.TrimSpace(g.Text) != "" {
-			specs = append(specs, goalSpec{Text: g.Text, VulnClass: g.VulnClass})
-		}
-	}
-	if len(specs) == 0 {
-		// No decomposed goals (LLM error / no provider): use the raw task goal verbatim
-		// as a single goal so the task still has something to judge against. This is the
-		// only path that writes here — decomposed goals are already persisted by the tool.
-		if g := strings.TrimSpace(t.Goal); g != "" {
-			log.Printf("[goals] task %s: LLM 目标拆解无产出，回退为「原始目标作为单目标」", t.ID)
-			origin, _ := t.Store.OriginFactID()
-			id, _ := t.Store.AddNode(db.KindGoal, map[string]any{"text": g}, 0, "open", "system", nil)
-			if origin > 0 && id > 0 {
-				_ = t.Store.Link(origin, db.RelSpawns, id) // goal descends from the task root (origin fact)
-			}
-			specs = []goalSpec{{Text: g}}
-		}
-	}
-	return specs
 }

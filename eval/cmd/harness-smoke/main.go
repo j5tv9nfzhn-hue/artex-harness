@@ -24,9 +24,9 @@ import (
 	"time"
 
 	"github.com/Autumn-27/artex/agent"
+	"github.com/Autumn-27/artex/agentsdk"
 	"github.com/Autumn-27/artex/db"
 	"github.com/Autumn-27/norma/harness"
-	"github.com/Autumn-27/norma/llm"
 )
 
 func main() {
@@ -167,35 +167,35 @@ func truncate(s string, n int) string {
 // Deliberately no network, no model, no key.
 type scriptedProvider struct{ step int }
 
-func (p *scriptedProvider) Stream(context.Context, llm.CompletionRequest) iter.Seq2[llm.StreamEvent, error] {
-	return func(yield func(llm.StreamEvent, error) bool) {
-		yield(llm.StreamEvent{}, fmt.Errorf("scripted provider is non-streaming only (set NonStreaming)"))
+func (p *scriptedProvider) Stream(context.Context, agentsdk.CompletionRequest) iter.Seq2[agentsdk.StreamEvent, error] {
+	return func(yield func(agentsdk.StreamEvent, error) bool) {
+		yield(agentsdk.StreamEvent{}, fmt.Errorf("scripted provider is non-streaming only (set NonStreaming)"))
 	}
 }
 
-func (p *scriptedProvider) Complete(_ context.Context, _ llm.CompletionRequest) (llm.Message, string, llm.Usage, error) {
+func (p *scriptedProvider) Complete(_ context.Context, _ agentsdk.CompletionRequest) (agentsdk.Message, string, agentsdk.Usage, error) {
 	defer func() { p.step++ }()
-	asst := llm.Message{Role: llm.RoleAssistant}
+	asst := agentsdk.Message{Role: agentsdk.RoleAssistant}
 	switch p.step {
 	case 0:
-		asst.Content = []llm.ContentBlock{{
-			Type:  llm.BlockToolUse,
+		asst.Content = []agentsdk.ContentBlock{{
+			Type:  agentsdk.BlockToolUse,
 			ID:    "call_fact",
 			Name:  "record_fact",
 			Input: json.RawMessage(`{"facts":[{"summary":"harness 离线冒烟：运行时可完成一轮工具调用","confidence":"confirmed"}]}`),
 		}}
-		return asst, "tool_use", llm.Usage{InputTokens: 100, OutputTokens: 20}, nil
+		return asst, "tool_use", agentsdk.Usage{InputTokens: 100, OutputTokens: 20}, nil
 	case 1:
-		asst.Content = []llm.ContentBlock{{
-			Type:  llm.BlockToolUse,
+		asst.Content = []agentsdk.ContentBlock{{
+			Type:  agentsdk.BlockToolUse,
 			ID:    "call_bash",
 			Name:  "Bash",
 			Input: json.RawMessage(`{"command":"echo harness-smoke"}`),
 		}}
-		return asst, "tool_use", llm.Usage{InputTokens: 120, OutputTokens: 15}, nil
+		return asst, "tool_use", agentsdk.Usage{InputTokens: 120, OutputTokens: 15}, nil
 	default:
-		asst.Content = []llm.ContentBlock{llm.TextBlock("离线冒烟完成：工具链与图谱写入都正常。")}
-		return asst, "stop", llm.Usage{InputTokens: 140, OutputTokens: 12}, nil
+		asst.Content = []agentsdk.ContentBlock{agentsdk.TextBlock("离线冒烟完成：工具链与图谱写入都正常。")}
+		return asst, "stop", agentsdk.Usage{InputTokens: 140, OutputTokens: 12}, nil
 	}
 }
 

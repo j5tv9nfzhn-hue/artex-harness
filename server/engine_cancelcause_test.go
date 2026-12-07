@@ -2,9 +2,7 @@ package server
 
 import (
 	"context"
-	"errors"
 	"testing"
-	"time"
 
 	"github.com/Autumn-27/artex/agent"
 )
@@ -17,109 +15,6 @@ func TestPauseCancelsWithNamedCause(t *testing.T) {
 	e.Pause("t1", agent.AbortPausedByUser)
 	if code, _, _, ok := agent.AbortReason(workCtx); !ok || code != "paused_by_user" {
 		t.Fatalf("code=%q ok=%v, want paused_by_user", code, ok)
-	}
-}
-
-func TestKillWorkCancelsOnlyThatWorkWithNamedCause(t *testing.T) {
-	e := NewEngine(nil)
-	execCtx := e.execContextFor(context.Background(), "t1")
-	workCtx, workCancel := context.WithCancelCause(execCtx)
-	e.registerWork(42, workCancel)
-	if err := e.KillWork(42); err != nil {
-		t.Fatal(err)
-	}
-	if code, _, _, ok := agent.AbortReason(workCtx); !ok || code != "killed_by_planner" {
-		t.Fatalf("code=%q ok=%v, want killed_by_planner", code, ok)
-	}
-	if execCtx.Err() != nil {
-		t.Fatal("kill_work cancelled the entire task context")
-	}
-	_, complete := e.detachWork(42)
-	complete(nil)
-}
-
-func TestControlWorkCarriesUserActionCause(t *testing.T) {
-	for _, tc := range []struct {
-		action string
-		code   string
-	}{
-		{action: "pause", code: "work_paused_by_user"},
-		{action: "cancel", code: "work_cancelled_by_user"},
-	} {
-		t.Run(tc.action, func(t *testing.T) {
-			e := NewEngine(nil)
-			ctx, cancel := context.WithCancelCause(context.Background())
-			e.registerWork(42, cancel)
-			done := make(chan error, 1)
-			go func() { done <- e.ControlWork(context.Background(), 42, tc.action) }()
-			<-ctx.Done()
-			if code, _, _, _ := agent.AbortReason(ctx); code != tc.code {
-				t.Fatalf("code=%q, want %q", code, tc.code)
-			}
-			action, complete := e.detachWork(42)
-			if action != tc.action {
-				t.Fatalf("action=%q, want %q", action, tc.action)
-			}
-			complete(nil)
-			if err := <-done; err != nil {
-				t.Fatal(err)
-			}
-		})
-	}
-}
-
-func TestControlWorkReturnsSettlementError(t *testing.T) {
-	e := NewEngine(nil)
-	ctx, cancel := context.WithCancelCause(context.Background())
-	e.registerWork(42, cancel)
-	done := make(chan error, 1)
-	go func() { done <- e.ControlWork(context.Background(), 42, "pause") }()
-	<-ctx.Done()
-	_, complete := e.detachWork(42)
-	want := errors.New("pause persistence failed")
-	complete(want)
-	if err := <-done; !errors.Is(err, want) {
-		t.Fatalf("ControlWork error=%v, want %v", err, want)
-	}
-}
-
-func TestControlWorkWaitHonorsContextAndReleasesReservation(t *testing.T) {
-	e := NewEngine(nil)
-	_, cancel := context.WithCancelCause(context.Background())
-	e.registerWork(42, cancel)
-	waitCtx, stop := context.WithTimeout(context.Background(), 20*time.Millisecond)
-	defer stop()
-	if err := e.ControlWork(waitCtx, 42, "pause"); !errors.Is(err, context.DeadlineExceeded) {
-		t.Fatalf("ControlWork error=%v, want deadline exceeded", err)
-	}
-
-	e.workMu.Lock()
-	run := e.work[42]
-	if run == nil || run.action != "" {
-		t.Fatalf("timed-out control left reservation: %+v", run)
-	}
-	e.workMu.Unlock()
-	_, complete := e.detachWork(42)
-	complete(nil)
-}
-
-func TestControlWorkRejectsConcurrentController(t *testing.T) {
-	e := NewEngine(nil)
-	ctx, cancel := context.WithCancelCause(context.Background())
-	e.registerWork(42, cancel)
-	first := make(chan error, 1)
-	go func() { first <- e.ControlWork(context.Background(), 42, "pause") }()
-	<-ctx.Done()
-	if err := e.ControlWork(context.Background(), 42, "cancel"); !errors.Is(err, errWorkControlConflict) {
-		t.Fatalf("second control error=%v, want conflict", err)
-	}
-	action, complete := e.detachWork(42)
-	if action != "pause" {
-		t.Fatalf("winning action=%q, want pause", action)
-	}
-	complete(nil)
-	if err := <-first; err != nil {
-		t.Fatal(err)
 	}
 }
 

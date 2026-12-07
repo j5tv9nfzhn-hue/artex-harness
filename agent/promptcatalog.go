@@ -111,12 +111,10 @@ const ReporterDefaultPrompt = `你是一个授权渗透测试系统里的**漏�
 // when an agent has no prompt yet), so the DB becomes the authoritative, editable
 // source while the same string stays as the in-code render fallback.
 func BuiltinPromptSeeds() map[string]string {
+	// goals/planner/mainagent/worker 的种子随 ADR-0006 去双轨移除（执行核已删）；
+	// agent_prompts 表里的历史行保留不动，只是不再被种子刷新/引用。
 	return map[string]string{
-		"goals":     goalsDefaultTmpl,
-		"planner":   plannerDefaultTmpl,
-		"mainagent": mainAgentDefaultTmpl,
-		"worker":    workerDefaultTmpl,
-		"auto":      autoDefaultTmpl,
-		"pentest":   pentestDefaultTmpl,
+		"auto":    autoDefaultTmpl,
+		"pentest": pentestDefaultTmpl,
 	}
 }

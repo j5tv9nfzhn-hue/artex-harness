@@ -79,6 +79,10 @@ func (e *Engine) modelErrorRetryPolicy() (retries int, backoff time.Duration) {
 	return retries, backoff
 }
 
+// defaultEmptyTurnNudges 是空转续跑的内置默认次数（ADR-0006 后无 steerHooks
+// 调用方，仅保留策略解析入口与常量供后续 SDK 层复用）。
+const defaultEmptyTurnNudges = 2
+
 // emptyTurnNudgeLimit resolves how many empty-turn continuations one work may
 // inject (see steerHooks.Stop). It deliberately reuses layer ②'s knob —— 「空响应
 // 重试次数」:两者是同一件事的两种手段。SDK 那层管「一个内容块都没有」，手段是把

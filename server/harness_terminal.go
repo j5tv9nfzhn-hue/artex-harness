@@ -95,7 +95,7 @@ func (s *Server) harnessExec(w http.ResponseWriter, r *http.Request) {
 	if req.Inject {
 		msg := fmt.Sprintf("人工执行（接管一步）\n$ %s\n退出码 %d，用时 %s\n输出：\n%s",
 			cmdline, exitCode, dur.Round(time.Millisecond), clip4LLM(string(out)))
-		if t.HarnessMode {
+		if t != nil {
 			if rev, serr := s.engine.Say(t, msg); serr == nil {
 				injected = true
 				_ = rev

@@ -49,6 +49,7 @@ const STATE = {
   running: { label: "运行中", color: "amber" },
   done: { label: "已完成", color: "green" },
   error: { label: "失败", color: "red" },
+  interrupted: { label: "重启中断·待恢复", color: "amber" },
 };
 
 const AGENT_LABEL = { recon: "侦察", verify: "验证", general: "通用", explore: "侦察" };

@@ -10,6 +10,7 @@ import (
 	"context"
 	"encoding/json"
 	"fmt"
+	"github.com/Autumn-27/artex/agentsdk/normabackend"
 	"log"
 	"os"
 	"path/filepath"
@@ -17,10 +18,10 @@ import (
 	"strings"
 	"time"
 
+	"github.com/Autumn-27/artex/agentsdk"
 	"github.com/Autumn-27/artex/harness/delegation"
 	"github.com/Autumn-27/artex/llmpool"
 	"github.com/Autumn-27/norma/harness"
-	"github.com/Autumn-27/norma/llm"
 	acperm "github.com/Autumn-27/norma/permission"
 	"github.com/Autumn-27/norma/subagent"
 	actool "github.com/Autumn-27/norma/tool"
@@ -30,7 +31,7 @@ import (
 type conversationDelegation struct {
 	key    string // "conv-<id>" — registry key and output directory name
 	root   string // <data>/delegations
-	prov   llm.Provider
+	prov   agentsdk.Provider
 	tx     *transcript.Store
 	hooks  harness.HookRunner
 	notify func(key, text string) bool
@@ -53,7 +54,7 @@ func conversationIDFromSession(sessionID string) int64 {
 func (d *conversationDelegation) tool(base []actool.CoreTool) actool.CoreTool {
 	registry := actool.NewRegistry(base...)
 	cfg := subagent.Config{
-		Provider:    d.prov,
+		Provider:    normabackend.ToNormaProvider(d.prov),
 		ParentTools: registry,
 		Transcript:  d.tx,
 		CanUseTool: func(context.Context, string, json.RawMessage, acperm.Context) acperm.Decision {
@@ -110,7 +111,7 @@ func (d *conversationDelegation) tool(base []actool.CoreTool) actool.CoreTool {
 			// children too. inner was built from cfg; rebuild with the tap.
 			cfg.OnEvent = liveAgentEvent(reg, id)
 			cfg.OnAgentID = func(aid string) { reg.SetAgentID(id, aid) }
-	cfg.WrapContext = subagentWrapContext
+			cfg.WrapContext = subagentWrapContext
 			live := subagent.NewTool(cfg)
 			res, err := live.Call(subCtx, in, tc)
 			if err != nil && subCtx.Err() == context.DeadlineExceeded {
@@ -228,8 +229,8 @@ func (d *conversationDelegation) finish(reg *delegation.Registry, id string, res
 	if res.IsError || err != nil {
 		status = delegation.StatusFailed
 	}
-	refused := llmpool.Detect(llm.Message{Role: llm.RoleAssistant,
-		Content: []llm.ContentBlock{llm.TextBlock(body)}}).Refused
+	refused := llmpool.Detect(agentsdk.Message{Role: agentsdk.RoleAssistant,
+		Content: []agentsdk.ContentBlock{agentsdk.TextBlock(body)}}).Refused
 	if refused {
 		log.Printf("[delegation] %s 子代理拒答（状态 %s 不变）", id, status)
 	}

@@ -640,37 +640,20 @@ func splitLines(s string) []string {
 	return out
 }
 
-// WorkerTools returns the tool set for a work agent.
-func (t *ToolSet) WorkerTools() []actool.CoreTool {
-	return []actool.CoreTool{
-		// list_findings 保留：报漏洞前先查本任务已确认漏洞，避免重复上报同一漏洞。
-		t.listFindings(),
-		t.addFinding(), t.recordFact(),
-		// asset management (handlers guard nil store internally)。
-		// add_company_scope 不给 worker：定义企业资产范围属规划/主控/Auto 的职责，worker 只执行探索。
-		t.insertAssets(), t.listAssets(),
-		// 跨 work 回看：worker 也可复用其他 work 的观察，避免重复劳动。
-		// search_all_worker_traces：不必先知道 intent_id，按关键字全局捞命中步骤；
-		// get_worker_trace：锁定某条 work 后列步骤/就地搜/取完整内容。
-		t.searchAllWorkerTraces(), t.getWorkerTrace(),
-		// node_detail：worker 拿到 intent_id/节点 id 后可查该节点完整详情（配合上面的回看）。
-		t.nodeDetail(),
-		// 以下工具仍【不给】worker，只留给 planner/main（读上下文、跨 work 复盘是规划职责，
-		// worker 只做单条意图的执行与写回）：list_facts / list_companies / list_worker_traces。
-	}
-}
-
-// MainAgentTools returns the human-interface tool set.
+// MainAgentTools returns the single-agent domain tool set: knowledge in
+// (graph/facts/findings/assets), knowledge out (record_fact/report_finding/
+// insert_assets), plus human steering at runtime (hints/goals/constraints).
+// Historical worker-trace readers (getWorkerTraceTool 等) remain available as
+// public wrappers for orchestration cross-task reads, but are intentionally
+// NOT in the live agent's tool surface (ADR-0006).
 func (t *ToolSet) MainAgentTools() []actool.CoreTool {
 	return []actool.CoreTool{
 		t.graphOverview(), t.listFindings(), t.listFacts(), t.nodeDetail(),
 		t.expandDigest(), // cold-digest §6.1
-		t.getWorkerOutput(), t.getWorkerTrace(), t.searchAllWorkerTraces(), t.addHint(), t.addIntent(),
-		// steer_work：人可对某条正在运行的意图(work)实时注入纠偏指令（不打断、不丢进展）。
-		t.steerWorkTool(),
-		// set_goals：人可在运行时给本任务补一个新的最终目标（规划者据此重判是否达成）。
+		t.addHint(),
+		// set_goals：人/agent 可在运行时给本任务补一个新的最终目标。
 		t.setGoals(),
-		// set_constraints：人可在运行时给本任务补/改操作约束（allow/deny），约束 planner/worker 的探索边界。
+		// set_constraints：人/agent 可在运行时给本任务补/改操作约束（allow/deny），约束探索边界。
 		t.setConstraints(),
 		// asset management (handlers guard nil store internally)
 		t.insertAssets(), t.addCompanyScope(), t.listAssets(),
@@ -681,19 +664,10 @@ func (t *ToolSet) MainAgentTools() []actool.CoreTool {
 	}
 }
 
-// AllDomainTools returns the union of all domain tools across all agent types,
-// deduped by name (mainagent order wins). Used by the server to build a registry
-// for injecting domain tools into agents (Auto, custom) that don't own a per-task
-// ToolSet. The caller provides real stores; tools are callable at taskID=0 scope.
+// AllDomainTools returns the domain tool set. Used by the server to build a
+// registry for injecting domain tools into agents (Auto, custom) that don't
+// own a per-task ToolSet. The caller provides real stores; tools are callable
+// at taskID=0 scope.
 func (t *ToolSet) AllDomainTools() []actool.CoreTool {
-	seen := map[string]bool{}
-	var out []actool.CoreTool
-	all := append(append(t.MainAgentTools(), t.PlannerTools()...), t.WorkerTools()...)
-	for _, tool := range all {
-		if !seen[tool.Name()] {
-			seen[tool.Name()] = true
-			out = append(out, tool)
-		}
-	}
-	return out
+	return t.MainAgentTools()
 }

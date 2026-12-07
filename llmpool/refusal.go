@@ -23,7 +23,7 @@ import (
 	"strings"
 	"unicode"
 
-	"github.com/Autumn-27/norma/llm"
+	"github.com/Autumn-27/artex/agentsdk"
 )
 
 // Result is the structured outcome of Detect: whether the message is a
@@ -120,7 +120,7 @@ func compactText(s string) string {
 //
 // Gate first, signals second: a reply with any tool call, or with no text at
 // all, is never a refusal — the model did work, or there is nothing to judge.
-func Detect(msg llm.Message) Result {
+func Detect(msg agentsdk.Message) Result {
 	if len(msg.ToolUses()) > 0 {
 		return Result{}
 	}

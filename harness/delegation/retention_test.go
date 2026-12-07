@@ -11,7 +11,9 @@ import (
 
 // A restart must keep the audit trail: what a previous process recorded is still
 // listed, and a record that was "running" when the process died comes back
-// failed with an explicit reason (nothing is running to finish it).
+// interrupted (ADR-0006: the agent layer relaunches background ones via Resume
+// instead of failing them outright; foreground ones are sealed via
+// FailInterrupted).
 func TestRestoreKeepsTrailAndFailsInterruptedRuns(t *testing.T) {
 	dir := t.TempDir()
 
@@ -43,14 +45,45 @@ func TestRestoreKeepsTrailAndFailsInterruptedRuns(t *testing.T) {
 	if !ok {
 		t.Fatal("running record was dropped instead of being marked interrupted")
 	}
-	if interrupted.Status != StatusFailed {
-		t.Fatalf("interrupted status = %q, want failed", interrupted.Status)
+	if interrupted.Status != StatusInterrupted {
+		t.Fatalf("interrupted status = %q, want interrupted", interrupted.Status)
 	}
 	if interrupted.Error == "" {
-		t.Fatal("interrupted record must explain why it is failed")
+		t.Fatal("interrupted record must explain why it was interrupted")
 	}
 	if interrupted.AgentID != "agent-live" {
 		t.Fatalf("agent id lost on restore: %q", interrupted.AgentID)
+	}
+	// Relaunch path: Interrupted lists it, Resume flips it back to running with
+	// the original prompt/workdir intact, and a second Resume is a no-op.
+	pending := r2.Interrupted()
+	if len(pending) != 1 || pending[0].ID != live {
+		t.Fatalf("Interrupted() = %+v, want just %s", pending, live)
+	}
+	if !r2.Resume(live) {
+		t.Fatal("Resume(interrupted) = false")
+	}
+	if rec, _ := r2.Get(live); rec.Status != StatusRunning || rec.Prompt != "check" {
+		t.Fatalf("resumed record = %+v, want running with original prompt", rec)
+	}
+	if r2.Resume(live) {
+		t.Fatal("second Resume must be a no-op")
+	}
+	// The interrupted state is journaled: a third process still sees the trail
+	// (running again in the journal's last line, so it restores as interrupted
+	// once more — the relaunch itself is what the agent layer drives).
+	r3 := New(dir)
+	if _, err := r3.Restore(); err != nil {
+		t.Fatal(err)
+	}
+	if rec, _ := r3.Get(live); rec.Status != StatusInterrupted {
+		t.Fatalf("re-restored status = %q, want interrupted", rec.Status)
+	}
+	if !r3.FailInterrupted(live, "无法恢复") {
+		t.Fatal("FailInterrupted = false")
+	}
+	if rec, _ := r3.Get(live); rec.Status != StatusFailed {
+		t.Fatalf("after FailInterrupted status = %q, want failed", rec.Status)
 	}
 
 	// Idempotent: restoring again must not duplicate.

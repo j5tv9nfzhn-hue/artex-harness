@@ -9,7 +9,7 @@ import (
 
 // Called before publishing a reloaded task or starting any runtime for it.
 func (m *Manager) restoreHarnessMessages(t *Task) error {
-	if !t.HarnessMode || m.pg == nil {
+	if m.pg == nil {
 		return nil
 	}
 	messages, err := m.pg.PendingHarnessMessages(context.Background(), taskIDInt(t.ID))

@@ -305,11 +305,13 @@ func (s *Server) toolSpawnTask() actool.CoreTool {
 			if pin != nil {
 				llmIDs = []int64{*pin}
 			}
+			trueVal := true
 			t, err := s.m.CreateTaskWithOptions(a.Description, a.Goal, db.TaskCreateOptions{
 				SourceTaskIDs:        sourceIDs,
 				LLMProfileIDs:        llmIDs,
 				TimeoutSeconds:       a.TimeoutSeconds,
 				PlanHeartbeatSeconds: a.PlanHeartbeatSeconds,
+				HarnessMode:          &trueVal, // ADR-0006: spawn 恒为单 agent（原先漏传导致误建旧管线任务）
 			})
 			if err != nil {
 				return actool.Errorf(err.Error()), nil

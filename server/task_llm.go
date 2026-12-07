@@ -13,25 +13,18 @@ import (
 	"time"
 
 	"github.com/Autumn-27/artex/agent"
+	"github.com/Autumn-27/artex/agentsdk"
 	"github.com/Autumn-27/artex/db"
 	"github.com/Autumn-27/artex/guard"
 	"github.com/Autumn-27/artex/harness/sandbox"
 	"github.com/Autumn-27/artex/llmrec"
-	"github.com/Autumn-27/norma/llm"
 	actool "github.com/Autumn-27/norma/tool"
 	"github.com/Autumn-27/norma/transcript"
 )
 
 type taskAgentBundle struct {
-	runtime        *taskLLMRuntime // goal decomposition runtime
-	plannerRuntime *taskLLMRuntime
-	workerRuntime  *taskLLMRuntime
-	mainRuntime    *taskLLMRuntime
-	pl             *agent.Planner
-	wk             *agent.Worker
-	main           *agent.MainAgent
-	// harnessRuntime + hx drive HARNESS mode: ONE conversational agent per task.
-	// ARTEX's planner/worker are never used on this path (docs/07).
+	// harnessRuntime + hx drive the ONE conversational agent per task.
+	// ADR-0006: planner/worker/mainagent runners removed with the dual track.
 	harnessRuntime *taskLLMRuntime
 	hx             *agent.HarnessAgent
 }
@@ -96,7 +89,7 @@ type taskLLMSelection struct {
 	task      *Task
 	profileID int64
 	revision  int64
-	provider  llm.Provider
+	provider  agentsdk.Provider
 	// retry 是这次选中的配置解析出来的重试参数(profile 覆盖 → 全局策略 → 内置默认)。
 	// 同 provider 安全窗口重试按它走,所以换了 profile 就换一套重试节奏。
 	retry agent.RetryConfig
@@ -244,7 +237,7 @@ func (r *taskLLMRuntime) streamHooks() taskLLMStreamHooks {
 	}
 }
 
-func (r *taskLLMRuntime) Stream(ctx context.Context, req llm.CompletionRequest) iter.Seq2[llm.StreamEvent, error] {
+func (r *taskLLMRuntime) Stream(ctx context.Context, req agentsdk.CompletionRequest) iter.Seq2[agentsdk.StreamEvent, error] {
 	ctx = llmrec.WithTaskID(ctx, r.taskID)
 	return streamTaskLLM(ctx, r.taskID, req, r.streamHooks())
 }
@@ -254,21 +247,21 @@ func (r *taskLLMRuntime) Stream(ctx context.Context, req llm.CompletionRequest) 
 // on the same provider or fail over to the next profile without risking
 // duplicated model output or tool execution (the "committed" bookkeeping the
 // streaming path needs is unnecessary here).
-func (r *taskLLMRuntime) Complete(ctx context.Context, req llm.CompletionRequest) (llm.Message, string, llm.Usage, error) {
+func (r *taskLLMRuntime) Complete(ctx context.Context, req agentsdk.CompletionRequest) (agentsdk.Message, string, agentsdk.Usage, error) {
 	ctx = llmrec.WithTaskID(ctx, r.taskID)
 	return completeTaskLLM(ctx, r.taskID, req, r.streamHooks())
 }
 
-func completeTaskLLM(ctx context.Context, taskID string, req llm.CompletionRequest, hooks taskLLMStreamHooks) (llm.Message, string, llm.Usage, error) {
+func completeTaskLLM(ctx context.Context, taskID string, req agentsdk.CompletionRequest, hooks taskLLMStreamHooks) (agentsdk.Message, string, agentsdk.Usage, error) {
 	for {
 		selection, err := hooks.current()
 		if err != nil {
-			return llm.Message{}, "", llm.Usage{}, err
+			return agentsdk.Message{}, "", agentsdk.Usage{}, err
 		}
 		var (
-			msg     llm.Message
+			msg     agentsdk.Message
 			sr      string
-			usage   llm.Usage
+			usage   agentsdk.Usage
 			callErr error
 		)
 		// 同 provider 安全窗口重试:非流式调用要么整体成功、要么整体失败,没有
@@ -293,32 +286,32 @@ func completeTaskLLM(ctx context.Context, taskID string, req llm.CompletionReque
 		}
 		// profileID=0: 显式链已被清空;非额度错误:透传。二者都不改任务 failover 状态。
 		if selection.profileID == 0 || !isQuotaExhaustedError(callErr) {
-			return llm.Message{}, "", llm.Usage{}, callErr
+			return agentsdk.Message{}, "", agentsdk.Usage{}, callErr
 		}
 		transition, markErr := hooks.exhaust(selection, callErr)
 		if markErr != nil {
-			return llm.Message{}, "", llm.Usage{}, fmt.Errorf("mark profile quota exhausted after %v: %w", callErr, markErr)
+			return agentsdk.Message{}, "", agentsdk.Usage{}, fmt.Errorf("mark profile quota exhausted after %v: %w", callErr, markErr)
 		}
 		if transition.Advanced && !transition.Stale && hooks.transition != nil {
 			hooks.transition(selection, transition, callErr)
 		}
 		if !transition.Stale && transition.NextProfileID == nil {
-			return llm.Message{}, "", llm.Usage{}, &taskLLMError{taskID: taskID, chainExhausted: transition.ChainExhausted, cause: callErr}
+			return agentsdk.Message{}, "", agentsdk.Usage{}, &taskLLMError{taskID: taskID, chainExhausted: transition.ChainExhausted, cause: callErr}
 		}
 		// 没有任何输出交付给调用方,换下一个 profile 重放同一逻辑请求是安全的。
 	}
 }
 
-func streamTaskLLM(ctx context.Context, taskID string, req llm.CompletionRequest, hooks taskLLMStreamHooks) iter.Seq2[llm.StreamEvent, error] {
-	return func(yield func(llm.StreamEvent, error) bool) {
+func streamTaskLLM(ctx context.Context, taskID string, req agentsdk.CompletionRequest, hooks taskLLMStreamHooks) iter.Seq2[agentsdk.StreamEvent, error] {
+	return func(yield func(agentsdk.StreamEvent, error) bool) {
 		for {
 			selection, err := hooks.current()
 			if err != nil {
-				yield(llm.StreamEvent{}, err)
+				yield(agentsdk.StreamEvent{}, err)
 				return
 			}
 			committed := false
-			var pending []llm.StreamEvent
+			var pending []agentsdk.StreamEvent
 			var streamErr error
 			retries, backoffOf := sameProviderRetryPolicy(selection.retry)
 			// 同 provider 安全窗口重试:committed 之前(还没向调用方交付任何输出)
@@ -379,7 +372,7 @@ func streamTaskLLM(ctx context.Context, taskID string, req llm.CompletionRequest
 						return
 					}
 				}
-				yield(llm.StreamEvent{}, streamErr)
+				yield(agentsdk.StreamEvent{}, streamErr)
 				return
 			}
 			transition, markErr := hooks.exhaust(selection, streamErr)
@@ -389,9 +382,9 @@ func streamTaskLLM(ctx context.Context, taskID string, req llm.CompletionRequest
 					// Output may already have driven tool execution. Report the persistence
 					// failure, but classify it as router-handled so the worker does not
 					// replay the entire intent and duplicate those side effects.
-					yield(llm.StreamEvent{}, &taskLLMError{taskID: taskID, cause: cause})
+					yield(agentsdk.StreamEvent{}, &taskLLMError{taskID: taskID, cause: cause})
 				} else {
-					yield(llm.StreamEvent{}, cause)
+					yield(agentsdk.StreamEvent{}, cause)
 				}
 				return
 			}
@@ -399,7 +392,7 @@ func streamTaskLLM(ctx context.Context, taskID string, req llm.CompletionRequest
 				hooks.transition(selection, transition, streamErr)
 			}
 			if committed || (!transition.Stale && transition.NextProfileID == nil) {
-				yield(llm.StreamEvent{}, &taskLLMError{taskID: taskID, chainExhausted: transition.ChainExhausted, cause: streamErr})
+				yield(agentsdk.StreamEvent{}, &taskLLMError{taskID: taskID, chainExhausted: transition.ChainExhausted, cause: streamErr})
 				return
 			}
 			// No event reached the caller, so replaying the same logical request on
@@ -408,11 +401,11 @@ func streamTaskLLM(ctx context.Context, taskID string, req llm.CompletionRequest
 	}
 }
 
-func streamEventCommitsOutput(event llm.StreamEvent) bool {
+func streamEventCommitsOutput(event agentsdk.StreamEvent) bool {
 	switch event.Type {
-	case llm.SETextDelta, llm.SEThinkingDelta, llm.SEToolInputJSON:
+	case agentsdk.SETextDelta, agentsdk.SEThinkingDelta, agentsdk.SEToolInputJSON:
 		return event.Text != ""
-	case llm.SEToolUseStart, llm.SEMessageDelta, llm.SEMessageStop:
+	case agentsdk.SEToolUseStart, agentsdk.SEMessageDelta, agentsdk.SEMessageStop:
 		return true
 	default:
 		return false
@@ -516,7 +509,7 @@ func (r *taskLLMRuntime) CompactionWindow() int {
 // when the role has no binding or the bound profile no longer builds, so callers
 // fall through to the task chain. A bound profile stays exclusive unless
 // llm_pool_bind_fallback is on, which is what poolForBinding encodes.
-func (s *Server) agentBindingProvider(agentKey string) (llm.Provider, agent.Config, bool) {
+func (s *Server) agentBindingProvider(agentKey string) (agentsdk.Provider, agent.Config, bool) {
 	id := s.effectiveProfileForAgent(agentKey, nil)
 	if id == nil {
 		return nil, agent.Config{}, false
@@ -531,7 +524,7 @@ func (s *Server) agentBindingProvider(agentKey string) (llm.Provider, agent.Conf
 // globalProvider returns the process-wide provider (persisted active profile or
 // environment config) — the last resort once a role has neither a binding nor a
 // task chain.
-func (s *Server) globalProvider() (llm.Provider, agent.Config, bool) {
+func (s *Server) globalProvider() (agentsdk.Provider, agent.Config, bool) {
 	s.cfgMu.Lock()
 	defer s.cfgMu.Unlock()
 	if !s.llmOn || s.llmProv == nil {
@@ -580,49 +573,9 @@ func (s *Server) agentsForTask(t *Task) *taskAgentBundle {
 	if bundle := s.taskAgents[t.ID]; bundle != nil {
 		return bundle
 	}
-	goalRuntime := &taskLLMRuntime{s: s, taskID: t.ID, agentKey: "goals"}
-	plannerRuntime := &taskLLMRuntime{s: s, taskID: t.ID, agentKey: "planner"}
-	workerRuntime := &taskLLMRuntime{s: s, taskID: t.ID, agentKey: "worker"}
-	mainRuntime := &taskLLMRuntime{s: s, taskID: t.ID, agentKey: "mainagent"}
 	tx := transcript.NewStore(filepath.Join(s.m.dir, "transcripts"))
-	window := workerRuntime.CompactionWindow()
-	wk := agent.NewWorker(workerRuntime, "task-router", s.m.dir, tx, window, s.agentMaxTurns("worker"))
-	wk.SetFindingRecorder(s.evidenceStore())
-	wk.SetCompactionWindowResolver(workerRuntime.CompactionWindow)
-	wk.SetNonStreaming(workerRuntime.nonStreaming) // 按任务当前激活 profile 的流式开关(每轮读)
-	wk.SetMaxTokens(workerRuntime.maxTokens)       // 同上,输出上限也跟随当前激活 profile
-	wk.SetNoaEnabled(s.m.NoaCompactionEnabled)     // 实验功能:noa 上下文压缩(平台级开关,每 run 读)
-	wk.SetRunTimeout(time.Duration(s.agentRunSeconds("worker")) * time.Second)
-	wk.SetProxy(s.m.ProxyAddr(), s.m.ProxyCACert())
-	wk.SetWebSearch(s.webSearchFor("worker"))
-	wk.SetConstraintInject(s.constraintInjectWorker) // 操作约束注入 worker(可配置,默认开)
-	pl := agent.NewPlanner(plannerRuntime, "task-router", s.m.dir, tx, plannerRuntime.CompactionWindow(), s.agentMaxTurns("planner"))
-	pl.SetFindingRecorder(s.evidenceStore())
-	pl.SetCompactionWindowResolver(plannerRuntime.CompactionWindow)
-	pl.SetNonStreaming(plannerRuntime.nonStreaming)
-	pl.SetMaxTokens(plannerRuntime.maxTokens)
-	pl.SetNoaEnabled(s.m.NoaCompactionEnabled) // 实验功能:noa 上下文压缩(平台级开关,每 run 读)
-	pl.SetKillWork(s.engine.KillWork)
-	pl.SetSteerWork(s.engine.SteerWork)
-	pl.SetProxy(s.m.ProxyAddr(), s.m.ProxyCACert())
-	pl.SetWebSearch(s.webSearchFor("planner"))
-	pl.SetConstraintInject(s.constraintInjectPlanner) // 操作约束注入 planner(可配置,默认开)
-	// cold-digest §7: 冷节点后台压缩。引擎经权威解析器实际驱动的就是这套 per-task planner
-	// (agentsForTask),Compactor 必须接在这里。走任务路由的 planner provider(§4:与 agent
-	// 同模型,随任务 LLM 链解析),压缩用 Complete 一次性生成 body。
-	pl.SetCompactor(agent.NewCompactor(plannerRuntime, "task-router"))
-	main := agent.NewMainAgent(mainRuntime, "task-router", s.m.dir, tx, mainRuntime.CompactionWindow(), s.agentMaxTurns("mainagent"))
-	main.SetFindingRecorder(s.evidenceStore())
-	main.SetCompactionWindowResolver(mainRuntime.CompactionWindow)
-	main.SetNonStreaming(mainRuntime.nonStreaming)
-	main.SetMaxTokens(mainRuntime.maxTokens)
-	main.SetNoaEnabled(s.m.NoaCompactionEnabled) // 实验功能:noa 上下文压缩(平台级开关,每 run 读)
-	main.SetProxy(s.m.ProxyAddr(), s.m.ProxyCACert())
-	main.SetWebSearch(s.webSearchFor("mainagent"))
-	main.SetSteerWork(s.engine.SteerWork) // steer_work：人对运行中 work 实时纠偏
-	// HARNESS runtime (docs/07): a single conversational agent. Built here so it
-	// shares the task's LLM chain resolution, transcript store and proxy exactly
-	// like the other runners — but it never touches planner/worker.
+	// HARNESS runtime (docs/07): a single conversational agent per task, sharing
+	// the task's LLM chain resolution, transcript store and proxy.
 	harnessRuntime := &taskLLMRuntime{s: s, taskID: t.ID, agentKey: "harness"}
 	hx := agent.NewHarnessAgent(harnessRuntime, "task-router", s.m.dir, tx, harnessRuntime.CompactionWindow(), s.agentMaxTurns("harness"))
 	hx.SetFindingRecorder(s.evidenceStore())
@@ -646,13 +599,11 @@ func (s *Server) agentsForTask(t *Task) *taskAgentBundle {
 			t.Guard.SetScopeChecker(guard.NewDBScopeChecker(s.m.pg))
 		}
 		// S6-FIX-PROXY-SANDBOX: enforce the sandbox policy on every tool
-		// call of harness-mode tasks (harness agent + its delegations,
-		// via the same Guard hooks). Rooted at the task dir, so file
-		// tools stay inside it; loopback/private egress is denied
-		// unless the task's RoE scope authorizes the host (the Guard
-		// consults the scope checker above). Exploration-mode tasks
-		// keep the old behavior — their agents read a wider tree.
-		if t.HarnessMode && s.m != nil && s.m.dir != "" {
+		// call (harness agent + its delegations, via the same Guard hooks).
+		// Rooted at the task dir, so file tools stay inside it; loopback/
+		// private egress is denied unless the task's RoE scope authorizes
+		// the host (the Guard consults the scope checker above).
+		if s.m != nil && s.m.dir != "" {
 			root := filepath.Join(s.m.dir, "tasks", t.ID)
 			if sb, err := sandbox.NewLocalSandbox(sandbox.Policy{WorkDir: root}); err != nil {
 				log.Printf("[guard] task %s 沙箱初始化失败（本次运行不启用沙箱）: %v", t.ID, err)
@@ -695,11 +646,7 @@ func (s *Server) agentsForTask(t *Task) *taskAgentBundle {
 		return s.browserToolsFor(ctx, taskID)
 	})
 
-	bundle := &taskAgentBundle{
-		runtime: goalRuntime, plannerRuntime: plannerRuntime, workerRuntime: workerRuntime,
-		mainRuntime: mainRuntime, pl: pl, wk: wk, main: main,
-		harnessRuntime: harnessRuntime, hx: hx,
-	}
+	bundle := &taskAgentBundle{harnessRuntime: harnessRuntime, hx: hx}
 	s.taskAgents[t.ID] = bundle
 	return bundle
 }

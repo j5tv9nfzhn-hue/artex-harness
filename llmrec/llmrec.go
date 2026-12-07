@@ -1,4 +1,4 @@
-// Package llmrec implements a recording decorator for llm.Provider. It intercepts
+// Package llmrec implements a recording decorator for agentsdk.Provider. It intercepts
 // every Stream call, captures the full request and accumulated response, and
 // persists them to PostgreSQL for later inspection.
 package llmrec
@@ -11,8 +11,8 @@ import (
 	"strings"
 	"time"
 
+	"github.com/Autumn-27/artex/agentsdk"
 	"github.com/Autumn-27/artex/db"
-	"github.com/Autumn-27/norma/llm"
 	"github.com/Autumn-27/norma/transcript"
 )
 
@@ -60,9 +60,9 @@ func workerFrom(ctx context.Context) string {
 	return strings.TrimSpace(worker)
 }
 
-// Recorder wraps an llm.Provider and records every completion call.
+// Recorder wraps an agentsdk.Provider and records every completion call.
 type Recorder struct {
-	inner llm.Provider
+	inner agentsdk.Provider
 	pg    *db.DB
 	model string // model name (from config, not in CompletionRequest)
 	prof  string // LLM profile name (from llm_profiles)
@@ -78,7 +78,7 @@ type Recorder struct {
 // profName is the LLM profile name (e.g. "default"); may be empty. thinkingType /
 // reasoningEffort are the config-level thinking params actually sent to the API
 // (empty = not sent). A nil enabled predicate records unconditionally.
-func Wrap(inner llm.Provider, pg *db.DB, model, profName, thinkingType, reasoningEffort string, enabled func() bool) *Recorder {
+func Wrap(inner agentsdk.Provider, pg *db.DB, model, profName, thinkingType, reasoningEffort string, enabled func() bool) *Recorder {
 	return &Recorder{
 		inner: inner, pg: pg, model: model, prof: profName,
 		thinkingType: thinkingType, reasoningEffort: reasoningEffort, enabled: enabled,
@@ -109,13 +109,13 @@ func parseSession(s string) (taskID, worker string) {
 	return taskID, worker
 }
 
-// Stream implements llm.Provider. It delegates to the inner provider, accumulates
+// Stream implements agentsdk.Provider. It delegates to the inner provider, accumulates
 // the streamed events to reconstruct the response, and records the full exchange.
 //
 // The session identifier (e.g. "exp1-worker-i3") is carried on ctx by the norma
 // harness via transcript.WithSessionID; reading it per-call is race-free even when
 // planner and multiple workers share one Recorder instance.
-func (r *Recorder) Stream(ctx context.Context, req llm.CompletionRequest) iter.Seq2[llm.StreamEvent, error] {
+func (r *Recorder) Stream(ctx context.Context, req agentsdk.CompletionRequest) iter.Seq2[agentsdk.StreamEvent, error] {
 	// Body recording (the heavy debug trace: full request/response) is gated by the
 	// llm_record setting. Lightweight usage metering always runs — it powers token
 	// stats and must be complete even for interrupted/failed runs, so it is NOT
@@ -147,11 +147,11 @@ func (r *Recorder) Stream(ctx context.Context, req llm.CompletionRequest) iter.S
 		ctx, capt = NewCapture(ctx)
 	}
 
-	return func(yield func(llm.StreamEvent, error) bool) {
+	return func(yield func(agentsdk.StreamEvent, error) bool) {
 		var (
 			textBuf     strings.Builder
 			thinkingBuf strings.Builder
-			usage       llm.Usage
+			usage       agentsdk.Usage
 			stopReason  string
 			streamErr   error
 		)
@@ -189,19 +189,19 @@ func (r *Recorder) Stream(ctx context.Context, req llm.CompletionRequest) iter.S
 			// message_start carries ONLY the input side (input + cache), message_delta
 			// ONLY the output. They must be FOLDED with Add — overwriting on delta
 			// would zero out the input already counted at start (mirrors the SDK's own
-			// llm.Accumulator; see norma/llm/accumulate.go).
+			// agentsdk.Accumulator; see norma/llm/accumulate.go).
 			switch ev.Type {
-			case llm.SETextDelta:
+			case agentsdk.SETextDelta:
 				if recordBodies {
 					textBuf.WriteString(ev.Text)
 				}
-			case llm.SEThinkingDelta:
+			case agentsdk.SEThinkingDelta:
 				if recordBodies {
 					thinkingBuf.WriteString(ev.Text)
 				}
-			case llm.SEMessageStart:
+			case agentsdk.SEMessageStart:
 				usage.Add(ev.Usage)
-			case llm.SEMessageDelta:
+			case agentsdk.SEMessageDelta:
 				if ev.StopReason != "" {
 					stopReason = ev.StopReason
 				}
@@ -219,7 +219,7 @@ func (r *Recorder) Stream(ctx context.Context, req llm.CompletionRequest) iter.S
 
 // Complete implements the atomic completion path while preserving the same
 // usage metering, normalized body recording and raw wire capture as Stream.
-func (r *Recorder) Complete(ctx context.Context, req llm.CompletionRequest) (llm.Message, string, llm.Usage, error) {
+func (r *Recorder) Complete(ctx context.Context, req agentsdk.CompletionRequest) (agentsdk.Message, string, agentsdk.Usage, error) {
 	recordBodies := r.enabled == nil || r.enabled()
 	start := time.Now()
 	session := transcript.SessionIDFrom(ctx)
@@ -252,10 +252,10 @@ func (r *Recorder) Complete(ctx context.Context, req llm.CompletionRequest) (llm
 	return msg, stopReason, usage, err
 }
 
-func thinkingText(msg llm.Message) string {
+func thinkingText(msg agentsdk.Message) string {
 	var b strings.Builder
 	for _, block := range msg.Content {
-		if block.Type == llm.BlockThinking && block.Thinking != "" {
+		if block.Type == agentsdk.BlockThinking && block.Thinking != "" {
 			b.WriteString(block.Thinking)
 		}
 	}
@@ -264,7 +264,7 @@ func thinkingText(msg llm.Message) string {
 
 // recordUsage appends one lightweight metering row to llm_usage (no bodies). Skips
 // zero-token calls with no model, which carry nothing worth metering.
-func (r *Recorder) recordUsage(taskID string, expID int64, worker string, usage llm.Usage, latencyMs int, status string) {
+func (r *Recorder) recordUsage(taskID string, expID int64, worker string, usage agentsdk.Usage, latencyMs int, status string) {
 	if r.pg == nil {
 		return
 	}
@@ -293,7 +293,7 @@ func (r *Recorder) recordUsage(taskID string, expID int64, worker string, usage 
 // record persists one LLM call to PostgreSQL before the provider stream returns.
 // Keeping the write inside the owning task operation means task deletion can
 // drain calls and then remove records without a late async insert recreating one.
-func (r *Recorder) record(req llm.CompletionRequest, session, taskID, worker, reqBody string, capt *Capture, start time.Time, text, thinking string, usage llm.Usage, stopReason string, streamErr error) {
+func (r *Recorder) record(req agentsdk.CompletionRequest, session, taskID, worker, reqBody string, capt *Capture, start time.Time, text, thinking string, usage agentsdk.Usage, stopReason string, streamErr error) {
 	latency := int(time.Since(start).Milliseconds())
 	status := "ok"
 	errMsg := ""
@@ -352,7 +352,7 @@ func (r *Recorder) record(req llm.CompletionRequest, session, taskID, worker, re
 }
 
 // serializeRequest builds a JSON representation of the completion request.
-func (r *Recorder) serializeRequest(req llm.CompletionRequest) string {
+func (r *Recorder) serializeRequest(req agentsdk.CompletionRequest) string {
 	m := map[string]any{
 		"system":     req.System,
 		"messages":   req.Messages,

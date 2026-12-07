@@ -24,8 +24,8 @@ import (
 	"unicode/utf8"
 
 	"github.com/Autumn-27/artex/agent"
+	"github.com/Autumn-27/artex/agentsdk"
 	"github.com/Autumn-27/artex/db"
-	"github.com/Autumn-27/norma/llm"
 	"github.com/Autumn-27/norma/skill"
 )
 
@@ -1922,8 +1922,20 @@ func (s *Server) pgSaveProfile(w http.ResponseWriter, r *http.Request) {
 	if p.MaxTokens < 0 {
 		p.MaxTokens = 0
 	}
-	if p.Format != "openai" || p.MaxTokensField != llm.MaxTokensFieldCompletion {
+	if p.Format != "openai" || p.MaxTokensField != agentsdk.MaxTokensFieldCompletion {
 		p.MaxTokensField = ""
+	}
+	// base_url/proxy 在保存时归一化并回存：补缺失 scheme（127.0.0.1:5000/v1 →
+	// http://…；api.example.com → https://…）、剥完整端点后缀、anthropic 剥尾随 /v1。
+	// 历史上原样存入、调用时才现拼，拼错表现为运行期「连接失败」而非保存时报错。
+	normalized := agent.ConfigFrom(p.Format, p.Model, p.BaseURL, p.APIKey, p.Proxy)
+	p.BaseURL = normalized.BaseURL
+	p.Proxy = normalized.Proxy
+	if p.BaseURL != "" {
+		if u, err := url.Parse(p.BaseURL); err != nil || u.Host == "" {
+			writeErr(w, 400, fmt.Sprintf("base_url 不合法: %q（请带 scheme，如 http://127.0.0.1:5000/v1）", p.BaseURL))
+			return
+		}
 	}
 	id, err := pg.SaveProfile(&p)
 	if err != nil {
@@ -2083,6 +2095,79 @@ func (s *Server) pgLLMPoolReset(w http.ResponseWriter, r *http.Request) {
 // Supports OpenAI-format (GET /models) and Anthropic-format (GET /v1/models); for
 // Anthropic-compatible third parties (e.g. DeepSeek) whose model list lives only on
 // the OpenAI path, it falls back to the OpenAI endpoint at the stripped root.
+// pgTestLLM 做一次真实的最小补全，验证「端点+格式+key+模型」整条链路可达——
+// 与 pgListModels（只拉模型列表）互补：本地端点最常见的故障（格式/路径错配、
+// 代理劫持回环）列表能拉到、补全却失败，必须用真实调用才能暴露。
+// 表单字段非空者覆盖已存 profile；api_key 为空且给了 profile_id 时用库里的 key。
+func (s *Server) pgTestLLM(w http.ResponseWriter, r *http.Request) {
+	var req struct {
+		Provider        string `json:"provider"`
+		Model           string `json:"model"`
+		BaseURL         string `json:"base_url"`
+		APIKey          string `json:"api_key"`
+		Proxy           string `json:"proxy"`
+		ThinkingType    string `json:"thinking_type"`
+		ReasoningEffort string `json:"reasoning_effort"`
+		ProfileID       *int64 `json:"profile_id"`
+		Streaming       *bool  `json:"streaming"`
+	}
+	if err := decode(r, &req); err != nil {
+		writeErr(w, 400, err.Error())
+		return
+	}
+	var cfg agent.Config
+	haveCfg := false
+	if req.ProfileID != nil && *req.ProfileID > 0 {
+		if c, ok := s.loadProfileConfig(*req.ProfileID); ok {
+			cfg, haveCfg = c, true
+		}
+	}
+	if !haveCfg {
+		proxy := strings.TrimSpace(req.Proxy)
+		if proxy == "" {
+			proxy = s.m.GlobalProxy()
+		}
+		cfg = agent.ConfigFrom(req.Provider, req.Model, req.BaseURL, req.APIKey, proxy)
+		// mirror production: thinking/effort 与收发模式照表单（或默认流式）。
+		cfg.ThinkingType = req.ThinkingType
+		cfg.ReasoningEffort = req.ReasoningEffort
+		haveCfg = true
+	} else {
+		// 已存配置为基底，表单里显式填的字段才覆盖（用户在编辑面板改了未保存的值来测）。
+		if strings.TrimSpace(req.Model) != "" {
+			cfg.Model = strings.TrimSpace(req.Model)
+		}
+		if strings.TrimSpace(req.BaseURL) != "" {
+			cfg = agent.ConfigFrom(cfg.Provider(), cfg.Model, req.BaseURL, req.APIKey, cfg.Proxy)
+			// ConfigFrom 不带 profile 的其余参数，需逐项带回。
+			cfg.ThinkingType = req.ThinkingType
+			cfg.ReasoningEffort = req.ReasoningEffort
+		}
+		if strings.TrimSpace(req.APIKey) != "" {
+			cfg.APIKey = strings.TrimSpace(req.APIKey)
+		}
+		if strings.TrimSpace(req.ThinkingType) != "" {
+			cfg.ThinkingType = req.ThinkingType
+		}
+		if strings.TrimSpace(req.ReasoningEffort) != "" {
+			cfg.ReasoningEffort = req.ReasoningEffort
+		}
+	}
+	if req.Streaming != nil {
+		cfg.Stream = *req.Streaming
+	}
+	if cfg.APIKey == "" {
+		writeJSON(w, 200, map[string]any{"ok": false, "error": "未提供 API Key（本地端点可留空）"})
+		return
+	}
+	lat, reply, err := agent.TestConnection(r.Context(), cfg)
+	if err != nil {
+		writeJSON(w, 200, map[string]any{"ok": false, "error": err.Error(), "latency_ms": lat.Milliseconds()})
+		return
+	}
+	writeJSON(w, 200, map[string]any{"ok": true, "latency_ms": lat.Milliseconds(), "reply": truncateReply(reply)})
+}
+
 func (s *Server) pgListModels(w http.ResponseWriter, r *http.Request) {
 	var req struct {
 		Provider  string `json:"provider"` // "openai" | "anthropic"
@@ -2102,13 +2187,19 @@ func (s *Server) pgListModels(w http.ResponseWriter, r *http.Request) {
 			apiKey = p.APIKey
 		}
 	}
-	if apiKey == "" {
-		writeJSON(w, 200, map[string]any{"ok": false, "error": "未提供 API Key"})
-		return
-	}
-
-	baseURL := strings.TrimRight(strings.TrimSpace(req.BaseURL), "/")
 	provider := strings.TrimSpace(req.Provider)
+	// base_url 与真实调用走同一套归一化（补 scheme、剥完整端点后缀）：历史上这里
+	// 只认表单值原样，填 http://127.0.0.1:5000/v1 + anthropic 时列表拼成
+	// /v1/v1/models，而真实调用拼 /v1/v1/messages —— 两边一起 404，还互相误导。
+	baseURL := agent.ConfigFrom(provider, "", req.BaseURL, apiKey, "").BaseURL
+	if apiKey == "" {
+		// 本地端点（Ollama/LMStudio/vLLM）常免 key：放行并用占位值（见 agent.LocalNoKeySentinel）。
+		if !agent.IsLocalBaseURL(baseURL) {
+			writeJSON(w, 200, map[string]any{"ok": false, "error": "未提供 API Key（本地端点可填写 http://127.0.0.1:端口/v1 后留空）"})
+			return
+		}
+		apiKey = agent.LocalNoKeySentinel
+	}
 
 	// Candidate endpoints to try in order. Some Anthropic-compatible providers
 	// (e.g. DeepSeek) implement /v1/messages under an /anthropic path but expose
@@ -2156,12 +2247,16 @@ func (s *Server) pgListModels(w http.ResponseWriter, r *http.Request) {
 		}
 	}
 
-	// Build HTTP client with optional proxy.
+	// Build HTTP client，与真实调用同源的代理解析：表单 proxy 优先，未填则吃全局
+	// 代理，且本地目标直连（agent.ProxyFuncFor）。旧实现只认表单 proxy、没有全局
+	// 兜底也没有本地直连，于是「获取模型通、发消息连不上」长期存在假信号。
 	transport := &http.Transport{}
-	if p := strings.TrimSpace(req.Proxy); p != "" {
-		if pu, err := url.Parse(p); err == nil {
-			transport.Proxy = http.ProxyURL(pu)
-		}
+	proxyStr := strings.TrimSpace(req.Proxy)
+	if proxyStr == "" {
+		proxyStr = s.m.GlobalProxy()
+	}
+	if pf, err := agent.ProxyFuncFor(proxyStr); err == nil {
+		transport.Proxy = pf
 	}
 	client := &http.Client{Transport: transport, Timeout: 30 * time.Second}
 
