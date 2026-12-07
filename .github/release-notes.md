@@ -19,20 +19,20 @@ artex-harness 是一个面向**已获明确授权**的安全测试场景的单�
 
 共 **6 个平台包**（Linux / macOS / Windows × amd64 / arm64）：
 
-- `artex-{{VERSION}}-linux-amd64.zip`
-- `artex-{{VERSION}}-linux-arm64.zip`
-- `artex-{{VERSION}}-darwin-amd64.zip`
-- `artex-{{VERSION}}-darwin-arm64.zip`
-- `artex-{{VERSION}}-windows-amd64.zip`
-- `artex-{{VERSION}}-windows-arm64.zip`
+| 平台 | 下载 |
+|---|---|
+| Windows amd64 | [`artex-{{VERSION}}-windows-amd64.zip`](https://github.com/{{REPO}}/releases/download/{{TAG}}/artex-{{VERSION}}-windows-amd64.zip) |
+| Windows arm64 | [`artex-{{VERSION}}-windows-arm64.zip`](https://github.com/{{REPO}}/releases/download/{{TAG}}/artex-{{VERSION}}-windows-arm64.zip) |
+| Linux amd64 | [`artex-{{VERSION}}-linux-amd64.zip`](https://github.com/{{REPO}}/releases/download/{{TAG}}/artex-{{VERSION}}-linux-amd64.zip) |
+| Linux arm64 | [`artex-{{VERSION}}-linux-arm64.zip`](https://github.com/{{REPO}}/releases/download/{{TAG}}/artex-{{VERSION}}-linux-arm64.zip) |
+| macOS amd64 | [`artex-{{VERSION}}-darwin-amd64.zip`](https://github.com/{{REPO}}/releases/download/{{TAG}}/artex-{{VERSION}}-darwin-amd64.zip) |
+| macOS arm64 | [`artex-{{VERSION}}-darwin-arm64.zip`](https://github.com/{{REPO}}/releases/download/{{TAG}}/artex-{{VERSION}}-darwin-arm64.zip) |
+
+校验文件：[`SHA256SUMS`](https://github.com/{{REPO}}/releases/download/{{TAG}}/SHA256SUMS) · [`manifest.json`](https://github.com/{{REPO}}/releases/download/{{TAG}}/manifest.json)
 
 每个包包含可执行文件、启动脚本（`start.sh` / `start.bat`）、`skills/`、配置示例与 README。控制台已通过 `go:embed` 打进二进制，运行预编译包不需要 Go、Node 或 npm。
 
-另附：
-
-- `SHA256SUMS`：六个包的 SHA-256 校验和；
-- `manifest.json`：版本、tag、构建提交、包清单与校验和；
-- 签名：`{{SIGNING}}`（本版本未配置发布签名密钥，仅提供 SHA-256 校验）。
+签名：`{{SIGNING}}`（本版本未配置发布签名密钥，仅提供 SHA-256 校验）。
 
 构建提交：`{{COMMIT}}`
 
