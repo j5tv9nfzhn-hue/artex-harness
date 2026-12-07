@@ -442,13 +442,14 @@ jobs:
           files=("$ACTION_DIR"/*.zip "$ACTION_DIR/SHA256SUMS" "$ACTION_DIR/manifest.json")
           [ -f "$ACTION_DIR/SHA256SUMS.sig" ] && files+=("$ACTION_DIR/SHA256SUMS.sig")
 
-          # 0.x 是测试版：标题、正文与 Release 徽标都要明确，不能只给出包清单。
+          # 0.x 是测试版：标题与正文明确标注。GitHub 不会把 pre-release 设为
+          # latest，而仓库主页的 Releases 区只显示 latest，因此这里不传
+          # --prerelease，改为显式 --latest，保证产物在主页可见；测试版边界
+          # 由标题与正文承担，不依赖 GitHub 的 pre-release 徽标。
           stability="正式版"
-          prerelease_args=()
           title="ARTEX ${TAG}"
           if [[ "$VERSION" == 0.* ]]; then
-            stability="测试版（Pre-release）"
-            prerelease_args+=(--prerelease)
+            stability="测试版（Beta）"
             title="ARTEX ${TAG}（测试版）"
           fi
 
@@ -465,6 +466,6 @@ jobs:
             --repo "$GITHUB_REPOSITORY"
             --title "$title"
             --notes-file notes.md
-            --verify-tag)
-          if (( ${#prerelease_args[@]} )); then args+=("${prerelease_args[@]}"); fi
+            --verify-tag
+            --latest)
           gh "${args[@]}"
