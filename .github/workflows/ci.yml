@@ -441,16 +441,30 @@ jobs:
           set -euo pipefail
           files=("$ACTION_DIR"/*.zip "$ACTION_DIR/SHA256SUMS" "$ACTION_DIR/manifest.json")
           [ -f "$ACTION_DIR/SHA256SUMS.sig" ] && files+=("$ACTION_DIR/SHA256SUMS.sig")
-          cat > notes.md <<EOF
-          ARTEX ${VERSION} 自动构建产物（三端六包）。
 
-          - 标签：\`${TAG}\`
-          - 签名：\`${SIGNING}\`
-          - 校验：\`sha256sum -c SHA256SUMS\`
-          - 清单：\`manifest.json\`
-          EOF
-          gh release create "$TAG" "${files[@]}" \
-            --repo "${{ github.repository }}" \
-            --title "ARTEX ${TAG}" \
-            --notes-file notes.md \
-            --verify-tag
+          # 0.x 是测试版：标题、正文与 Release 徽标都要明确，不能只给出包清单。
+          stability="正式版"
+          prerelease_args=()
+          title="ARTEX ${TAG}"
+          if [[ "$VERSION" == 0.* ]]; then
+            stability="测试版（Pre-release）"
+            prerelease_args+=(--prerelease)
+            title="ARTEX ${TAG}（测试版）"
+          fi
+
+          sed \
+            -e "s|{{VERSION}}|${VERSION}|g" \
+            -e "s|{{TAG}}|${TAG}|g" \
+            -e "s|{{SIGNING}}|${SIGNING}|g" \
+            -e "s|{{STABILITY}}|${stability}|g" \
+            -e "s|{{COMMIT}}|${GITHUB_SHA}|g" \
+            -e "s|{{REPO}}|${GITHUB_REPOSITORY}|g" \
+            .github/release-notes.md > notes.md
+
+          args=(release create "$TAG" "${files[@]}"
+            --repo "$GITHUB_REPOSITORY"
+            --title "$title"
+            --notes-file notes.md
+            --verify-tag)
+          if (( ${#prerelease_args[@]} )); then args+=("${prerelease_args[@]}"); fi
+          gh "${args[@]}"
