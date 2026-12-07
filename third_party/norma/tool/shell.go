@@ -338,6 +338,15 @@ func ProbeShell(ctx context.Context, path string) ProbeResult {
 		sh = CurrentShell()
 	} else {
 		sh.Family, sh.Reason = familyOfPath(sh.Path)
+		// shellStatus on non-Windows reports the platform shell as the bare name
+		// "bash"; the detect endpoint feeds that value back here. Resolve bare
+		// command names through PATH so the probe tests the actual binary rather
+		// than failing a file-existence check for a name that is not a path.
+		if !filepath.IsAbs(sh.Path) && !strings.ContainsAny(sh.Path, `/\`) {
+			if resolved, err := findExec(sh.Path); err == nil {
+				sh.Path = resolved
+			}
+		}
 		if !fileExists(sh.Path) {
 			return ProbeResult{Shell: sh, Error: "文件不存在或不可访问：" + sh.Path}
 		}

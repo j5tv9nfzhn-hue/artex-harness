@@ -215,6 +215,22 @@ func TestSetShellPathInvalidatesCache(t *testing.T) {
 	}
 }
 
+// A bare command name is what shellStatus reports on non-Windows ("bash").
+// ProbeShell must resolve it through PATH before the file-existence check;
+// otherwise the detect endpoint rejects its own reported shell on Linux.
+func TestProbeShellResolvesBareCommandName(t *testing.T) {
+	if _, err := exec.LookPath("bash"); err != nil {
+		t.Skip("no bash on this host")
+	}
+	res := ProbeShell(context.Background(), "bash")
+	if !res.OK {
+		t.Fatalf("probe of bare command name failed: %+v", res)
+	}
+	if !filepath.IsAbs(res.Shell.Path) {
+		t.Fatalf("bare command name should resolve to an absolute path, got %q", res.Shell.Path)
+	}
+}
+
 // ProbeShell must accept a real POSIX shell and reject a binary that only looks
 // like one — the point of the probe is grammar capability, not existence.
 func TestProbeShellAcceptsRealShell(t *testing.T) {
