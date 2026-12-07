@@ -1010,7 +1010,10 @@ button.chip:hover:not(:disabled) { background: var(--c-hover-plate); color: var(
   padding: 3px 0 1px;
   border-top: 1px solid var(--c-divider);
 }
-.composer-tools__left { display: flex; flex-wrap: wrap; align-items: center; gap: 4px; flex: 1 1 0; min-width: 0; }
+.composer-tools__left { display: flex; flex-wrap: nowrap; align-items: center; gap: 4px; flex: 1 1 0; min-width: 0; }
+/* 模型/推理/管控与附件恒同行（窄面板靠选择器值省略号收缩，不换行胀高） */
+.composer-tools__left > * { min-width: 0; }
+.composer-tools__left .tool-chip { overflow: hidden; }
 .composer-tools__right { display: flex; align-items: center; gap: 6px; flex: none; }
 .composer-tools__left > .ui-hint { min-width: 0; max-width: 100%; }
 .composer-tools .tool-chip { padding-inline: 4px; }

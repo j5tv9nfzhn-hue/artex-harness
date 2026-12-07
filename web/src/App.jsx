@@ -13,9 +13,10 @@ import Markdown from "react-markdown";
 import remarkGfm from "remark-gfm";
 import { Toaster, toast } from "./toast.jsx";
 import Palette from "./Palette.jsx";
-import { Brain, CheckCircle2, ChevronRight, CircleDot, Copy, Globe, Menu, Plus, Search, ShieldAlert, ShieldCheck, Square, Users, Wrench } from "lucide-react";
+import { CheckCircle2, ChevronRight, CircleDot, Copy, Globe, Menu, Plus, Search, ShieldAlert, ShieldCheck, Square, Users, Wrench } from "lucide-react";
 import Sidebar from "./Sidebar.jsx";
 import Composer from "./Composer.jsx";
+import ThinkingBlock from "./ThinkingBlock.jsx";
 const SettingsView = lazy(() => import("./SettingsView.jsx"));
 const Findings = lazy(() => import("./Findings.jsx"));
 const Subagents = lazy(() => import("./Subagents.jsx"));
@@ -455,6 +456,10 @@ function Console({ theme, onLogout }) {
     setSearchOpen(false); setSearchQ(""); setSearchHits([]);
     searchRequest.current?.abort();
     setAside("");
+    // 打开/切换会话即贴底：单次 rAF 会被虚拟行估高带偏到半截，用 jumpToBottom
+    // 的限时 pin 吸收测量增长（与「回到底部」按钮同一条路径）。
+    jumpToBottom();
+    // eslint-disable-next-line react-hooks/exhaustive-deps
   }, [convId]);
 
   useEffect(() => {
@@ -638,7 +643,7 @@ function Console({ theme, onLogout }) {
 
         {aside ? <ErrorBoundary key={`${convId}:${aside}`} panel resetKey={`${convId}:${aside}`} onClose={() => setAside("")}>
           <Suspense fallback={<div className="subpanel"><div className="empty-state" role="status">正在加载面板…</div></div>}>
-            {aside === "subagents" ? <Subagents taskId={convId} live={live} onClose={() => setAside("")} /> : null}
+            {aside === "subagents" ? <Subagents taskId={convId} live={live} thinkingOpen={thinkingOpen} onClose={() => setAside("")} /> : null}
             {aside === "workbench" ? <Workbench taskId={null} convId={convId} onClose={() => setAside("")} /> : null}
             {aside === "browser" ? <Browser taskId={convId} onClose={() => setAside("")} /> : null}
             {aside === "system" ? <System taskId={convId} onClose={() => setAside("")} /> : null}
@@ -688,7 +693,7 @@ function Row({ row, thinkingOpen = true }) {
 
   if (row.type === "toolgroup") return <ToolGroup row={row} />;
 
-  if (row.role === "thinking") return <ThinkingBlock row={row} defaultOpen={thinkingOpen} />;
+  if (row.role === "thinking") return <ThinkingBlock text={row.text} defaultOpen={thinkingOpen} />;
 
   if (row.type === "tool") return <ToolCall row={row} />;
 
@@ -745,35 +750,6 @@ function TaskNotification({ row }) {
       </button>
       {open ? <Code size="1" variant="ghost" className="mono task-note__body">{text}</Code> : null}
     </div>
-  );
-}
-
-/* Thinking block: foldable, default comes from Settings → 外观. The preview line
- * keeps the gist visible while collapsed; the full markdown stays one click away. */
-function ThinkingBlock({ row, defaultOpen }) {
-  const [open, setOpen] = useState(defaultOpen);
-  useEffect(() => { setOpen(defaultOpen); }, [defaultOpen]);
-  // The folded header is icon-only (brain) so a collapsed block never shows the
-  // model's leading newline/blank-line markup as a stray line of text. The
-  // preview lives in the tooltip instead.
-  const preview = String(row.text || "").replace(/\s+/g, " ").trim();
-  return (
-    <motion.div initial={{ opacity: 0, y: 2 }} animate={{ opacity: 1, y: 0 }} transition={{ duration: 0.12 }}
-                className="thinking-block">
-      <button type="button" className="thinking-head" aria-expanded={open}
-              aria-label={open ? "收起思考过程" : "展开思考过程"}
-              title={!open && preview ? preview.slice(0, 240) : undefined}
-              onClick={() => setOpen((v) => !v)}>
-        <ChevronRight size={11} className="tool-call__chev" style={{ transform: open ? "rotate(90deg)" : "none" }} />
-        <Brain size={12} color="var(--c-ink-3)" aria-hidden="true" />
-        <Text size="1" color="gray" weight="medium">思考过程</Text>
-      </button>
-      {open ? (
-        <Box className="md thinking" style={{ padding: "0 10px 8px" }}>
-          <Markdown remarkPlugins={[remarkGfm]}>{row.text || ""}</Markdown>
-        </Box>
-      ) : null}
-    </motion.div>
   );
 }
 

@@ -6,6 +6,7 @@ import { Badge, Box, Button, Card, Code, Flex, IconButton, ScrollArea, Separator
 import { motion } from "motion/react";
 import { ArrowLeft, CheckCircle2, ChevronRight, Clock, Loader2, RefreshCw, Square, Users, Wrench, X, XCircle } from "lucide-react";
 import { toast } from "./toast.jsx";
+import ThinkingBlock from "./ThinkingBlock.jsx";
 
 /* 子代理侧栏（对照 DSH packages/client/ui-subagent）：
  *   section.title / section.empty   —— 分节标题与空态
@@ -54,7 +55,7 @@ const STATE = {
 
 const AGENT_LABEL = { recon: "侦察", verify: "验证", general: "通用", explore: "侦察" };
 
-export default function Subagents({ taskId, live, onClose }) {
+export default function Subagents({ taskId, live, thinkingOpen = true, onClose }) {
   const [rows, setRows] = useState(null);       // null = 未加载
   const [err, setErr] = useState("");
   const [busy, setBusy] = useState(false);
@@ -63,6 +64,32 @@ export default function Subagents({ taskId, live, onClose }) {
   const [detailErr, setDetailErr] = useState("");
   const [detailBusy, setDetailBusy] = useState(false);
   const alive = useRef(true);
+  // 明细贴底跟随：打开明细默认贴底，新行到达时跟随；用户上滑读历史则立即脱离
+  // （与主对话流同一套语义），滚回底部自动重连。列表视图不贴底（保持顶部）。
+  const scrollRef = useRef(null);
+  const stickRef = useRef(true);
+  useEffect(() => { stickRef.current = true; }, [sel?.delegation_id, sel?.agent_id]);
+  useEffect(() => {
+    if (!sel || !stickRef.current) return;
+    const el = scrollRef.current;
+    if (!el) return;
+    const raf = requestAnimationFrame(() => {
+      if (stickRef.current && scrollRef.current) scrollRef.current.scrollTop = scrollRef.current.scrollHeight;
+    });
+    return () => cancelAnimationFrame(raf);
+  });
+  const onDetailWheel = (e) => {
+    if (!sel) return;
+    if (e.deltaY < 0) { stickRef.current = false; return; }
+    const el = scrollRef.current;
+    if (e.deltaY > 0 && el && el.scrollHeight - el.scrollTop - el.clientHeight < 24) stickRef.current = true;
+  };
+  const onDetailScroll = () => {
+    if (!sel) return;
+    const el = scrollRef.current;
+    if (!el) return;
+    stickRef.current = el.scrollHeight - el.scrollTop - el.clientHeight < 24;
+  };
 
   const load = useCallback(async (silent) => {
     if (!taskId) { setRows([]); return; }
@@ -177,11 +204,11 @@ export default function Subagents({ taskId, live, onClose }) {
         </Tooltip>
       </Flex>
 
-      <ScrollArea style={{ flex: 1, minHeight: 0 }}>
+      <ScrollArea ref={scrollRef} onWheel={onDetailWheel} onScroll={onDetailScroll} style={{ flex: 1, minHeight: 0 }}>
         <Box p="3">
           {sel ? (
             <SubagentDetail row={(rows || []).find((r) => r.delegation_id && r.delegation_id === sel.delegation_id) || sel}
-                            detail={detail} err={detailErr} busy={detailBusy} onRetry={() => openDetail(sel)} />
+                            detail={detail} err={detailErr} busy={detailBusy} thinkingOpen={thinkingOpen} onRetry={() => openDetail(sel)} />
           ) : (
             <SubagentList
               rows={rows} err={err} busy={busy} onRetry={() => load(false)}
@@ -303,7 +330,7 @@ function SubagentToolStep({ s }) {
   );
 }
 
-function SubagentDetail({ row, detail, err, busy, onRetry }) {
+function SubagentDetail({ row, detail, err, busy, onRetry, thinkingOpen = true }) {
   const st = STATE[row.state] || STATE.running;
   const steps = (detail && detail.steps) || [];
   return (
@@ -349,9 +376,13 @@ function SubagentDetail({ row, detail, err, busy, onRetry }) {
               {row.live_tool ? <Badge size="1" variant="soft" color="amber">{row.live_tool}</Badge> : null}
             </Flex>
             {row.live ? (
-              <div className={"md " + (row.live_kind === "thinking" ? "thinking" : "")}>
-                <Markdown remarkPlugins={[remarkGfm]}>{row.live}</Markdown>
-              </div>
+              row.live_kind === "thinking" ? (
+                <ThinkingBlock text={row.live} defaultOpen={thinkingOpen} />
+              ) : (
+                <div className="md">
+                  <Markdown remarkPlugins={[remarkGfm]}>{row.live}</Markdown>
+                </div>
+              )
             ) : (
               <Text size="1" color="gray">{row.live_tool ? `正在执行 ${row.live_tool}…` : "等待子代理输出…"}</Text>
             )}
@@ -378,9 +409,7 @@ function SubagentDetail({ row, detail, err, busy, onRetry }) {
               <Markdown remarkPlugins={[remarkGfm]}>{s.text}</Markdown>
             </div>
           )) : null}
-          {s.thinking ? (
-            <Text size="1" color="gray" style={{ lineHeight: 1.6, whiteSpace: "pre-wrap", fontStyle: "italic" }}>{s.thinking}</Text>
-          ) : null}
+          {s.thinking ? <ThinkingBlock text={s.thinking} defaultOpen={thinkingOpen} /> : null}
           {s.tool ? <SubagentToolStep s={s} /> : null}
           {!s.text && !s.thinking && !s.tool && s.result ? (
             <Code size="1" variant="ghost" className="mono" style={{ display: "block", maxHeight: 200, overflow: "auto" }}>{s.result}</Code>
