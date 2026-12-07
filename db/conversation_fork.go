@@ -18,8 +18,10 @@ func (d *DB) ForkConversation(sourceID int64, title string, prepare func(*Conver
 	if err != nil {
 		return nil, err
 	}
-	child, err := scanConv(tx.QueryRow(`INSERT INTO conversations(agent_key,title,parent_id)
-VALUES($1,$2,$3) RETURNING `+convCols, source.AgentKey, title, source.ID))
+	// A fork inherits the source's model pin and depth; both are properties of
+	// the thread being continued, not of the (snapshotted) messages.
+	child, err := scanConv(tx.QueryRow(`INSERT INTO conversations(agent_key,title,parent_id,thinking_type,reasoning_effort)
+VALUES($1,$2,$3,$4,$5) RETURNING `+convCols, source.AgentKey, title, source.ID, source.ThinkingType, source.ReasoningEffort))
 	if err != nil {
 		return nil, err
 	}

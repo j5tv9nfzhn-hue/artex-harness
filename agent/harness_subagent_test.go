@@ -40,40 +40,49 @@ func TestSubagentContextSurvivesParentCancel(t *testing.T) {
 	}
 }
 
-// TestSubagentContextHasOwnDeadline: detaching from cancellation must NOT mean running
-// unbounded — the child carries its own timeout.
-func TestSubagentContextHasOwnDeadline(t *testing.T) {
+// TestSubagentContextUnboundedByDefault: the old 10-minute wall clock silently
+// killed long children with no result. By default the child must carry NO
+// deadline — the model observes its own progress and decides when it is done.
+func TestSubagentContextUnboundedByDefault(t *testing.T) {
+	t.Setenv(subagentTimeoutEnv, "")
+	sub, cancel := subagentContext(context.Background())
+	defer cancel()
+	if dl, ok := sub.Deadline(); ok {
+		t.Fatalf("subagent must be unbounded by default, got deadline %s", time.Until(dl))
+	}
+}
+
+// TestSubagentContextOptionalDeadline: an operator-set ceiling is still honoured.
+func TestSubagentContextOptionalDeadline(t *testing.T) {
+	t.Setenv(subagentTimeoutEnv, "30m")
 	sub, cancel := subagentContext(context.Background())
 	defer cancel()
 	dl, ok := sub.Deadline()
 	if !ok {
-		t.Fatal("subagent context must carry a deadline")
+		t.Fatal("an explicit timeout must produce a deadline")
 	}
-	if remaining := time.Until(dl); remaining <= 0 || remaining > subagentTimeout()+time.Second {
-		t.Fatalf("deadline out of range: %s (budget %s)", remaining, subagentTimeout())
+	if remaining := time.Until(dl); remaining <= 29*time.Minute || remaining > 30*time.Minute+time.Second {
+		t.Fatalf("deadline out of range: %s", remaining)
 	}
 }
 
 func TestSubagentTimeoutResolution(t *testing.T) {
 	cases := map[string]time.Duration{
-		"":     defaultSubagentTimeout,
-		"90s":  90 * time.Second,
-		"10m":  10 * time.Minute,
-		"120":  120 * time.Second,
-		"nope": defaultSubagentTimeout,
-		"-5":   defaultSubagentTimeout,
-		"0":    defaultSubagentTimeout,
+		"":      0, // unbounded by default
+		"0":     0, // explicit off
+		"off":   0,
+		"none":  0,
+		"90s":   90 * time.Second,
+		"10m":   10 * time.Minute,
+		"120":   120 * time.Second,
+		"nope":  defaultSubagentTimeout, // malformed → safe fallback, never silent-off
+		"-5":    defaultSubagentTimeout,
 	}
 	for raw, want := range cases {
 		t.Setenv(subagentTimeoutEnv, raw)
 		if got := subagentTimeout(); got != want {
 			t.Errorf("subagentTimeout(%q) = %s, want %s", raw, got, want)
 		}
-	}
-	// Unset behaves like the default.
-	t.Setenv(subagentTimeoutEnv, "")
-	if got := subagentTimeout(); got != defaultSubagentTimeout {
-		t.Errorf("unset: got %s, want %s", got, defaultSubagentTimeout)
 	}
 }
 
@@ -96,8 +105,8 @@ func TestShouldStartSubagent(t *testing.T) {
 	}
 }
 
-// TestSubagentTimeoutBoundsRun documents the intended contract: a detached child still
-// terminates on its own budget, so a paused parent can never leave work running forever.
+// TestSubagentTimeoutBoundsRun: when the operator explicitly sets a ceiling,
+// the detached child still terminates on it (the default is unbounded).
 func TestSubagentTimeoutBoundsRun(t *testing.T) {
 	t.Setenv(subagentTimeoutEnv, "30s")
 	sub, cancel := subagentContext(context.Background())

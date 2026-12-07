@@ -55,30 +55,34 @@ type Task struct {
 	CompanyIDs         []int64 `json:"company_ids,omitempty"`
 	Status             string  `json:"status"` // persisted lifecycle status (done/failed/timeout/cancelled 为终态；空/其它则由运行态推导)
 	// 任务级超时(见 docs/任务级超时与收尾设计.md)。DeadlineAt/FirstRunAt 为 unix 秒,0=未设/未运行。
-	TimeoutSeconds       int  `json:"timeout_seconds"`
-	PlanHeartbeatSeconds int  `json:"plan_heartbeat_seconds"` // planner 心跳触发间隔(秒)
+	TimeoutSeconds       int `json:"timeout_seconds"`
+	PlanHeartbeatSeconds int `json:"plan_heartbeat_seconds"` // planner 心跳触发间隔(秒)
 	// RunBudgetMinutes 是 HARNESS 单轮墙钟预算(分钟);0=未设置,用全局默认。
-	RunBudgetMinutes     int  `json:"run_budget_minutes,omitempty"`
-	CoverageEnabled      bool `json:"coverage_enabled"`       // 资产覆盖度功能开关(创建时定,默认开)
+	RunBudgetMinutes int  `json:"run_budget_minutes,omitempty"`
+	CoverageEnabled  bool `json:"coverage_enabled"` // 资产覆盖度功能开关(创建时定,默认开)
 	// HarnessMode selects the execution engine. true = ONE conversational agent
 	// (harness/runtime: model decides what to do, may delegate to subagents);
 	// false = the legacy ARTEX planner/worker pipeline, kept only for existing
 	// tasks. HARNESS never creates planner/worker roles (see docs/07).
 	HarnessMode bool `json:"harness_mode"`
 	// ProjectDir is the task's working directory ("" = <data>/tasks/<id>).
-	ProjectDir string                 `json:"project_dir,omitempty"`
+	ProjectDir string `json:"project_dir,omitempty"`
 	// 任务级思考深度覆盖（"" = 跟随所选模型 profile）。见 db.Task 上的同名字段。
-	ThinkingType    string `json:"thinking_type,omitempty"`
-	ReasoningEffort string `json:"reasoning_effort,omitempty"`
-	FirstRunAt int64                  `json:"first_run_at,omitempty"`
-	DeadlineAt int64                  `json:"deadline_at,omitempty"`
-	Store      *pgdb.ExplorationStore `json:"-"`
-	Guard      *guard.Guard           `json:"-"`
-	notify     chan struct{}
+	ThinkingType    string                 `json:"thinking_type,omitempty"`
+	ReasoningEffort string                 `json:"reasoning_effort,omitempty"`
+	FirstRunAt      int64                  `json:"first_run_at,omitempty"`
+	DeadlineAt      int64                  `json:"deadline_at,omitempty"`
+	Store           *pgdb.ExplorationStore `json:"-"`
+	Guard           *guard.Guard           `json:"-"`
+	notify          chan struct{}
 	// harnessIn carries human messages for the HARNESS runtime (one conversation
 	// per task). Lazily created so tasks that never use it cost nothing.
 	harnessOnce sync.Once
-	harnessIn   chan string
+	harnessIn   chan pgdb.HarnessMessage
+	harnessPending int // accepted inputs not yet handed to Prompt; guarded by harnessMu
+	// Serializes message acceptance, consumer handoff and resting transitions.
+	// Server callers acquire concMu before this mutex.
+	harnessMu   sync.Mutex
 	lifecycleMu sync.RWMutex
 	llmMu       sync.RWMutex
 
@@ -278,6 +282,10 @@ const (
 	settingGlobalProxy = "global_proxy"
 	settingWorkers     = "workers"
 	settingLLMRecord   = "llm_record"
+	// settingSubagentMax is the per-conversation/task cap on simultaneously
+	// running subagents (delegations). 0/unset = unlimited. Read by the Agent
+	// tool at dispatch time; the model is told to wait when the cap is hit.
+	settingSubagentMax = "subagent_max_parallel"
 	// LLM 轮询(故障转移)。默认关闭——开启后走「全局激活配置」的 agent 在当前配置
 	// 不可用(余额不足/key 失效/限流/服务异常)时自动切到下一个配置。
 	// settingLLMPoolBindFallback 仅在轮询开启时有意义:默认关闭,即 agent/任务显式
@@ -350,6 +358,28 @@ func (m *Manager) SetWorkers(n int) error {
 		return fmt.Errorf("workers 必须 >0")
 	}
 	return m.pg.SetSetting(settingWorkers, strconv.Itoa(n))
+}
+
+// SubagentMax returns the per-conversation/task subagent concurrency cap
+// (0 = unlimited).
+func (m *Manager) SubagentMax() int {
+	v, ok, err := m.pg.GetSetting(settingSubagentMax)
+	if err != nil || !ok {
+		return 0
+	}
+	n, err := strconv.Atoi(strings.TrimSpace(v))
+	if err != nil || n < 0 {
+		return 0
+	}
+	return n
+}
+
+// SetSubagentMax persists the subagent concurrency cap (0 = unlimited).
+func (m *Manager) SetSubagentMax(n int) error {
+	if n < 0 {
+		return fmt.Errorf("subagent_max_parallel 不能为负")
+	}
+	return m.pg.SetSetting(settingSubagentMax, strconv.Itoa(n))
 }
 
 // Enrich returns the asset auto-completion engine (may be nil if init failed).
@@ -580,6 +610,11 @@ func (m *Manager) WebSearchOpts() agent.WebSearchOpts {
 	}
 	if on && backend == "tavily" && strings.TrimSpace(tavilyKey) == "" {
 		on = false
+	}
+	if strings.TrimSpace(proxy) == "" {
+		// Same egress fallback as LLM calls: a search without its own proxy must
+		// not expose the host's real IP when a global proxy is configured.
+		proxy = m.GlobalProxy()
 	}
 	o := agent.WebSearchOpts{Enabled: on, Backend: backend, BraveKey: braveKey, TavilyKey: tavilyKey, Proxy: proxy}
 	if backend == deepSeekWebSearchBackend {
@@ -867,7 +902,7 @@ func taskFromPG(pt *pgdb.Task, store *pgdb.ExplorationStore, ic *intercept.Inter
 		CompanyIDs:     append([]int64(nil), pt.CompanyIDs...),
 		TimeoutSeconds: pt.TimeoutSeconds, PlanHeartbeatSeconds: pt.PlanHeartbeatSeconds,
 		RunBudgetMinutes: pt.RunBudgetMinutes,
-		CoverageEnabled: pt.CoverageEnabled, HarnessMode: pt.HarnessMode, ProjectDir: pt.ProjectDir,
+		CoverageEnabled:  pt.CoverageEnabled, HarnessMode: pt.HarnessMode, ProjectDir: pt.ProjectDir,
 		ThinkingType: pt.ThinkingType, ReasoningEffort: pt.ReasoningEffort,
 		FirstRunAt: unixOrZero(pt.FirstRunAt), DeadlineAt: unixOrZero(pt.DeadlineAt),
 		Store: store, Guard: guard.NewWithInterceptor(ic), notify: make(chan struct{}, 1),
@@ -1121,6 +1156,10 @@ func (m *Manager) LoadExisting() []*Task {
 			continue
 		}
 		t := taskFromPG(pt, m.pg.Exploration(pt.ExplorationID), m.interceptor)
+		if err := m.restoreHarnessMessages(t); err != nil {
+			log.Printf("[manager] task %s restore harness inbox: %v", id, err)
+			continue // Never bootstrap a task whose durable inbox could not be read.
+		}
 		m.tasks[id] = t
 		loaded = append(loaded, t)
 	}
@@ -1213,7 +1252,7 @@ func (m *Manager) ApplyTaskAdmission(id, expectedStatus, status string, queued b
 	        WHEN $6='timeout' AND $2 NOT IN ('done','failed','timeout','cancelled') THEN NULL
 	        ELSE deadline_at
 	    END
-	WHERE id=$1 AND deleted_at IS NULL AND status=$6
+	WHERE id=$1 AND deleted_at IS NULL AND status=$6 AND status <> 'cancelled'
 	RETURNING queued_at, queue_mode, completed_at, first_run_at, deadline_at`, n, status, queued, mode, preservePosition, expectedStatus).
 		Scan(&queuedAt, &committedMode, &completedAt, &firstRunAt, &deadlineAt)
 	if errors.Is(err, sql.ErrNoRows) {
@@ -1420,6 +1459,44 @@ func (m *Manager) SetTaskStatusGuarded(id, status string) (won bool, err error) 
 			state.Status = status
 			if state.CompletedAt == 0 {
 				state.CompletedAt = time.Now().Unix()
+			}
+		})
+	}
+	m.mu.Unlock()
+	return true, nil
+}
+
+// setHarnessTaskStatus changes only an admitted, live conversation. Revival is
+// exclusively ApplyTaskAdmission's job; pause/queue/delete/terminal writers win.
+func (m *Manager) setHarnessTaskStatus(id, status string) (bool, error) {
+	if status != "running" && status != "done" {
+		return false, fmt.Errorf("invalid harness status %q", status)
+	}
+	m.taskStateMu.Lock()
+	defer m.taskStateMu.Unlock()
+	n, err := strconv.ParseInt(id, 10, 64)
+	if err != nil {
+		return false, err
+	}
+	var completedAt sql.NullTime
+	err = m.pg.QueryRow(`UPDATE tasks
+		SET status=$2, completed_at=CASE WHEN $2='done' THEN now() ELSE NULL END
+		WHERE id=$1 AND deleted_at IS NULL AND NOT paused AND NOT queued
+		  AND status NOT IN ('done','failed','timeout','cancelled')
+		RETURNING completed_at`, n, status).Scan(&completedAt)
+	if errors.Is(err, sql.ErrNoRows) {
+		return false, nil
+	}
+	if err != nil {
+		return false, err
+	}
+	m.mu.Lock()
+	if t := m.tasks[id]; t != nil {
+		t.updateLifecycle(func(state *taskLifecycleState) {
+			state.Status = status
+			state.CompletedAt = 0
+			if completedAt.Valid {
+				state.CompletedAt = completedAt.Time.Unix()
 			}
 		})
 	}
@@ -1892,20 +1969,30 @@ func (t *Task) drainTriggers() []agent.TriggerEvent {
 
 const harnessInboxDepth = 8
 
-func (t *Task) inbox() chan string {
-	t.harnessOnce.Do(func() { t.harnessIn = make(chan string, harnessInboxDepth) })
+func (t *Task) inbox() chan pgdb.HarnessMessage {
+	t.harnessOnce.Do(func() { t.harnessIn = make(chan pgdb.HarnessMessage, harnessInboxDepth) })
 	return t.harnessIn
 }
 
 // HarnessInbox is the receive side used by the runtime loop.
-func (t *Task) HarnessInbox() <-chan string { return t.inbox() }
+func (t *Task) HarnessInbox() <-chan pgdb.HarnessMessage { return t.inbox() }
 
 // PushHarnessMessage queues a human message. Returns false when the buffer is
 // full (the previous turn is still producing), so the caller can report it
 // instead of silently dropping the message.
 func (t *Task) PushHarnessMessage(msg string) bool {
+	t.harnessMu.Lock()
+	defer t.harnessMu.Unlock()
+	return t.pushHarnessMessageLocked(pgdb.HarnessMessage{Input: msg})
+}
+
+func (t *Task) pushHarnessMessageLocked(msg pgdb.HarnessMessage) bool {
+	if t.harnessPending >= harnessInboxDepth {
+		return false
+	}
 	select {
 	case t.inbox() <- msg:
+		t.harnessPending++
 		return true
 	default:
 		return false

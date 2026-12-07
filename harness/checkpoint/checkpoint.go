@@ -405,7 +405,7 @@ func (s *Store) blobPath(hash string) string {
 // Callers must skip empty results; a tampered manifest must never write outside
 // the workspace.
 func (s *Store) safePath(rel string) string {
-	if rel == "" || filepath.IsAbs(rel) {
+	if rel == "" || filepath.IsAbs(rel) || filepath.VolumeName(rel) != "" || strings.HasPrefix(rel, "/") || strings.HasPrefix(rel, `\`) {
 		return ""
 	}
 	for _, part := range strings.Split(filepath.ToSlash(rel), "/") {

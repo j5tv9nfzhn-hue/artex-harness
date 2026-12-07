@@ -121,14 +121,24 @@ func (s *Server) admitPausedTask(t *Task) (queued bool, err error) {
 }
 
 func (s *Server) admitTaskWhen(t *Task, mode string, requirePaused bool) (queued bool, err error) {
+	s.concMu.Lock()
+	defer s.concMu.Unlock()
+	if t != nil && t.HarnessMode {
+		t.harnessMu.Lock()
+		defer t.harnessMu.Unlock()
+	}
+	return s.admitTaskLocked(t, mode, requirePaused)
+}
+
+// admitTaskLocked shares admission with atomic harness message acceptance.
+// The caller holds concMu, and harnessMu for a harness task.
+func (s *Server) admitTaskLocked(t *Task, mode string, requirePaused bool) (queued bool, err error) {
 	if t == nil {
 		return false, fmt.Errorf("task not found")
 	}
 	if mode != "bootstrap" {
 		mode = "resume"
 	}
-	s.concMu.Lock()
-	defer s.concMu.Unlock()
 	// Delete installs its barrier under concMu as well. Re-resolve after acquiring
 	// the lock so a request that captured a task pointer before successful deletion
 	// cannot revive that stale handle after StopTask clears its Engine maps.
@@ -141,6 +151,9 @@ func (s *Server) admitTaskWhen(t *Task, mode string, requirePaused bool) (queued
 	}
 	defer s.engine.decInflight(t.ID)
 	lifecycle := t.lifecycleSnapshot()
+	if lifecycle.Status == "cancelled" {
+		return false, fmt.Errorf("任务已强制结束，不能恢复")
+	}
 	if requirePaused {
 		if isTerminalStatus(lifecycle.Status) {
 			return false, fmt.Errorf("终态任务不能执行继续")

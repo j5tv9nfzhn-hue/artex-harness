@@ -9,6 +9,7 @@ package server
 
 import (
 	"encoding/json"
+	"fmt"
 	"log"
 	"net/http"
 	"os"
@@ -17,6 +18,7 @@ import (
 	"strings"
 
 	"github.com/Autumn-27/artex/agent"
+	"github.com/Autumn-27/artex/db"
 )
 
 // settingHarnessRuntime decides the mode of NEW tasks (default on).
@@ -81,6 +83,60 @@ func (s *Server) harnessRuntimeOn() bool {
 // ── conversation API ──────────────────────────────────────────────────────
 
 const maxSayBytes = 16 << 10
+
+// acceptHarnessMessage commits admission before publishing the input. Lock order
+// matches task control: concMu, then the task's harness handoff mutex.
+func (s *Server) acceptHarnessMessage(t *Task, input string, human bool) (int64, error) {
+	if t == nil || !t.HarnessMode {
+		return 0, fmt.Errorf("task is not a HARNESS conversation")
+	}
+	s.concMu.Lock()
+	defer s.concMu.Unlock()
+	t.harnessMu.Lock()
+	defer t.harnessMu.Unlock()
+	if s.ctx.Err() != nil {
+		return 0, fmt.Errorf("服务正在关闭")
+	}
+	current, exists := s.m.Task(t.ID)
+	if !exists || current != t || s.engine.IsDeleting(t.ID) {
+		return 0, fmt.Errorf("任务正在删除")
+	}
+	lifecycle := t.lifecycleSnapshot()
+	if lifecycle.Status == "cancelled" {
+		return 0, fmt.Errorf("任务已强制结束，不能恢复")
+	}
+	// The Engine pause of an admission queue is not a user pause: additional
+	// messages may join the same accepted conversation without changing FIFO.
+	if lifecycle.Paused || (s.engine.IsPaused(t.ID) && !lifecycle.Queued) {
+		return 0, fmt.Errorf("任务已暂停：恢复后再发送消息")
+	}
+	if t.harnessPending >= harnessInboxDepth {
+		return 0, fmt.Errorf("消息队列已满（上一轮还在处理），请稍后再发")
+	}
+	if !s.engine.beginTaskOperation(t.ID) {
+		return 0, fmt.Errorf("任务正在删除")
+	}
+	defer s.engine.decInflight(t.ID)
+	if _, err := s.admitTaskLocked(t, "resume", false); err != nil {
+		return 0, err
+	}
+	// Persist before publishing or returning accepted. The consumer cannot
+	// hand off this input until admission and user activity finish under harnessMu.
+	message, err := s.m.persistHarnessMessage(t, input)
+	if err != nil {
+		return 0, fmt.Errorf("保存消息失败: %w", err)
+	}
+	if !t.pushHarnessMessageLocked(message) {
+		return 0, fmt.Errorf("消息队列已满，请稍后再发")
+	}
+	if human {
+		turn := s.engine.OpenTurn(t, db.TurnSystem, "say", "人工消息")
+		s.engine.emitActivity(t, db.Activity{Worker: "user", Kind: "user", Summary: input, Detail: input})
+		return turn.Revision, nil
+	}
+	s.engine.emitActivity(t, db.Activity{Worker: "system", Kind: "lifecycle", Summary: "后台委派完成，自动唤醒会话"})
+	return 0, nil
+}
 
 // harnessSay delivers a human message to a harness task (the conversational
 // equivalent of typing). It revives a settled task and returns the revision the

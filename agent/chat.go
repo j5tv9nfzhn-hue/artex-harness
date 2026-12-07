@@ -10,6 +10,7 @@ import (
 	"github.com/Autumn-27/artex/guard"
 	"github.com/Autumn-27/artex/intercept"
 	"github.com/Autumn-27/norma/agentcore"
+	"github.com/Autumn-27/norma/harness"
 	"github.com/Autumn-27/norma/llm"
 	"github.com/Autumn-27/norma/permission"
 	actool "github.com/Autumn-27/norma/tool"
@@ -35,6 +36,29 @@ type ChatAgent struct {
 	nonStreamingFn func() bool  // resolver: use non-streaming (Complete) path? (nil = streaming)
 	noaEnabledFn   func() bool  // resolver: use experimental noa compaction? (nil = off)
 	maxTokensFn    func() int   // resolver: per-reply output cap (nil/0 = send no cap)
+	// delegationNotify hands a background subagent's completion block to the
+	// conversation; true = accepted (queued/started) and safe to drain. nil = the
+	// Agent tool is not exposed at all (tests, or a runtime without a host).
+	delegationNotify func(key, text string) bool
+	// findingReporter writes a standalone finding for this conversation. nil =
+	// report_finding is not exposed.
+	findingReporter func(context.Context, db.RecordFindingInput) (int64, error)
+	// maxSubagents caps simultaneously running delegations (nil/0 = unlimited).
+	maxSubagents func() int
+}
+
+// SetMaxSubagents wires the per-conversation subagent concurrency cap.
+func (c *ChatAgent) SetMaxSubagents(fn func() int) { c.maxSubagents = fn }
+
+// SetFindingReporter enables the conversation report_finding tool.
+func (c *ChatAgent) SetFindingReporter(fn func(context.Context, db.RecordFindingInput) (int64, error)) {
+	c.findingReporter = fn
+}
+
+// SetDelegationNotifier enables the conversation Agent tool and wires its
+// background completion hand-off. Safe to call once per cached ChatAgent.
+func (c *ChatAgent) SetDelegationNotifier(fn func(key, text string) bool) {
+	c.delegationNotify = fn
 }
 
 func NewChatAgent(prov llm.Provider, model, workDir string, tx *transcript.Store, window int) *ChatAgent {
@@ -122,6 +146,13 @@ func (c *ChatAgent) modelRunConfig(webSearchOn bool) ModelRunConfig {
 }
 
 func (c *ChatAgent) Chat(ctx context.Context, agentKey, sessionID, message string, maxTurns int, maxDuration time.Duration, webSearch bool, emit func(db.Activity)) (string, error) {
+	return c.ChatStream(ctx, agentKey, sessionID, message, maxTurns, maxDuration, webSearch, emit, nil)
+}
+
+// ChatStream is Chat plus an optional partial-text preview callback (see
+// captureRunStream). The preview is not persisted; the transcript still records
+// the finished message once.
+func (c *ChatAgent) ChatStream(ctx context.Context, agentKey, sessionID, message string, maxTurns int, maxDuration time.Duration, webSearch bool, emit func(db.Activity), onDelta func(kind, text string)) (string, error) {
 	// S4: model/runtime defaults come from ONE place (ModelRunConfig); the
 	// per-request web-search gate is expressed by the config, not by inlining the
 	// whole option block here.
@@ -137,11 +168,39 @@ func (c *ChatAgent) Chat(ctx context.Context, agentKey, sessionID, message strin
 	// visible skills/MCP and lets the DB tools table filter/override. DefaultTools
 	// have no tools-table rows, so they always pass through.
 	base := actool.DefaultTools()
+	// Standalone findings: conversations have no task graph, but a confirmed
+	// vulnerability still has to reach the findings panel.
+	findingReport := c.findingReporter != nil
+	if findingReport {
+		base = append(base, conversationFindingTool(agentKey, conversationIDFromSession(sessionID), c.findingReporter))
+	}
+	// Conversation delegation: the same Agent tool as the HARNESS runtime, but
+	// keyed by this conversation. A background child is detached from the turn,
+	// so the parent can keep working; completion is queued as a notification.
+	subagents := c.delegationNotify != nil
+	if subagents {
+		host := &conversationDelegation{
+			key: filepath.Base(sessionID), root: filepath.Join(c.workDir, "delegations"),
+			prov: c.prov, tx: c.tx, notify: c.delegationNotify, maxSubagents: c.maxSubagents,
+		}
+		if c.guard != nil {
+			var hooks harness.HookRunner = c.guard.Hooks()
+			host.hooks = hooks
+		}
+		base = append(base, host.tool(base))
+	}
 	ctx = WithRunInfo(ctx, RunInfo{SessionID: sessionID})
 	tools, def, cleanup := AugmentTools(ctx, agentKey, base)
 	defer cleanup()
 
-	system, boundary := deferredSystem(chatSystem(agentKey, c.workDir, sessionWorkDir), def)
+	sysBody := chatSystem(agentKey, c.workDir, sessionWorkDir)
+	if subagents {
+		sysBody += convSubagentSpec()
+	}
+	if findingReport {
+		sysBody += conversationFindingGuidance
+	}
+	system, boundary := deferredSystem(sysBody, def)
 	opts := agentcore.Options{
 		Provider:        c.prov,
 		SystemPrompt:    system,
@@ -161,6 +220,7 @@ func (c *ChatAgent) Chat(ctx context.Context, agentKey, sessionID, message strin
 		Settlement: wrapupSettlement(agentKey, nil),
 	}
 	runCfg.ApplyModelDefaults(&opts)
+	TuneHarnessCompaction(opts.Compaction)
 	runCfg.WithTodos(&opts)
 	if c.guard != nil {
 		opts.Hooks = c.guard.Hooks()
@@ -182,11 +242,11 @@ func (c *ChatAgent) Chat(ctx context.Context, agentKey, sessionID, message strin
 	// re-unlock skill-gated MCPs from prior Skill() calls in the reloaded history so
 	// revealed tools stay callable across the fresh session.
 	seedUnlockFromHistory(s.Messages(), def.UnlockSkill)
-	text, _, err := captureRunSession(ctx, s, message, func(r db.Activity) {
+	text, _, err := captureRunSessionStream(ctx, s, message, func(r db.Activity) {
 		if emit != nil {
 			r.Worker = agentKey
 			emit(r)
 		}
-	})
+	}, onDelta)
 	return text, err
 }

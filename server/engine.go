@@ -154,6 +154,9 @@ type Engine struct {
 	// nil = harness tasks stay idle rather than silently falling back to the
 	// legacy pipeline.
 	harnessResolve func(t *Task) (*agent.HarnessAgent, bool)
+	// harnessAdmission accepts a message under the server's scheduler lock before
+	// it can wake a consumer. Both human and delegation inputs use this path.
+	harnessAdmission func(t *Task, input string, human bool) (int64, error)
 	// readiness reports whether a global LLM provider is configured — the signal behind
 	// Ready()/the llm_configured indicator. Wired once at startup; nil → not ready.
 	readiness func() bool
@@ -851,10 +854,14 @@ func (e *Engine) Ready() bool {
 	return e.readiness != nil && e.readiness()
 }
 
-// ReadyFor reports whether a specific task can resolve a planner/worker pair.
+// ReadyFor reports whether a task can resolve its selected execution runtime.
 // An explicit task profile chain can be runnable even when no global default
 // provider is configured, so task status must not rely on Ready alone.
 func (e *Engine) ReadyFor(t *Task) bool {
+	if t != nil && t.HarnessMode {
+		h, ok := e.snapshotHarness(t)
+		return ok && h != nil
+	}
 	p, w := e.snapshotFor(t)
 	return p != nil && w != nil
 }

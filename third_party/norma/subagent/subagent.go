@@ -38,6 +38,16 @@ type Config struct {
 	// file under the parent session (whose id is read from the context). Subagent
 	// tokens are recorded there, separate from the parent's totals.
 	Transcript *transcript.Store
+	// OnEvent observes the child's event stream as it streams (text deltas, tool
+	// use/results). Hosts use it to show live progress in the console; nil is a
+	// no-op and does not change the loop.
+	OnEvent func(harness.Event)
+	// OnAgentID reports the sidechain id once the child writer exists, so a live
+	// run can be inspected before it finishes.
+	OnAgentID func(agentID string)
+	// WrapContext, when non-nil, lets the host annotate the child's context
+	// (e.g. to label its LLM usage as a separate lane) before the run starts.
+	WrapContext func(context.Context) context.Context
 }
 
 type ctxKey int
@@ -118,6 +128,9 @@ func run(ctx context.Context, cfg Config, def Definition, agentType, prompt, wor
 		}
 	}
 	registry := filterTools(cfg.ParentTools, def.Tools)
+	if cfg.WrapContext != nil {
+		ctx = cfg.WrapContext(ctx)
+	}
 	childCtx := context.WithValue(ctx, depthKey, depth(ctx)+1)
 
 	seed := llm.UserText(prompt)
@@ -139,15 +152,22 @@ func run(ctx context.Context, cfg Config, def Definition, agentType, prompt, wor
 		if parentSID == "" {
 			parentSID = transcript.NewSessionID()
 		}
-		w := cfg.Transcript.NewWriter(parentSID, transcript.NewAgentID())
+		agentID := transcript.NewAgentID()
+		w := cfg.Transcript.NewWriter(parentSID, agentID)
 		w.RecordMessage(seed, llm.Usage{})
 		in.Recorder = w
+		if cfg.OnAgentID != nil {
+			cfg.OnAgentID(agentID)
+		}
 	}
 	var final string
 	var rerr error
 	for ev, err := range harness.Query(childCtx, in, harness.QueryDeps{}) {
 		if err != nil {
 			return "", err
+		}
+		if cfg.OnEvent != nil {
+			cfg.OnEvent(ev)
 		}
 		if ev.Kind == harness.KindResult && ev.Terminal != nil {
 			final = ev.Terminal.Text

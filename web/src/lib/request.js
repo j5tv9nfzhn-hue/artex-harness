@@ -13,7 +13,13 @@ export async function requestJSON(url, init = {}, { timeoutMs = 15000, fetcher =
     headers.set("Accept", "application/json");
     if (typeof init.body === "string" && !headers.has("Content-Type")) headers.set("Content-Type", "application/json");
     const r = await fetcher(url, { ...init, headers, signal: controller.signal });
-    if (!r.ok) throw new Error(await errorText(r));
+    if (!r.ok) {
+      // Carry the HTTP status so callers can tell "gone" (404) from a transient
+      // failure and stop polling a resource that no longer exists.
+      const err = new Error(await errorText(r));
+      err.status = r.status;
+      throw err;
+    }
     if (r.status === 204) return null;
     try { return await r.json(); }
     catch (e) {

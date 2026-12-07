@@ -23,3 +23,30 @@ export function updateConversations(conversations, conversation, removed = false
   const remaining = conversations.filter(c => String(c.id) !== String(conversation.id));
   return removed ? remaining : [{ ...conversations.find(c => String(c.id) === String(conversation.id)), ...conversation }, ...remaining];
 }
+
+/** A confirmed poll overrides a possibly stale list, including running=false. */
+export function conversationIsRunning(conversation, feedRunning) {
+  return typeof feedRunning === "boolean" ? feedRunning : conversation?.running === true;
+}
+
+export function conversationControls({ selected, archived = false, running = false, sending = false, stopping = false }) {
+  const active = !!selected && !archived;
+  return {
+    canSend: active && !running && !sending && !stopping,
+    canStop: active && running && !sending && !stopping,
+    canEdit: active,
+  };
+}
+
+const terminalTaskStates = new Set(["done", "achieved", "failed", "timeout", "cancelled", "archived", "deleted"]);
+
+export function taskControls(task, busy = false) {
+  const active = !!task?.id && !!task.status && !terminalTaskStates.has(task.status) && !busy;
+  const paused = !!task?.paused || task?.status === "paused";
+  return { pause: active && !paused, resume: active && paused, stop: active };
+}
+
+/** A successful send clears only the submitted draft, preserving edits made in flight. */
+export function draftAfterSend(current, submitted) {
+  return current === submitted ? "" : current;
+}

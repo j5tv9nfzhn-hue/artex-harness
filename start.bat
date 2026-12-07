@@ -33,7 +33,7 @@ set "MAX_DELAY=60"
 set /a delay=1
 
 :loop
-"%BIN%" %*
+".\%BIN%" %*
 set "code=!ERRORLEVEL!"
 
 if "!code!"=="0" (

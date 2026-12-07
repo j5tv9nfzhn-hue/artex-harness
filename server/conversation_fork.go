@@ -24,6 +24,9 @@ func (s *Server) reserveConversation(id int64) bool {
 	if s.chatBusy == nil {
 		s.chatBusy = make(map[string]bool)
 	}
+	if s.chatDraft == nil {
+		s.chatDraft = make(map[int64]convDraft)
+	}
 	s.chatBusy[key] = true
 	return true
 }
@@ -31,7 +34,37 @@ func (s *Server) reserveConversation(id int64) bool {
 func (s *Server) releaseConversation(id int64) {
 	s.chatMu.Lock()
 	delete(s.chatBusy, s.convBusyKey(id))
+	delete(s.chatDraft, id)
 	s.chatMu.Unlock()
+}
+
+// convDraft is the live preview of a streaming turn: the kind being streamed and
+// the partial text so far. Replace-on-write; "" text means "nothing pending".
+type convDraft struct {
+	Kind string `json:"kind"`
+	Text string `json:"text"`
+}
+
+// setConvDraft records the partial text for an in-flight turn. Empty text clears
+// the entry (the durable record for that kind has just been written).
+func (s *Server) setConvDraft(id int64, kind, text string) {
+	s.chatMu.Lock()
+	defer s.chatMu.Unlock()
+	if s.chatDraft == nil {
+		s.chatDraft = make(map[int64]convDraft)
+	}
+	if text == "" {
+		delete(s.chatDraft, id)
+		return
+	}
+	s.chatDraft[id] = convDraft{Kind: kind, Text: text}
+}
+
+// convDraftFor returns the current preview (zero value when idle).
+func (s *Server) convDraftFor(id int64) convDraft {
+	s.chatMu.Lock()
+	defer s.chatMu.Unlock()
+	return s.chatDraft[id]
 }
 
 func (s *Server) pgForkConversation(w http.ResponseWriter, r *http.Request) {

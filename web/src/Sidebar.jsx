@@ -1,31 +1,20 @@
 import { useCallback, useEffect, useMemo, useRef, useState } from "react";
 import { useVirtualizer } from "@tanstack/react-virtual";
-import { formatDistanceToNowStrict, isThisWeek, isToday, isYesterday } from "date-fns";
+import { formatDistanceToNowStrict } from "date-fns";
 import { zhCN } from "date-fns/locale";
 import {
-  Archive, Bell, Copy, Info, LogOut, MoreHorizontal, PanelLeftClose, PanelLeftOpen,
-  Pencil, Pin, Plus, Search, Settings, ShieldAlert, SlidersHorizontal, FolderPlus, X,
+  Archive, Bell, LogOut, PanelLeftClose, PanelLeftOpen, Plus, Search, Settings, ShieldAlert, SlidersHorizontal, X,
 } from "lucide-react";
-import { Avatar, Badge, Box, Button, Checkbox, ContextMenu, Dialog, DropdownMenu, Flex, IconButton, Separator, BrandMark, Text, TextField, Tooltip } from "./ui.jsx";
-import { assertOk, authHeaders, authedFetch, errorText } from "./lib/auth.js";
+import { Avatar, Badge, Box, Button, Dialog, Flex, IconButton, Separator, BrandMark, Text, Tooltip } from "./ui.jsx";
+import { authHeaders, authedFetch, errorText } from "./lib/auth.js";
 import ConversationHistoryRow from "./ConversationHistoryRow.jsx";
 import { conversationGroups } from "./lib/conversations.js";
 
-/* Virtualized workspace navigation. Desktop collapse is persisted separately
+/* Virtualized conversation navigation. Desktop collapse is persisted separately
  * from the mobile overlay, so opening the drawer always shows full labels. */
 
 const ROW_H = 36;
 const HEAD_H = 32;
-
-/** 分组：今天 / 昨天 / 本周 / 更早。 */
-function groupOf(t) {
-  const ts = t.created_at ? new Date(t.created_at) : null;
-  if (!ts || Number.isNaN(+ts)) return "更早";
-  if (isToday(ts)) return "今天";
-  if (isYesterday(ts)) return "昨天";
-  if (isThisWeek(ts, { weekStartsOn: 1 })) return "本周";
-  return "更早";
-}
 
 /** 行尾的相对时间，参考产品用「19 分钟」这种短写法。 */
 function relTime(t) {
@@ -41,34 +30,16 @@ function relTime(t) {
     .replace(" years", " 年").replace(" year", " 年");
 }
 
-/** 最近活动时间戳（毫秒），用于目录分组内的排序。 */
-function activityTs(t) {
-  if (t.last_activity_unix) return t.last_activity_unix * 1000;
-  const ts = t.created_at ? new Date(t.created_at) : null;
-  return ts && !Number.isNaN(+ts) ? +ts : 0;
-}
-
-const statusColor = (s) =>
-  s === "running" ? "var(--c-status-awaiting)"
-    : s === "done" || s === "achieved" ? "var(--c-status-ok)"
-    : s === "failed" || s === "timeout" ? "var(--c-status-bad)"
-    : "var(--c-ink-4)";
-
 export default function Sidebar({
-  tasks, legacy = [], taskId, convs = [], convId, onPickConv, onPick, onNew, onPalette,
-  onFilter, profiles = [], version, toast, onReload, onOpenSettings, onLogout, onConversationChange, onConversationFork,
+  convs = [], convId, onPickConv, onNew, onPalette, onFilter,
+  version, toast, onOpenSettings, onLogout, onConversationChange, onConversationFork,
 }) {
-  const [hover, setHover] = useState(null);
   const [about, setAbout] = useState(false);
   const [collapsed, setCollapsed] = useState(() => { try { return localStorage.getItem("artex.rail") === "collapsed"; } catch { return false; } });
   const [pending, setPending] = useState([]);
   const [notif, setNotif] = useState(false);
-  const [renaming, setRenaming] = useState(null);
-  const [newName, setNewName] = useState("");
   const [showArchived, setShowArchived] = useState(false);
-  /* 对话多选：批量删除（3.33）。行首复选框 + 底部操作条，确认后按每批
-   * 100 条调已有批量删除接口；删完经 onConversationChange 逐条通知 App，
-   * 由它关掉已打开的对话标签并更新列表。 */
+  /* 对话多选：批量删除。行首复选框 + 底部操作条，确认后按每批 100 条调已有批量删除接口。 */
   const [convSelecting, setConvSelecting] = useState(false);
   const [selectedConvIds, setSelectedConvIds] = useState(() => new Set());
   const [confirmBatchDelete, setConfirmBatchDelete] = useState(false);
@@ -79,7 +50,6 @@ export default function Sidebar({
   const railRef = useRef(null);
   const [mobileOpen, setMobileOpen] = useState(false);
   const railCollapsed = collapsed && !mobileOpen;
-  const pickTask = (id) => { onPick?.(id); setMobileOpen(false); };
   const pickConv = (id) => { onPickConv?.(id); setMobileOpen(false); };
   const newConversation = () => { onNew?.(); setMobileOpen(false); };
 
@@ -148,15 +118,6 @@ export default function Sidebar({
     } catch (e) { toast.error(e.message); }
   }
 
-  async function patchTask(id, body) {
-    const r = await authedFetch(`/api/tasks/${encodeURIComponent(id)}`, {
-      method: "PATCH", credentials: "include",
-      headers: { ...authHeaders(), "Content-Type": "application/json" }, body: JSON.stringify(body),
-    });
-    if (!r.ok) throw new Error(await errorText(r));
-    onReload?.();
-  }
-
   /* 多选状态跟随列表：对话被别处删掉后，已选项里不再有它。 */
   useEffect(() => {
     setSelectedConvIds((prev) => {
@@ -218,8 +179,8 @@ export default function Sidebar({
     }
   }
 
-  /* Flat list: pinned first, then recency. Directory choice is not part of this UI;
-   * every run uses its own task-owned directory. The legacy pipeline stays separate. */
+  /* Flat list: the conversation is the task, so this is the only session type.
+   * Directory choice is not part of this UI; every run uses its own session dir. */
   const flat = useMemo(() => {
     const out = [];
     if (conversationSections.visible.length) {
@@ -230,38 +191,16 @@ export default function Sidebar({
       out.push({ kind: "sechead", key: "h-archived-conv", label: "已归档对话", count: conversationSections.archived.length });
       for (const c of conversationSections.archived) out.push({ kind: "conv", key: "c-" + c.id, conv: c });
     }
-    if (tasks.length) {
-      out.push({ kind: "sechead", key: "h-runs", label: "HARNESS 运行", count: tasks.length });
-      const sorted = [...tasks].sort((a, b) => (b.pinned ? 1 : 0) - (a.pinned ? 1 : 0) || activityTs(b) - activityTs(a));
-      const groups = new Map();
-      for (const t of sorted) {
-        const g = t.pinned ? "置顶" : groupOf(t);
-        if (!groups.has(g)) groups.set(g, []);
-        groups.get(g).push(t);
-      }
-      for (const g of ["置顶", "今天", "昨天", "本周", "更早"]) {
-        const list = groups.get(g);
-        if (!list?.length) continue;
-        out.push({ kind: "head", key: "h-" + g, label: g, count: list.length });
-        for (const t of list) out.push({ kind: "task", key: "t-" + t.id, task: t });
-      }
-    }
-    if (legacy.length) {
-      out.push({ kind: "sechead", key: "h-legacy", label: "旧管线任务", count: legacy.length });
-      for (const t of legacy) out.push({ kind: "task", key: "t-" + t.id, task: t, legacy: true });
-    }
     return out;
-  }, [tasks, legacy, conversationSections]);
+  }, [conversationSections]);
 
   const virt = useVirtualizer({
     count: flat.length,
     getScrollElement: () => scrollRef.current,
-    estimateSize: (i) => (flat[i].kind === "task" || flat[i].kind === "conv" ? ROW_H : HEAD_H),
+    estimateSize: (i) => (flat[i].kind === "conv" ? ROW_H : HEAD_H),
     overscan: 12,
     getItemKey: i => flat[i]?.key ?? i,
   });
-
-  const activeConv = convs.find((c) => String(c.id) === String(convId));
 
   return (
     <>
@@ -305,16 +244,13 @@ export default function Sidebar({
         </button>
       )}
 
-      {/* Session section: label + its two quiet actions, then the list. */}
+      {/* Conversation section: label + its two quiet actions, then the list. */}
       {!railCollapsed ? (
         <div className="group-head" style={{ paddingTop: 18 }}>
           会话
           <span className="group-actions">
             <Tooltip content="筛选">
               <IconButton size="1" aria-label="筛选" onClick={onFilter}><SlidersHorizontal size={12} /></IconButton>
-            </Tooltip>
-            <Tooltip content="新建任务（带目标）">
-              <IconButton size="1" aria-label="新建任务" onClick={newConversation}><FolderPlus size={12} /></IconButton>
             </Tooltip>
             <Tooltip content={convSelecting ? "退出多选" : "多选删除对话"}>
               <Button size="1" variant={convSelecting ? "solid" : "ghost"}
@@ -339,111 +275,21 @@ export default function Sidebar({
               position: "absolute", top: 0, left: 0, right: 0,
               transform: `translateY(${vi.start}px)`, height: vi.size,
             };
-            if (item.kind === "head" || item.kind === "sechead" || item.kind === "dirhead") {
+            if (item.kind === "sechead") {
               return (
-                <div key={item.key} style={style}
-                     className={"group-head" + (item.kind === "sechead" ? " group-head--section" : item.kind === "dirhead" ? " group-head--dir" : "")}
-                     title={item.title || undefined}>
+                <div key={item.key} style={style} className="group-head group-head--section">
                   <span className="group-head__label">{item.label}</span>
                   <span style={{ marginLeft: "auto", fontSize: 10, color: "var(--c-ink-4)" }}>{item.count}</span>
                 </div>
               );
             }
-            const t = item.task;
-            if (item.kind === "conv") {
-              const c = item.conv;
-              return <ConversationHistoryRow key={item.key} conversation={c} style={style}
-                active={String(c.id) === String(convId)} collapsed={railCollapsed}
-                time={relTime({ created_at: c.updated_at || c.created_at })} onPick={pickConv}
-                selecting={convSelecting} selected={selectedConvIds.has(Number(c.id))}
-                onToggleSelect={() => toggleSelectedConv(c.id)}
-                onChange={onConversationChange} onFork={branch => { onConversationFork?.(branch); setMobileOpen(false); }} />;
-            }
-            const active = String(t.id) === String(taskId);
-            const isHover = hover === t.id;
-            return (
-              <ContextMenu.Root key={item.key}>
-                <ContextMenu.Trigger>
-                  <div style={style}
-                       className={"row" + (active ? " active" : "")}
-                       title={t.name || t.goal || t.description || "task " + t.id}
-                       aria-label={railCollapsed ? (t.name || t.goal || t.description || "task " + t.id) : undefined}
-                       aria-current={active ? "page" : undefined}
-                       onMouseEnter={() => setHover(t.id)}
-                       onMouseLeave={() => setHover((h) => (h === t.id ? null : h))}
-                       onClick={() => pickTask(String(t.id))}
-                       role="button" tabIndex={0}
-                       onKeyDown={(e) => { if (e.target === e.currentTarget && (e.key === "Enter" || e.key === " ")) { e.preventDefault(); pickTask(String(t.id)); } }}>
-                    <span className="dot" style={{ color: statusColor(t.status) }} />
-                    {railCollapsed ? null : (
-                      <span className="row-title">{t.name || t.goal || t.description || "task " + t.id}</span>
-                    )}
-                    {railCollapsed ? null : (
-                      <span className="row-tail">
-                        {isHover || active ? (
-                          <DropdownMenu.Root>
-                            <DropdownMenu.Trigger>
-                              <IconButton size="1" aria-label="会话操作" onClick={(e) => e.stopPropagation()}>
-                                <MoreHorizontal size={13} />
-                              </IconButton>
-                            </DropdownMenu.Trigger>
-                            <DropdownMenu.Content align="end">
-                              <DropdownMenu.Item onSelect={() => pickTask(String(t.id))}>打开</DropdownMenu.Item>
-                              <DropdownMenu.Item onSelect={() => navigator.clipboard?.writeText(String(t.id))}>
-                                <Copy size={12} /> 复制 ID #{t.id}
-                              </DropdownMenu.Item>
-                              <DropdownMenu.Item onSelect={() => patchTask(t.id, { pinned: !t.pinned }).catch((e) => toast.error(e.message))}>
-                                <Pin size={12} /> {t.pinned ? "取消置顶" : "置顶"}
-                              </DropdownMenu.Item>
-                              <DropdownMenu.Item onSelect={() => { setRenaming(t); setNewName(t.name || ""); }}>
-                                <Pencil size={12} /> 重命名
-                              </DropdownMenu.Item>
-                              <DropdownMenu.Separator />
-                              <DropdownMenu.Item onSelect={() => authedFetch(`/api/tasks/${encodeURIComponent(t.id)}/archive`, { method: "POST", credentials: "include", headers: authHeaders() }).then((r) => assertOk(r, "归档失败")).then(() => onReload?.()).catch((e) => toast.error(e.message))}>
-                                <Archive size={12} /> 归档
-                              </DropdownMenu.Item>
-                              <DropdownMenu.Item color="red"
-                                                 onSelect={() => authedFetch(`/api/tasks/${encodeURIComponent(t.id)}`, { method: "DELETE", credentials: "include", headers: authHeaders() }).then((r) => assertOk(r, "删除失败")).then(() => onReload?.()).catch((e) => toast.error(e.message))}>
-                                删除
-                              </DropdownMenu.Item>
-                            </DropdownMenu.Content>
-                          </DropdownMenu.Root>
-                        ) : null}
-                        {(() => {
-                          const f = t.findings || {};
-                          const total = (f.critical || 0) + (f.high || 0) + (f.medium || 0) + (f.low || 0);
-                          if (!total) return null;
-                          return (
-                            <span className="row-time"
-                                  title={`发现 ${total} 条（严重 ${f.critical || 0} / 高 ${f.high || 0} / 中 ${f.medium || 0} / 低 ${f.low || 0}）`}
-                                  style={{ color: f.critical ? "var(--red-9)" : "var(--c-ink-4)" }}>
-                              发现 {total}
-                            </span>
-                          );
-                        })()}
-                        <span className="row-time">{relTime(t)}</span>
-                      </span>
-                    )}
-                  </div>
-                </ContextMenu.Trigger>
-                <ContextMenu.Content>
-                  <ContextMenu.Item onSelect={() => pickTask(String(t.id))}>打开</ContextMenu.Item>
-                  <ContextMenu.Item onSelect={() => navigator.clipboard?.writeText(String(t.id))}>复制 ID</ContextMenu.Item>
-                  <ContextMenu.Item onSelect={() => patchTask(t.id, { pinned: !t.pinned }).catch((e) => toast.error(e.message))}>
-                    {t.pinned ? "取消置顶" : "置顶"}
-                  </ContextMenu.Item>
-                  <ContextMenu.Item onSelect={() => { setRenaming(t); setNewName(t.name || ""); }}>重命名</ContextMenu.Item>
-                  <ContextMenu.Separator />
-                                  <ContextMenu.Item onSelect={() => authedFetch(`/api/tasks/${encodeURIComponent(t.id)}/archive`, { method: "POST", credentials: "include", headers: authHeaders() }).then((r) => assertOk(r, "归档失败")).then(() => onReload?.()).catch((e) => toast.error(e.message))}>
-                    归档
-                  </ContextMenu.Item>
-                  <ContextMenu.Item color="red"
-                                                   onSelect={() => authedFetch(`/api/tasks/${encodeURIComponent(t.id)}`, { method: "DELETE", credentials: "include", headers: authHeaders() }).then((r) => assertOk(r, "删除失败")).then(() => onReload?.()).catch((e) => toast.error(e.message))}>
-                    删除
-                  </ContextMenu.Item>
-                </ContextMenu.Content>
-              </ContextMenu.Root>
-            );
+            const c = item.conv;
+            return <ConversationHistoryRow key={item.key} conversation={c} style={style}
+              active={String(c.id) === String(convId)} collapsed={railCollapsed}
+              time={relTime({ created_at: c.updated_at || c.created_at })} onPick={pickConv}
+              selecting={convSelecting} selected={selectedConvIds.has(Number(c.id))}
+              onToggleSelect={() => toggleSelectedConv(c.id)}
+              onChange={onConversationChange} onFork={branch => { onConversationFork?.(branch); setMobileOpen(false); }} />;
           })}
         </div>
       </div>
@@ -505,22 +351,6 @@ export default function Sidebar({
         )}
       </div>
 
-      {/* Rename dialog */}
-      <Dialog.Root open={!!renaming} onOpenChange={(o) => !o && setRenaming(null)}>
-        <Dialog.Content>
-          <Dialog.Title>重命名会话</Dialog.Title>
-          <Dialog.Description>名称只影响列表里的显示。</Dialog.Description>
-          <TextField.Root value={newName} onChange={(e) => setNewName(e.target.value)} placeholder="例如：内网 8899 存活侦察" />
-          <Flex gap="2" mt="4" justify="end">
-            <Dialog.Close><Button variant="ghost">取消</Button></Dialog.Close>
-            <Button variant="solid" onClick={async () => {
-              try { await patchTask(renaming.id, { name: newName.trim() }); setRenaming(null); toast.success("已重命名"); }
-              catch (e) { toast.error(e.message); }
-            }}>保存</Button>
-          </Flex>
-        </Dialog.Content>
-      </Dialog.Root>
-
       {/* Approval queue */}
       <Dialog.Root open={notif} onOpenChange={setNotif}>
         <Dialog.Content>
@@ -565,7 +395,7 @@ export default function Sidebar({
           <Dialog.Description>单 agent 的渗透执行骨架：循环、状态、调度、留痕、干预、评测。</Dialog.Description>
           <Flex direction="column" gap="2">
             <Flex justify="between"><Text size="2" color="gray">版本</Text><Text size="2" className="mono">{version || "dev"}</Text></Flex>
-            <Flex justify="between"><Text size="2" color="gray">会话</Text><Text size="2" className="mono">{tasks.length}</Text></Flex>
+            <Flex justify="between"><Text size="2" color="gray">对话</Text><Text size="2" className="mono">{convs.length}</Text></Flex>
             <Flex justify="between"><Text size="2" color="gray">待审批</Text><Text size="2" className="mono">{pending.length}</Text></Flex>
           </Flex>
           <Separator style={{ margin: "14px 0" }} />

@@ -1,6 +1,6 @@
 /* ARTEX workspace design contract — docs/design/DESIGN.md is the source.
  * Mission: a calm paper workspace with clear, verifiable execution state.
- * Serif establishes hierarchy; sans carries reading; mono identifies commands.
+ * Latin serif establishes hierarchy; Chinese titles share the system sans stack.
  * Use one terracotta accent, warm neutral layers, 4px spacing and quiet borders.
  * Keep status colours semantic. Never use colour alone or clip controls to fit.
  * Motion only explains a change; respect prefers-reduced-motion.
@@ -77,8 +77,8 @@
   --c-status-bad: #ad3e35;
   --c-bubble: #eae6dc;
 
-  --font-serif: "Noto Serif", "Source Han Serif SC", Georgia, "Songti SC", "SimSun", serif;
-  --font-sans: "Nunito", -apple-system, BlinkMacSystemFont, "Segoe UI", "PingFang SC", "Hiragino Sans GB", "Microsoft YaHei", "Noto Sans SC", sans-serif;
+  --font-sans: "Nunito", -apple-system, BlinkMacSystemFont, "Segoe UI", "PingFang SC", "Hiragino Sans GB", "Microsoft YaHei UI", "Microsoft YaHei", "Noto Sans CJK SC", "Noto Sans SC", sans-serif;
+  --font-serif: Georgia, "Times New Roman", var(--font-sans);
   --font-mono: "JetBrains Mono", ui-monospace, "SF Mono", Consolas, "Liberation Mono", Menlo, monospace;
   --font-prose: var(--font-sans);
   --fs-caption: 12px;
@@ -102,10 +102,10 @@
   --s-4: 16px;
   --s-6: 24px;
   --s-8: 32px;
-  --w-sidebar: 280px;
+  --w-sidebar: 252px;
   --h-row: 36px;
   --pad-row: 12px;
-  --w-content: 780px;
+  --w-content: 720px;
   --w-panel: 340px;
   --w-panel-narrow: 300px;
 

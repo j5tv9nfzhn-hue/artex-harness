@@ -461,6 +461,34 @@ func pct(used, window int) float64 {
 func (s *Server) harnessWorkers(w http.ResponseWriter, r *http.Request) {
 	t, ok := s.m.Task(r.PathValue("id"))
 	if !ok {
+		// Conversations share this panel. Their Agent tool writes to the shared
+		// delegation registry under "conv-<id>", which is the authoritative list.
+		if id, err := strconv.ParseInt(r.PathValue("id"), 10, 64); err == nil {
+			if c, _ := s.m.pg.GetConversation(id); c != nil {
+				reg := s.conversationDelegationRegistry(id)
+				recs := reg.List()
+				idx := s.subagentIndexSession(s.convBusyKey(id))
+				rows := make([]delegationRow, 0, len(recs))
+				for _, rec := range recs {
+					state := string(rec.Status)
+					if state == string(delegation.StatusFailed) || state == string(delegation.StatusKilled) {
+						state = "error"
+					}
+					agentID := rec.AgentID
+					if agentID == "" {
+						agentID = matchSubagent(idx, rec.Prompt, rec.StartedAt)
+					}
+					rows = append(rows, delegationRow{
+						AgentType: rec.AgentType, Prompt: rec.Prompt, State: state,
+						Result: rec.Result, StartedAt: rec.StartedAt, DurationMS: rec.DurationMS,
+						AgentID: agentID, DelegationID: rec.ID, Background: rec.Background,
+						Live: rec.Live, LiveTool: rec.LiveTool, LiveKind: rec.LiveKind,
+					})
+				}
+				writeJSON(w, http.StatusOK, map[string]any{"delegations": rows})
+				return
+			}
+		}
 		writeErr(w, http.StatusNotFound, "task not found")
 		return
 	}
@@ -548,6 +576,7 @@ func (s *Server) harnessWorkers(w http.ResponseWriter, r *http.Request) {
 				rows[i].Background = rec.Background
 				rows[i].State = delegationState(rec.Status)
 				rows[i].DurationMS = rec.DurationMS
+				rows[i].Live, rows[i].LiveTool, rows[i].LiveKind = rec.Live, rec.LiveTool, rec.LiveKind
 				if rec.Result != "" {
 					rows[i].Result = rec.Result
 				}
@@ -562,6 +591,7 @@ func (s *Server) harnessWorkers(w http.ResponseWriter, r *http.Request) {
 					AgentType: rec.AgentType, Prompt: rec.Prompt, State: delegationState(rec.Status),
 					StartedAt: rec.StartedAt, DurationMS: rec.DurationMS, Result: rec.Result,
 					AgentID: rec.AgentID, DelegationID: rec.ID, Background: rec.Background,
+					Live: rec.Live, LiveTool: rec.LiveTool, LiveKind: rec.LiveKind,
 				})
 			}
 		}
@@ -708,4 +738,9 @@ type delegationRow struct {
 	// via /api/harness/delegations then falls back to activity pairing only.
 	DelegationID string `json:"delegation_id,omitempty"`
 	Background   bool   `json:"background,omitempty"`
+	// Live preview of a running child (registry-sourced), so the panel updates
+	// without a page refresh: current text/thinking and the tool in flight.
+	Live     string `json:"live,omitempty"`
+	LiveTool string `json:"live_tool,omitempty"`
+	LiveKind string `json:"live_kind,omitempty"`
 }

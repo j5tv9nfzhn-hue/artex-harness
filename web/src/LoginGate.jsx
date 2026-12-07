@@ -115,11 +115,8 @@ export default function LoginGate({ onAuthed }) {
 
           {state === "down" && (
             <Flex direction="column" gap="3">
-              <Text size="2" color="red">无法读取登录状态：{detail}</Text>
-              <Text size="1" color="gray">
-                服务端连不上数据库时不会谎称"尚未设置密码"（那会让下一步覆盖已有密码）。
-                请确认 PostgreSQL 可用后重试。
-              </Text>
+              <Text size="2" color="red" role="alert">登录服务暂时不可用{detail ? `（${detail}）` : ""}</Text>
+              <Text size="1" color="gray">请检查网络与服务状态后重试。</Text>
               <Button variant="soft" onClick={probe}>重试</Button>
             </Flex>
           )}
@@ -145,7 +142,7 @@ export default function LoginGate({ onAuthed }) {
                                   autoComplete="new-password"
                                   onChange={(e) => setConfirm(e.target.value)} aria-label="确认密码" />
                 )}
-                {err ? <Text size="1" color="red">{err}</Text> : null}
+                {err ? <Text size="1" color="red" role="alert">{err}</Text> : null}
                 <Button type="submit" variant="solid" disabled={busy}>
                   {busy ? "处理中…" : state === "init" ? "设置密码并进入" : "登录"}
                 </Button>

@@ -59,23 +59,29 @@ type Conversation struct {
 	Archived             bool       `json:"archived"`
 	ArchivedAt           *time.Time `json:"archived_at,omitempty"`
 	ParentConversationID *int64     `json:"parent_id,omitempty"`
-	CreatedAt            time.Time  `json:"created_at"`
-	UpdatedAt            time.Time  `json:"updated_at"`
+	// ThinkingType / ReasoningEffort are conversation-level overrides. Empty =
+	// follow the selected profile; the conversation, not a task, owns the depth.
+	ThinkingType    string    `json:"thinking_type,omitempty"`
+	ReasoningEffort string    `json:"reasoning_effort,omitempty"`
+	CreatedAt       time.Time `json:"created_at"`
+	UpdatedAt       time.Time `json:"updated_at"`
 }
 
 // ConversationPatch updates only the fields whose pointers are non-nil.
 type ConversationPatch struct {
-	Title    *string
-	Pinned   *bool
-	Archived *bool
+	Title           *string
+	Pinned          *bool
+	Archived        *bool
+	ThinkingType    *string
+	ReasoningEffort *string
 }
 
-const convCols = `id, agent_key, title, llm_profile_id, pinned_at, archived_at, parent_id, created_at, updated_at`
+const convCols = `id, agent_key, title, llm_profile_id, pinned_at, archived_at, parent_id, COALESCE(thinking_type,''), COALESCE(reasoning_effort,''), created_at, updated_at`
 
 func scanConv(row interface{ Scan(...any) error }) (Conversation, error) {
 	var c Conversation
 	var pinnedAt, archivedAt sql.NullTime
-	err := row.Scan(&c.ID, &c.AgentKey, &c.Title, &c.LLMProfileID, &pinnedAt, &archivedAt, &c.ParentConversationID, &c.CreatedAt, &c.UpdatedAt)
+	err := row.Scan(&c.ID, &c.AgentKey, &c.Title, &c.LLMProfileID, &pinnedAt, &archivedAt, &c.ParentConversationID, &c.ThinkingType, &c.ReasoningEffort, &c.CreatedAt, &c.UpdatedAt)
 	if pinnedAt.Valid {
 		c.Pinned = true
 		c.PinnedAt = &pinnedAt.Time
@@ -191,9 +197,15 @@ func (d *DB) UpdateConversation(id int64, patch ConversationPatch) (*Conversatio
 		WHEN $5::boolean IS NULL THEN archived_at
 		WHEN $5::boolean THEN COALESCE(archived_at, now())
 		ELSE NULL
-	END
+	END,
+	thinking_type = CASE WHEN $6::boolean THEN $7 ELSE thinking_type END,
+	reasoning_effort = CASE WHEN $8::boolean THEN $9 ELSE reasoning_effort END
 WHERE id=$1
-RETURNING `+convCols, id, patch.Title != nil, patch.Title, patch.Pinned, patch.Archived))
+RETURNING `+convCols, id,
+		patch.Title != nil, patch.Title,
+		patch.Pinned, patch.Archived,
+		patch.ThinkingType != nil, patch.ThinkingType,
+		patch.ReasoningEffort != nil, patch.ReasoningEffort))
 	if err == sql.ErrNoRows {
 		return nil, nil
 	}

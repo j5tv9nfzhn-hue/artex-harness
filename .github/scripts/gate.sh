@@ -3,7 +3,8 @@
 # 任何参数错误都在这里失败，避免把无效参数带进 plan / job 白烧机器时间。
 #
 # 输入（env）：EVENT REF INPUT_PLATFORM INPUT_TAG INPUT_REF SIGNING_KEY SHA RUN_NUMBER REPO
-# 输出（$GITHUB_OUTPUT）：release version tag platform build_ref signing
+#             SKIP_BUILD（提交信息含 [skip build]，且非 release 时跳过编译与汇总）
+# 输出（$GITHUB_OUTPUT）：release version tag platform build_ref signing build
 set -euo pipefail
 
 err()  { echo "::error::$*" >&2; exit 1; }
@@ -69,7 +70,16 @@ info "签名模式：${signing}"
 build_ref="${INPUT_REF:-}"
 [ -z "$build_ref" ] && build_ref="$REF"
 
+# ── 5. 是否跳过 CL 编译（frontend/backend 仍跑，只省掉交叉编译与汇总）──
+# 仅供"只改文档/只发提交不含二进制"的场景；显式 tag 发布永远不跳。
+build=true
+if [ "$release" != "true" ] && [ "${SKIP_BUILD:-}" = "true" ]; then
+  build=false
+  info "提交信息含 [skip build]：跳过 CL 编译与汇总（前后端门槛仍然执行）"
+fi
+
 {
+  echo "build=${build}"
   echo "release=${release}"
   echo "version=${version}"
   echo "tag=${tag}"

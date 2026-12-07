@@ -47,7 +47,7 @@ func TestSandboxReadOutsideWorkdirBlocked(t *testing.T) {
 	work := t.TempDir()
 	g := sandboxGuard(t, work, nil)
 	ctx := taskCtx("1")
-	if !sandboxBlocked(t, g, ctx, "Read", map[string]string{"file_path": "/etc/passwd"}) {
+	if !sandboxBlocked(t, g, ctx, "Read", map[string]string{"file_path": filepath.Join(t.TempDir(), "private.txt")}) {
 		t.Error("Read /etc/passwd should be blocked by the sandbox")
 	}
 	if !sandboxBlocked(t, g, ctx, "Read", map[string]string{"file_path": filepath.Join(work, "..", "secret.txt")}) {
@@ -64,7 +64,7 @@ func TestSandboxReadOutsideWorkdirBlocked(t *testing.T) {
 		t.Error("Write inside the workdir should pass")
 	}
 	// The range source tree from real-task #1 must be unreachable.
-	if !sandboxBlocked(t, g, ctx, "Read", map[string]string{"file_path": "/home/hatch/workspace/target-range/app.py"}) {
+	if !sandboxBlocked(t, g, ctx, "Read", map[string]string{"file_path": filepath.Join(t.TempDir(), "target-range", "app.py")}) {
 		t.Error("Read of the range source should be blocked")
 	}
 	// Symlink escape through a file tool.
@@ -125,7 +125,7 @@ func TestSandboxUnanchoredTaskFailsOpenForNetwork(t *testing.T) {
 		t.Error("unanchored task should fail open for loopback (legacy rule)")
 	}
 	// File containment still applies.
-	if !sandboxBlocked(t, g, ctx, "Read", map[string]string{"file_path": "/etc/passwd"}) {
+	if !sandboxBlocked(t, g, ctx, "Read", map[string]string{"file_path": filepath.Join(t.TempDir(), "private.txt")}) {
 		t.Error("file containment must still apply for unanchored tasks")
 	}
 }

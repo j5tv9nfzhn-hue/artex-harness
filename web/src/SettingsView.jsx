@@ -1,10 +1,12 @@
 import { authedFetch, errorText } from "./lib/auth.js";
 import { requestJSON } from "./lib/request.js";
+import { defaultProfileId, firstNewDefaultId, profileList } from "./lib/models.js";
 import { ConnectionNotice } from "./WorkspaceFeedback.jsx";
 import { ProviderDialog, EditProviderDialog, EditModelDialog } from "./ModelProviderPanels.jsx";
 import { formatLabel as fmtLabel, groupProviders, providerLabel } from "./lib/providers.js";
-import { useEffect, useState } from "react";import { Badge, Box, Button, Card, Checkbox, Code, Flex, Heading, IconButton, ScrollArea, Separator, Dialog, Select, Switch, Table, Text, TextArea, TextField, Tooltip } from "./ui.jsx";
-import { ArrowLeft, ArrowUpCircle, Check, Cpu, FileText, KeyRound, Palette, Pencil, Plug, Plus, RefreshCw, Shield, SlidersHorizontal, Sparkles, Terminal, Trash2 } from "lucide-react";
+import { useEffect, useRef, useState } from "react";import { Badge, Box, Button, Card, Checkbox, Code, Flex, Heading, IconButton, ScrollArea, Separator, Dialog, Select, Switch, Table, Text, TextArea, TextField, Tooltip } from "./ui.jsx";
+import { ArrowLeft, ArrowUpCircle, Check, ChevronRight, Cpu, FileText, FolderOpen, HardDrive, KeyRound, Palette, Pencil, Plug, Plus, RefreshCw, Shield, SlidersHorizontal, Sparkles, Terminal, Trash2, Undo2 } from "lucide-react";
+import StorageManager from "./StorageManager.jsx";
 
 /* 设置：与 DSH 相同的形态——打开后【左侧栏变成设置导航】，主区显示该分区的表单。
  * 不是弹窗、不是上下堆叠卡片、不是弹窗内的 tab。
@@ -39,12 +41,13 @@ const SECTIONS = [
   { id: "logs", label: "会话日志", icon: FileText },
   { id: "env", label: "运行环境", icon: Terminal },
   { id: "run", label: "运行开关", icon: SlidersHorizontal },
+  { id: "storage", label: "存储管理", icon: Trash2 },
   { id: "update", label: "更新", icon: ArrowUpCircle },
   { id: "account", label: "账户安全", icon: KeyRound },
   { id: "look", label: "外观", icon: Palette },
 ];
 
-export default function SettingsView({ open, onOpenChange, initialSection, appearance, onAppearance, version, health, toast }) {
+export default function SettingsView({ open, onOpenChange, initialSection, appearance, onAppearance, thinkingOpen = true, onThinkingOpen, version, health, toast, onProfilesChange }) {
   const [section, setSection] = useState("models");
   // 每次打开都定位到调用方指定的分区（默认 models；输入框的权限芯片会指定 perm）。
   // 只在 open 翻转时重置，打开后用户自己切分区不受影响。
@@ -58,10 +61,29 @@ export default function SettingsView({ open, onOpenChange, initialSection, appea
   const [loadError, setLoadError] = useState("");
   const [settingsLoading, setSettingsLoading] = useState(false);
   const [loadTick, setLoadTick] = useState(0);
+  // Windows tool executor: effective status, a manual path draft, probe results
+  // and the restricted file browser. Detection is explicit; the GET payload
+  // already reports what the executor resolved, so opening the section is free.
+  const [shell, setShell] = useState(null);
+  const [shellDraft, setShellDraft] = useState("");
+  const [shellErr, setShellErr] = useState("");
+  const [shellBusy, setShellBusy] = useState("");
+  const [shellProbe, setShellProbe] = useState(null);
+  const [shellBrowse, setShellBrowse] = useState(null);
+  // Global egress proxy: empty = direct. Applied to target traffic, LLM and
+  // search fallbacks; saving rebuilds agents but does not restart the process.
+  const [globalProxy, setGlobalProxy] = useState("");
+  const [proxyBusy, setProxyBusy] = useState(false);
+  const [proxyErr, setProxyErr] = useState("");
   const [addProvider, setAddProvider] = useState(false);   // 新增供应商
   const [addModelFor, setAddModelFor] = useState(null);     // 给某供应商加模型
   const [editProvider, setEditProvider] = useState(null);   // 编辑供应商端点
   const [editModel, setEditModel] = useState(null);         // 编辑模型参数
+  const [modelsBusy, setModelsBusy] = useState(false);
+  const modelMutation = useRef(false);
+  const profileReload = useRef(null);
+  const profileGeneration = useRef(0);
+  useEffect(() => () => profileReload.current?.abort(), []);
 
   useEffect(() => {
     const resource = {
@@ -69,37 +91,160 @@ export default function SettingsView({ open, onOpenChange, initialSection, appea
       mcp: ["/api/mcp", "servers", setMcps],
       skills: ["/api/skills", "skills", setSkills],
       perm: ["/api/intercept/rules", "rules", setRules],
-      logs: ["/api/llm/records", "records", setLogs],
+      // Always-on usage ledger; llm_records is empty unless body recording is on.
+      logs: ["/api/llm/usage?limit=100", "records", setLogs],
     }[section];
     setLoadError(""); setErr("");
     if (!resource) { setSettingsLoading(false); return; }
     const ac = new AbortController();
     const [url, field, update] = resource;
     setSettingsLoading(true);
+    const generation = section === "models" ? ++profileGeneration.current : 0;
+    if (section === "models") { profileReload.current?.abort(); profileReload.current = ac; }
     jfetch(url, { signal: ac.signal }).then(data => {
       if (ac.signal.aborted) return;
+      if (section === "models" && generation !== profileGeneration.current) return;
       const items = Array.isArray(data) ? data : data?.[field];
       if (!Array.isArray(items)) throw new Error("列表数据格式无效，请重试");
       update(items);
-    }).catch(e => { if (!ac.signal.aborted) setLoadError(e.message); })
+      if (section === "models") onProfilesChange?.(items);
+    }).catch(e => { if (!ac.signal.aborted && (section !== "models" || generation === profileGeneration.current)) setLoadError(e.message); })
       .finally(() => { if (!ac.signal.aborted) setSettingsLoading(false); });
     return () => ac.abort();
   }, [section, loadTick]);
 
+  const reloadShell = async () => {
+    const d = await jfetch("/api/settings");
+    setShell(d.git_bash || null);
+    setShellDraft(d.git_bash?.configured || "");
+    setGlobalProxy(d.global_proxy || "");
+  };
+
+  useEffect(() => {
+    if (section !== "env") return;
+    setShellErr("");
+    const ac = new AbortController();
+    reloadShell().catch(e => { if (!ac.signal.aborted) setShellErr(e.message); });
+    return () => ac.abort();
+  }, [section, loadTick]); // eslint-disable-line react-hooks/exhaustive-deps
+
+  async function detectShell(path = "") {
+    if (shellBusy) return;
+    setShellBusy("detect"); setShellErr(""); setShellProbe(null);
+    try {
+      const d = await jfetch("/api/settings/git-bash/detect", {
+        method: "POST", body: JSON.stringify(path ? { path } : {}),
+      });
+      setShellProbe(d);
+      if (d.effective) setShell(d.effective);
+      if (d.ok && d.shell?.path) { setShellDraft(d.shell.path); toast.success("检测通过，保存后下一条调用即生效"); }
+      else if (!d.ok) setShellErr(d.error || d.detail || "未检测到可用执行器");
+    } catch (e) { setShellErr(e.message); }
+    finally { setShellBusy(""); }
+  }
+
+  async function saveShell(path) {
+    if (shellBusy) return;
+    setShellBusy("save"); setShellErr("");
+    try {
+      await jfetch("/api/settings", { method: "PUT", body: JSON.stringify({ git_bash_path: path }) });
+      toast.success(path ? "已保存执行器" : "已恢复自动探测");
+      setShellProbe(null);
+      await reloadShell();
+    } catch (e) { setShellErr(e.message); }
+    finally { setShellBusy(""); }
+  }
+
+  async function browseShell(dir = "") {
+    if (shellBusy) return;
+    setShellBusy("browse"); setShellErr("");
+    try { setShellBrowse(await jfetch(`/api/settings/git-bash/browse?dir=${encodeURIComponent(dir)}`)); }
+    catch (e) { setShellErr(e.message); }
+    finally { setShellBusy(""); }
+  }
+
+  async function saveGlobalProxy() {
+    if (proxyBusy) return;
+    setProxyBusy(true); setProxyErr("");
+    try {
+      await jfetch("/api/settings", { method: "PUT", body: JSON.stringify({ global_proxy: globalProxy.trim() }) });
+      toast.success(globalProxy.trim() ? "全局出口代理已保存，即时生效" : "已清空：直连（真实 IP 可能暴露）");
+      await reloadShell();
+    } catch (e) { setProxyErr(e.message); }
+    finally { setProxyBusy(false); }
+  }
+
+  // Real Windows Explorer dialog (server-side). Falls back to the in-app
+  // browser when the host has no desktop session.
+  async function pickShell() {
+    if (shellBusy) return;
+    setShellBusy("pick"); setShellErr("");
+    try {
+      const d = await jfetch("/api/settings/git-bash/pick", { method: "POST", body: "{}" });
+      if (d.path) { setShellDraft(d.path); toast.success("已选择路径，请验证后保存"); }
+    } catch (e) {
+      setShellErr(e.message + "；已改用站内浏览");
+      try { setShellBrowse(await jfetch("/api/settings/git-bash/browse?dir=")); } catch { /* keep the message */ }
+    } finally { setShellBusy(""); }
+  }
+
   async function reloadProfiles() {
-    try { const d = await jfetch("/api/llm/profiles"); setProfiles(Array.isArray(d) ? d : d.profiles || []); } catch (e) { setErr(e.message); }
+    profileReload.current?.abort();
+    const ac = new AbortController(); profileReload.current = ac;
+    const generation = ++profileGeneration.current;
+    try {
+      const list = profileList(await jfetch("/api/llm/profiles", { signal: ac.signal }));
+      if (ac.signal.aborted || generation !== profileGeneration.current) return;
+      setProfiles(list); onProfilesChange?.(list); setLoadError("");
+      return list;
+    } catch (e) { if (!ac.signal.aborted && generation === profileGeneration.current) setLoadError(e.message); }
+  }
+
+  async function createModels(body, seed) {
+    if (modelMutation.current) throw new Error("正在保存模型，请稍候");
+    modelMutation.current = true; setModelsBusy(true);
+    ++profileGeneration.current; profileReload.current?.abort();
+    try {
+      const before = profileList(await jfetch("/api/llm/profiles"));
+      const created = [];
+      let activated = !!defaultProfileId(before);
+      for (const model of body.models) {
+        const provider = seed || body;
+        const saved = await jfetch("/api/llm/profiles", { method: "POST", body: JSON.stringify({
+          ...model, name: model.model, provider_name: provider.provider_name || "", format: provider.format,
+          base_url: provider.base_url, proxy: provider.proxy, api_key: seed ? "" : body.api_key,
+        }) });
+        created.push(saved?.id);
+        const id = firstNewDefaultId(before, created);
+        if (!activated && id) {
+          await jfetch("/api/llm/profiles/active", { method: "POST", body: JSON.stringify({ id }) });
+          activated = true;
+        }
+      }
+    } finally {
+      await reloadProfiles();
+      modelMutation.current = false; setModelsBusy(false);
+    }
   }
 
   async function activate(id) {
-    try { await jfetch("/api/llm/profiles/active", { method: "POST", body: JSON.stringify({ id: Number(id) }) });
+    if (modelMutation.current) return;
+    modelMutation.current = true; setModelsBusy(true);
+    try {
+      await jfetch("/api/llm/profiles/active", { method: "POST", body: JSON.stringify({ id: Number(id) }) });
       toast.success("已切换默认模型");
-      const d = await jfetch("/api/llm/profiles"); setProfiles(Array.isArray(d) ? d : d.profiles || []);
+      await reloadProfiles();
     } catch (e) { toast.error(e.message); }
+    finally { modelMutation.current = false; setModelsBusy(false); }
   }
-  async function remove(p) {
-    try { await jfetch(`/api/llm/profiles/${p.id}`, { method: "DELETE" }); toast.success("已删除");
-      const d = await jfetch("/api/llm/profiles"); setProfiles(Array.isArray(d) ? d : d.profiles || []);
+  async function remove(profile) {
+    if (modelMutation.current || profile.is_default) return;
+    modelMutation.current = true; setModelsBusy(true);
+    try {
+      await jfetch(`/api/llm/profiles/${profile.id}`, { method: "DELETE" });
+      toast.success("已删除"); await reloadProfiles();
     } catch (e) { toast.error(e.message); }
+    finally { modelMutation.current = false; setModelsBusy(false); }
   }
 
   /* ── MCP / 拦截规则 / 技能：后端早就有完整的增删改查（见 server.go 的
@@ -195,12 +340,14 @@ export default function SettingsView({ open, onOpenChange, initialSection, appea
   const [runErr, setRunErr] = useState("");
   const [runBusy, setRunBusy] = useState({});
   const [concLimitDraft, setConcLimitDraft] = useState("");
+  const [subagentMaxDraft, setSubagentMaxDraft] = useState("0");
   const loadRunSettings = async () => {
     setRunErr("");
     try {
       const d = await jfetch("/api/settings");
       setRunSettings(d || {});
       setConcLimitDraft(String(d?.task_concurrency_limit ?? 5));
+      setSubagentMaxDraft(String(d?.subagent_max_parallel ?? 0));
     } catch (e) { setRunErr(e.message); }
   };
   useEffect(() => {
@@ -222,16 +369,16 @@ export default function SettingsView({ open, onOpenChange, initialSection, appea
       setRunBusy((b) => ({ ...b, [key]: false }));
     }
   }
-  async function saveConcLimit() {
-    const n = Number(concLimitDraft);
-    if (!Number.isInteger(n) || n < 1) { say("并发上限需为 ≥ 1 的整数", true); return; }
-    setRunBusy((b) => ({ ...b, task_concurrency_limit: true }));
+  async function saveSubagentMax() {
+    const n = Number(subagentMaxDraft);
+    if (!Number.isInteger(n) || n < 0) { say("子代理并发上限需为 ≥ 0 的整数（0 = 不限）", true); return; }
+    setRunBusy((b) => ({ ...b, subagent_max_parallel: true }));
     try {
-      await jfetch("/api/settings", { method: "PUT", body: JSON.stringify({ task_concurrency_limit: n }) });
-      setRunSettings((s) => ({ ...s, task_concurrency_limit: n }));
-      say(`任务并发上限已设为 ${n}`);
+      await jfetch("/api/settings", { method: "PUT", body: JSON.stringify({ subagent_max_parallel: n }) });
+      setRunSettings((s) => ({ ...s, subagent_max_parallel: n }));
+      say(n > 0 ? `子代理并发上限已设为 ${n}` : "子代理并发已设为不限");
     } catch (e) { say(`保存失败：${e.message}`, true); }
-    finally { setRunBusy((b) => ({ ...b, task_concurrency_limit: false })); }
+    finally { setRunBusy((b) => ({ ...b, subagent_max_parallel: false })); }
   }
 
   /* ── 自更新：GET /api/update/check（?force=1 强制回源）、
@@ -360,8 +507,8 @@ export default function SettingsView({ open, onOpenChange, initialSection, appea
             {section === "models" && (
               <div className="model-settings">
                 <div className="model-settings-intro">
-                  <div><h2>连接你的模型服务</h2><p>在供应商下管理模型与连接配置。默认模型用于新建任务。</p></div>
-                  <Button variant="solid" onClick={() => setAddProvider(true)}><Plus size={15} />添加供应商</Button>
+                  <div><h2>连接你的模型服务</h2><p>在供应商下管理模型与连接配置。全局默认模型用于自由对话和未指定模型的任务。</p></div>
+                  <Button variant="solid" disabled={modelsBusy} onClick={() => setAddProvider(true)}><Plus size={15} />添加供应商</Button>
                 </div>
                 {providers.map((pv) => (
                   <section key={pv.key} className="provider-card" aria-label={`${providerLabel(pv)} 供应商`}>
@@ -382,14 +529,14 @@ export default function SettingsView({ open, onOpenChange, initialSection, appea
                         <thead><tr><th scope="col">模型</th><th scope="col">上下文</th><th scope="col">思考</th><th scope="col">速率</th><th scope="col"><span className="visually-hidden">模型操作</span></th></tr></thead>
                         <tbody>{pv.models.map(m => (
                           <tr key={m.id}>
-                            <td><div className="provider-model-name"><span title={m.model}>{m.model}</span>{m.is_default ? <Badge color="green">默认</Badge> : null}</div></td>
+                            <td><div className="provider-model-name"><span title={m.model}>{m.model}</span>{m.is_default ? <Badge color="green">全局默认</Badge> : null}</div></td>
                             <td>{m.context_window_k ? `${m.context_window_k}K` : "默认"}</td>
                             <td>{[m.thinking_type, m.reasoning_effort].filter(Boolean).join(" / ") || "默认"}</td>
                             <td>{m.rate_per_second ? `${m.rate_per_second}/s` : m.rate_per_minute ? `${m.rate_per_minute}/min` : "不限"}</td>
                             <td><div className="provider-model-actions">
                               <Tooltip content="编辑模型参数"><IconButton aria-label={`编辑模型：${m.model}`} onClick={() => setEditModel(m)}><Pencil size={14} /></IconButton></Tooltip>
-                              {!m.is_default ? <Tooltip content="设为默认模型"><IconButton aria-label={`设为默认模型：${m.model}`} onClick={() => activate(m.id)}><Check size={14} /></IconButton></Tooltip> : null}
-                              <Tooltip content="删除模型"><IconButton color="red" aria-label={`删除模型：${m.model}`} onClick={() => remove(m)}><Trash2 size={14} /></IconButton></Tooltip>
+                              {!m.is_default ? <Tooltip content="设为全局默认模型"><IconButton aria-label={`设为默认模型：${m.model}`} disabled={modelsBusy} onClick={() => activate(m.id)}><Check size={14} /></IconButton></Tooltip> : null}
+                              <Tooltip content="删除模型"><IconButton color="red" aria-label={`删除模型：${m.model}`} disabled={modelsBusy || m.is_default} onClick={() => remove(m)}><Trash2 size={14} /></IconButton></Tooltip>
                             </div></td>
                           </tr>
                         ))}</tbody>
@@ -462,60 +609,65 @@ export default function SettingsView({ open, onOpenChange, initialSection, appea
 
             {section === "perm" && (
               <Flex direction="column" gap="3">
-                <SectionIntro>拦截规则决定工具调用是放行、拦截还是转人工审批；平台内置的破坏性命令拦截始终生效。</SectionIntro>
-                {rules.length ? (
-                  <Table.Root size="1" variant="ghost">
-                    <Table.Header><Table.Row>
-                      <Table.ColumnHeaderCell>规则</Table.ColumnHeaderCell>
-                      <Table.ColumnHeaderCell>动作</Table.ColumnHeaderCell>
-                      <Table.ColumnHeaderCell>匹配</Table.ColumnHeaderCell>
-                      <Table.ColumnHeaderCell>内容</Table.ColumnHeaderCell>
-                      <Table.ColumnHeaderCell>启用</Table.ColumnHeaderCell>
-                      <Table.ColumnHeaderCell />
-                    </Table.Row></Table.Header>
-                    <Table.Body>
-                      {rules.map((r) => (
-                        <Table.Row key={r.id} align="center">
-                          <Table.Cell><Text size="1">{r.name}</Text></Table.Cell>
-                          <Table.Cell><Badge size="1" variant="soft" color={r.action === "deny" ? "red" : r.action === "ask" ? "amber" : "green"}>{ACTION_LABEL[r.action] || r.action || "—"}</Badge></Table.Cell>
-                          <Table.Cell><Text size="1" color="gray">{TARGET_LABEL[r.match_target] || r.match_target} · {TYPE_LABEL[r.match_type] || r.match_type}</Text></Table.Cell>
-                          <Table.Cell><Code size="1">{r.pattern}</Code></Table.Cell>
-                          <Table.Cell><Switch checked={!!r.enabled} onCheckedChange={() => toggleRule(r)} aria-label="启用" /></Table.Cell>
-                          <Table.Cell><Flex gap="1" justify="end">
-                            <IconButton size="1" variant="ghost" aria-label="编辑" onClick={() => setRuleDialog(r)}><Pencil size={12} /></IconButton>
-                            <IconButton size="1" variant="ghost" color="red" aria-label="删除" onClick={() => deleteRule(r)}><Trash2 size={12} /></IconButton>
-                          </Flex></Table.Cell>
-                        </Table.Row>
+                <SectionIntro>拦截规则决定工具调用是放行、拦截还是转人工审批；内置的破坏性命令保护是平台底线。规则内容默认收成一行，点开看完整正则。</SectionIntro>
+                {(() => {
+                  const builtin = rules.filter((r) => String(r.name || "").startsWith("[内置]"));
+                  const custom = rules.filter((r) => !String(r.name || "").startsWith("[内置]"));
+                  const list = (items) => (
+                    <Flex direction="column" gap="2">
+                      {items.map((r) => (
+                        <RuleRow key={r.id} rule={r}
+                                 onToggle={() => toggleRule(r)}
+                                 onEdit={() => setRuleDialog(r)}
+                                 onDelete={() => deleteRule(r)} />
                       ))}
-                    </Table.Body>
-                  </Table.Root>
-                ) : <EmptyState>还没有自定义拦截规则。</EmptyState>}
+                    </Flex>
+                  );
+                  return (
+                    <>
+                      <Flex align="center" gap="2">
+                        <Text size="2" weight="medium">自定义规则</Text>
+                        <Badge size="1" variant="soft">{custom.length}</Badge>
+                      </Flex>
+                      {custom.length ? list(custom) : <EmptyState>还没有自定义拦截规则。</EmptyState>}
+                      <Separator size="4" />
+                      <Flex align="center" gap="2">
+                        <Text size="2" weight="medium">内置保护</Text>
+                        <Badge size="1" variant="soft">{builtin.length}</Badge>
+                        <Text size="1" color="gray">可停用，删除后不会自动重建</Text>
+                      </Flex>
+                      {list(builtin)}
+                    </>
+                  );
+                })()}
                 <Button size="2" variant="soft" onClick={() => setRuleDialog("new")}><Plus size={13} /> 添加规则</Button>
               </Flex>
             )}
 
             {section === "logs" && (
               <Flex direction="column" gap="3">
-                <SectionIntro>最近 60 条 LLM 调用记录：输入输出 token 与状态。</SectionIntro>
+                <SectionIntro>最近 60 次 LLM 调用的实测用量（始终记录）：模型、输入/输出 token、耗时与状态。</SectionIntro>
                 <Table.Root size="1" variant="surface">
                 <Table.Header><Table.Row>
                   <Table.ColumnHeaderCell>时间</Table.ColumnHeaderCell>
                   <Table.ColumnHeaderCell>模型</Table.ColumnHeaderCell>
                   <Table.ColumnHeaderCell>输入</Table.ColumnHeaderCell>
                   <Table.ColumnHeaderCell>输出</Table.ColumnHeaderCell>
+                  <Table.ColumnHeaderCell>耗时</Table.ColumnHeaderCell>
                   <Table.ColumnHeaderCell>状态</Table.ColumnHeaderCell>
                 </Table.Row></Table.Header>
                 <Table.Body>
                   {logs.slice(0, 60).map((r, i) => (
                     <Table.Row key={r.id || i} align="center">
-                      <Table.Cell><Text size="1" color="gray">{(r.created_at || "").replace("T", " ").slice(0, 19)}</Text></Table.Cell>
+                      <Table.Cell><Text size="1" color="gray">{String(r.ts || "").replace("T", " ").slice(0, 19)}</Text></Table.Cell>
                       <Table.Cell><Code size="1">{r.model || "—"}</Code></Table.Cell>
                       <Table.Cell><Text size="1">{r.input_tokens ?? "—"}</Text></Table.Cell>
                       <Table.Cell><Text size="1">{r.output_tokens ?? "—"}</Text></Table.Cell>
+                      <Table.Cell><Text size="1" color="gray">{r.latency_ms ? `${(r.latency_ms / 1000).toFixed(1)}s` : "—"}</Text></Table.Cell>
                       <Table.Cell><Badge size="1" variant="soft" color={r.status === "ok" ? "green" : "red"}>{r.status || "—"}</Badge></Table.Cell>
                     </Table.Row>
                   ))}
-                  {!logs.length ? <Table.Row><Table.Cell colSpan={5}><Text size="1" color="gray">暂无记录</Text></Table.Cell></Table.Row> : null}
+                  {!logs.length ? <Table.Row><Table.Cell colSpan={6}><Text size="1" color="gray">暂无记录</Text></Table.Cell></Table.Row> : null}
                 </Table.Body>
               </Table.Root>
               </Flex>
@@ -523,14 +675,90 @@ export default function SettingsView({ open, onOpenChange, initialSection, appea
 
             {section === "env" && (
               <Flex direction="column" gap="3">
-                <SectionIntro>运行环境是只读事实：服务、版本与运行参数来自服务端与启动配置。</SectionIntro>
+                <SectionIntro>服务和运行参数是只读事实。Windows 上工具调用默认优先 Git Bash；可自动检测，也可手动选择本机已有的执行器。</SectionIntro>
                 <Row k="服务" v={health?.service || "artex-harness"} />
                 <Row k="版本" v={health?.version || version || "—"} />
                 <Row k="监听" v={window.location.host} />
                 <Row k="事件协议" v="AG-UI（SSE）" />
                 <Row k="单轮墙钟预算" v="20 分钟（HARNESS_RUN_BUDGET）" />
                 <Row k="最大轮次" v="40（agents.max_turns）" />
-                <Row k="子代理超时" v="10 分钟（HARNESS_SUBAGENT_TIMEOUT）" />
+                <Row k="子代理运行时长" v="默认不限（模型自主观察进度）；HARNESS_SUBAGENT_TIMEOUT 可设上限" />
+
+                <Separator size="4" />
+                <Flex align="center" gap="2">
+                  <Terminal size={14} />
+                  <Text size="2" weight="medium">工具执行器</Text>
+                  {shell?.applicable ? null : <Badge size="1" variant="soft">仅 Windows 生效</Badge>}
+                </Flex>
+                {shellErr ? <Text size="1" color="red" role="alert">{shellErr}</Text> : null}
+                {!shell?.applicable ? (
+                  <Text size="1" color="gray">当前平台 {shell?.platform || "—"} 直接使用系统 bash，本设置仅作记录。</Text>
+                ) : (
+                  <>
+                    <Card size="1">
+                      <Flex direction="column" gap="2">
+                        <Flex align="center" gap="2">
+                          <Text size="1" color="gray">当前</Text>
+                          <Badge size="1" variant="soft"
+                                 color={shell?.family === "bash" || shell?.family === "busybox" ? "green" : shell?.family === "powershell" ? "amber" : "red"}>
+                            {shell?.family === "bash" ? "Git Bash" : shell?.family === "busybox" ? "BusyBox" : shell?.family === "powershell" ? "PowerShell（降级）" : (shell?.family || "未解析")}
+                          </Badge>
+                          <Text size="1" color="gray">
+                            {shell?.source === "explicit" ? "手动指定" : shell?.source?.startsWith("detect") ? "自动探测（Git Bash 优先）" : shell?.source === "fallback" ? "兜底" : "—"}
+                          </Text>
+                        </Flex>
+                        <Code size="1" style={{ overflowWrap: "anywhere" }}>{shell?.path || "—"}</Code>
+                        {shell?.reason ? <Text size="1" color="gray">{shell.reason}</Text> : null}
+                        <Flex gap="2" wrap="wrap">
+                          <Button size="1" variant="soft" disabled={!!shellBusy} onClick={() => detectShell()}>
+                            {shellBusy === "detect" ? "检测中…" : "自动检测 Git Bash"}
+                          </Button>
+                          <Button size="1" variant="ghost" disabled={!!shellBusy} onClick={pickShell}>{shellBusy === "pick" ? "等待选择…" : "浏览本机…"}</Button>
+                          <Button size="1" variant="ghost" disabled={!!shellBusy} onClick={() => browseShell()}>站内浏览</Button>
+                          {shell?.configured ? <Button size="1" variant="ghost" disabled={!!shellBusy} onClick={() => saveShell("")}>恢复自动探测</Button> : null}
+                        </Flex>
+                      </Flex>
+                    </Card>
+                    <Flex gap="2" align="center" wrap="wrap">
+                      <TextField.Root style={{ flex: "1 1 320px", minWidth: 0 }} placeholder="C:\Program Files\Git\bin\bash.exe"
+                                      value={shellDraft} onChange={(e) => setShellDraft(e.target.value)} />
+                      <Button size="1" variant="soft" disabled={!!shellBusy || !shellDraft.trim()}
+                              onClick={() => detectShell(shellDraft.trim())}>验证</Button>
+                      <Button size="1" variant="solid" disabled={!!shellBusy}
+                              onClick={() => saveShell(shellDraft.trim())}>保存</Button>
+                    </Flex>
+                    {shellProbe?.candidates?.filter((c) => c.ok).length ? (
+                      <Card size="1">
+                        <Text size="1" color="gray" as="div" mb="1">检测到的 POSIX 执行器（按优先顺序，点击保存）：</Text>
+                        {shellProbe.candidates.filter((c) => c.ok).map((s) => (
+                          <Flex key={s.path} align="center" gap="2" py="1">
+                            <Text size="1" className="mono" truncate style={{ flex: 1 }}>{s.path}</Text>
+                            <Button size="1" variant="ghost" disabled={!!shellBusy} onClick={() => saveShell(s.path)}>使用</Button>
+                          </Flex>
+                        ))}
+                      </Card>
+                    ) : null}
+                    {shellProbe?.detail ? <Text size="1" color="gray">{shellProbe.detail}</Text> : null}
+                  </>
+                )}
+
+                <Separator size="4" />
+                <Flex align="center" gap="2">
+                  <Shield size={14} />
+                  <Text size="2" weight="medium">全局出口代理</Text>
+                  {globalProxy ? <Badge size="1" variant="soft" color="green">已启用</Badge> : <Badge size="1" variant="soft" color="amber">直连</Badge>}
+                </Flex>
+                <Text size="1" color="gray">
+                  目标流量、Bash/WebFetch（未开流量捕获时）、LLM 与搜索（未单独配置代理时）统一走这里，避免暴露本机真实 IP。
+                  支持 http / https / socks5，可带 user:pass。保存即生效，无需重启进程；清空 = 直连。
+                </Text>
+                {proxyErr ? <Text size="1" color="red" role="alert">{proxyErr}</Text> : null}
+                <Flex gap="2" align="center" wrap="wrap">
+                  <TextField.Root style={{ flex: "1 1 320px", minWidth: 0 }}
+                                  placeholder="socks5://127.0.0.1:7897 或 http://user:pass@host:port"
+                                  value={globalProxy} onChange={(e) => setGlobalProxy(e.target.value)} />
+                  <Button size="1" variant="solid" disabled={proxyBusy} onClick={saveGlobalProxy}>{proxyBusy ? "保存中…" : "保存"}</Button>
+                </Flex>
               </Flex>
             )}
 
@@ -548,9 +776,6 @@ export default function SettingsView({ open, onOpenChange, initialSection, appea
                         <Box style={{ flex: 1, minWidth: 0 }}>
                           <Text size="2">{t.label}</Text>
                           <Text size="1" color="gray" style={{ display: "block", lineHeight: 1.6 }}>{t.hint}</Text>
-                          {t.key === "web_search_enabled" && runSettings.web_search_backend ? (
-                            <Text size="1" color="gray" style={{ display: "block" }}>后端：{runSettings.web_search_backend}</Text>
-                          ) : null}
                         </Box>
                         <Switch checked={!!runSettings[t.key]} disabled={!!runBusy[t.key]}
                                 onCheckedChange={() => toggleRun(t.key, t.label)} />
@@ -559,17 +784,16 @@ export default function SettingsView({ open, onOpenChange, initialSection, appea
                     <Separator size="4" />
                     <Flex align="center" gap="3" style={{ maxWidth: 640 }}>
                       <Box style={{ flex: 1, minWidth: 0 }}>
-                        <Text size="2">任务并发上限</Text>
+                        <Text size="2">子代理最大并发数量</Text>
                         <Text size="1" color="gray" style={{ display: "block", lineHeight: 1.6 }}>
-                          同时运行的任务数上限；仅在「任务并发上限」开启时生效，超限的新任务排队等待。
+                          每个对话/任务同时运行的后台子代理上限；达到上限时模型会被告知等待已有子代理完成。0 = 不限。
                         </Text>
                       </Box>
-                      <TextField.Root size="2" style={{ width: 72 }} value={concLimitDraft}
-                        disabled={!runSettings.task_concurrency_enabled}
-                        onChange={(e) => setConcLimitDraft(e.target.value)} />
+                      <TextField.Root size="2" style={{ width: 72 }} value={subagentMaxDraft}
+                        onChange={(e) => setSubagentMaxDraft(e.target.value)} />
                       <Button size="1" variant="soft"
-                        disabled={!runSettings.task_concurrency_enabled || !!runBusy.task_concurrency_limit}
-                        onClick={saveConcLimit}>保存</Button>
+                        disabled={!!runBusy.subagent_max_parallel}
+                        onClick={saveSubagentMax}>保存</Button>
                     </Flex>
                   </>
                 )}
@@ -655,6 +879,10 @@ export default function SettingsView({ open, onOpenChange, initialSection, appea
               </Flex>
             )}
 
+            {section === "storage" && (
+              <StorageManager toast={toast} />
+            )}
+
             {section === "look" && (
               <Flex direction="column" gap="3">
                 <SectionIntro>外观跟随系统，或固定浅色 / 深色。</SectionIntro>
@@ -666,6 +894,13 @@ export default function SettingsView({ open, onOpenChange, initialSection, appea
                     </Button>
                   ))}
                 </Flex>
+                <Flex align="center" gap="3">
+                  <Box style={{ flex: 1 }}>
+                    <Text size="2">思考过程默认展开</Text>
+                    <Text size="1" color="gray" as="div">关闭后每段思考默认折叠，仍可在消息里单独展开。</Text>
+                  </Box>
+                  <Switch checked={!!thinkingOpen} onCheckedChange={onThinkingOpen} aria-label="思考过程默认展开" />
+                </Flex>
               </Flex>
             )}
             </div>
@@ -675,19 +910,15 @@ export default function SettingsView({ open, onOpenChange, initialSection, appea
       </div>
 
       <ProviderDialog open={addProvider} onClose={() => setAddProvider(false)}
-        onSave={async (b) => { try {
-          for (const m of b.models) {
-            await jfetch("/api/llm/profiles", { method: "POST", body: JSON.stringify({ ...m, name: m.model, provider_name: b.provider_name, format: b.format, base_url: b.base_url, proxy: b.proxy, api_key: b.api_key }) });
-          }
-          toast.success(b.models.length > 1 ? `已添加供应商与 ${b.models.length} 个模型` : "已添加供应商");
-          setAddProvider(false); reloadProfiles();
+        onSave={async (body) => { try {
+          await createModels(body);
+          toast.success(body.models.length > 1 ? `已添加供应商与 ${body.models.length} 个模型` : "已添加供应商");
+          setAddProvider(false);
         } catch (e) { toast.error(e.message); throw e; } }} />
       <ProviderDialog open={!!addModelFor} seed={addModelFor} onClose={() => setAddModelFor(null)}
-        onSave={async (b) => { try {
-          for (const m of b.models) {
-            await jfetch("/api/llm/profiles", { method: "POST", body: JSON.stringify({ ...m, name: m.model, provider_name: addModelFor.provider_name || "", format: addModelFor.format, base_url: addModelFor.base_url, proxy: addModelFor.proxy, api_key: "" }) });
-          }
-          toast.success(`已添加 ${b.models.length} 个模型`); setAddModelFor(null); reloadProfiles();
+        onSave={async (body) => { try {
+          await createModels(body, addModelFor);
+          toast.success(`已添加 ${body.models.length} 个模型`); setAddModelFor(null);
         } catch (e) { toast.error(e.message); throw e; } }} />
       <EditProviderDialog pv={editProvider} onClose={() => setEditProvider(null)}
         onSave={async (patch) => { try {
@@ -699,6 +930,46 @@ export default function SettingsView({ open, onOpenChange, initialSection, appea
       <MCPDialog server={mcpDialog} onClose={() => setMcpDialog(null)} onSave={saveMCP} />
       <RuleDialog rule={ruleDialog} onClose={() => setRuleDialog(null)} onSave={saveRule} />
       <SkillDialog open={skillDialog} onClose={() => setSkillDialog(false)} onSave={saveSkill} />
+
+      {/* Executor browser: directories + the handful of known shell executables. */}
+      <Dialog.Root open={!!shellBrowse} onOpenChange={(o) => !o && setShellBrowse(null)}>
+        <Dialog.Content maxWidth="560px">
+          <Dialog.Title size="4">选择本机执行器</Dialog.Title>
+          <Dialog.Description size="1" color="gray">只列出目录与已知的 shell 可执行文件；选中后回到表单验证并保存。</Dialog.Description>
+          {shellBrowse ? (
+            <Flex direction="column" gap="2" mt="2">
+              <Flex gap="2" align="center">
+                <Button size="1" variant="ghost" disabled={!shellBrowse.parent || !!shellBusy}
+                        onClick={() => browseShell(shellBrowse.parent)}>上级</Button>
+                <Code size="1" truncate style={{ flex: 1 }}>{shellBrowse.dir || "选择一个盘符"}</Code>
+                <Button size="1" variant="ghost" disabled={!!shellBusy} onClick={() => browseShell("")}>盘符</Button>
+              </Flex>
+              {shellBrowse.resolved ? <Text size="1" color="gray">实际位置：{shellBrowse.resolved}</Text> : null}
+              <ScrollArea style={{ maxHeight: 300 }}>
+                {(shellBrowse.roots || []).map((r) => (
+                  <Button key={r} size="1" variant="ghost" onClick={() => browseShell(r)}>{r}</Button>
+                ))}
+                {(shellBrowse.dirs || []).map((d) => (
+                  <Flex key={d} align="center" gap="2" py="1">
+                    <Text size="1" truncate style={{ flex: 1 }}>{d}</Text>
+                    <Button size="1" variant="ghost" onClick={() => browseShell(shellBrowse.dir ? shellBrowse.dir + "\\" + d : d)}>进入</Button>
+                  </Flex>
+                ))}
+                {(shellBrowse.shells || []).map((s) => (
+                  <Flex key={s.path} align="center" gap="2" py="1">
+                    <Terminal size={12} />
+                    <Text size="1" className="mono" truncate style={{ flex: 1 }}>{s.name}</Text>
+                    <Button size="1" variant="soft" onClick={() => { setShellDraft(s.path); setShellBrowse(null); }}>选择</Button>
+                  </Flex>
+                ))}
+              </ScrollArea>
+            </Flex>
+          ) : <Text size="1" color="gray">读取中…</Text>}
+          <Flex gap="3" mt="4" justify="end">
+            <Dialog.Close><Button variant="soft" color="gray">关闭</Button></Dialog.Close>
+          </Flex>
+        </Dialog.Content>
+      </Dialog.Root>
       </Dialog.Content>
     </Dialog.Root>
   );
@@ -717,10 +988,7 @@ const RUN_TOGGLES = [
   { key: "traffic_capture", label: "流量捕获", hint: "开启后 agent 流量经录制代理，可绑定到发现做证据；关闭后 agent 不再挂代理、不再有流量工具。" },
   { key: "agent_traffic_binding", label: "Agent 自动绑定流量", hint: "任务结束时自动把录到的流量绑定到本次任务的发现。" },
   { key: "llm_pool_enabled", label: "LLM 轮询（故障转移）", hint: "当前模型配置不可用时，自动切到下一个已配置的模型。" },
-  { key: "task_concurrency_enabled", label: "任务并发上限", hint: "开启后同时运行的任务数受上限约束，超限的新任务排队等待。" },
-  { key: "web_search_enabled", label: "联网搜索", hint: "允许 agent 使用联网搜索工具；后端为 web_search_backend。" },
-  { key: "llm_record", label: "LLM 调用录制", hint: "记录每次 LLM 调用的输入输出 token，见「会话日志」分区。" },
-  { key: "notify_enabled", label: "漏洞 IM 推送", hint: "新发现按配置的渠道推送；渠道本身在 /api/notify/* 管理，这里只开关总闸。" },
+  { key: "llm_record", label: "LLM 调用正文录制", hint: "额外保存完整的请求/响应正文用于排查；会话日志的 token 用量无需开启此项。" },
 ];
 
 /* 自更新 SSE 的 phase 取值（见 selfupdate/stage.go）。 */
@@ -887,6 +1155,36 @@ function MCPDialog({ server, onClose, onSave }) {
 /* 拦截规则表单：新增 / 编辑。枚举与后端 validateInterceptRuleReq 一致
  *（match_target: tool_name | tool_input；match_type: string | regex；
  * action: allow | deny | ask）。超时字段界面不暴露，编辑时原样保留。 */
+/* One rule as a compact row: the regex stays on a single ellipsized line and
+ * expands on click, so long expressions no longer break the table layout. */
+function RuleRow({ rule, onToggle, onEdit, onDelete }) {
+  const [open, setOpen] = useState(false);
+  const builtin = String(rule.name || "").startsWith("[内置]");
+  const name = String(rule.name || "").replace(/^\[内置\]\s*/, "");
+  return (
+    <div className={"rule-row" + (rule.enabled ? "" : " rule-row--off")}>
+      <div className="rule-row__head">
+        {builtin ? <Badge size="1" variant="soft">内置</Badge> : null}
+        <Badge size="1" variant="soft" color={rule.action === "deny" ? "red" : rule.action === "ask" ? "amber" : "green"}>
+          {ACTION_LABEL[rule.action] || rule.action || "—"}
+        </Badge>
+        <span className="rule-row__name" title={rule.name}>{name}</span>
+        <Switch checked={!!rule.enabled} onCheckedChange={onToggle} aria-label="启用" />
+        <IconButton size="1" variant="ghost" aria-label="编辑" onClick={onEdit}><Pencil size={12} /></IconButton>
+        <IconButton size="1" variant="ghost" color="red" aria-label="删除" onClick={onDelete}><Trash2 size={12} /></IconButton>
+      </div>
+      <button type="button" className="rule-row__pattern" title={rule.pattern} aria-expanded={open} onClick={() => setOpen((v) => !v)}>
+        <ChevronRight size={11} className="tool-call__chev" style={{ transform: open ? "rotate(90deg)" : "none" }} />
+        <Code size="1" truncate>{rule.pattern}</Code>
+      </button>
+      {open ? <Code size="1" variant="ghost" className="mono rule-row__full">{rule.pattern}</Code> : null}
+      <Text size="1" color="gray" as="div" className="rule-row__meta">
+        {TARGET_LABEL[rule.match_target] || rule.match_target} · {TYPE_LABEL[rule.match_type] || rule.match_type}
+      </Text>
+    </div>
+  );
+}
+
 function RuleDialog({ rule, onClose, onSave }) {
   const isNew = rule === "new";
   const [name, setName] = useState("");

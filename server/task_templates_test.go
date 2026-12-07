@@ -130,6 +130,27 @@ func TestConversationPatchReturnsPinState(t *testing.T) {
 		t.Fatalf("overlong conversation title status=%d body=%s", rec.Code, rec.Body.String())
 	}
 
+	// Reasoning depth belongs to the conversation itself (no task needed).
+	body, _ = json.Marshal(map[string]any{"reasoning_effort": "high"})
+	req = httptest.NewRequest(http.MethodPatch, fmt.Sprintf("/api/conversations/%d", conversation.ID), bytes.NewReader(body))
+	req.Header.Set("Authorization", "Bearer "+token)
+	rec = httptest.NewRecorder()
+	s.Handler().ServeHTTP(rec, req)
+	if rec.Code != http.StatusOK {
+		t.Fatalf("effort patch status=%d body=%s", rec.Code, rec.Body.String())
+	}
+	if got, _ := m.pg.GetConversation(conversation.ID); got == nil || got.ReasoningEffort != "high" {
+		t.Fatalf("reasoning effort was not persisted: %+v", got)
+	}
+	body, _ = json.Marshal(map[string]any{"reasoning_effort": "extreme"})
+	req = httptest.NewRequest(http.MethodPatch, fmt.Sprintf("/api/conversations/%d", conversation.ID), bytes.NewReader(body))
+	req.Header.Set("Authorization", "Bearer "+token)
+	rec = httptest.NewRecorder()
+	s.Handler().ServeHTTP(rec, req)
+	if rec.Code != http.StatusBadRequest {
+		t.Fatalf("invalid effort status=%d body=%s", rec.Code, rec.Body.String())
+	}
+
 	body, _ = json.Marshal(map[string]any{"title": strings.Repeat("x", maxConversationRequestBytes+1)})
 	req = httptest.NewRequest(http.MethodPatch, fmt.Sprintf("/api/conversations/%d", conversation.ID), bytes.NewReader(body))
 	req.Header.Set("Authorization", "Bearer "+token)

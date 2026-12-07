@@ -23,7 +23,9 @@
 │  server/         HTTP 层：路由、鉴权、DTO、SSE/AG-UI、引擎调度  │
 │  ├ engine.go       任务生命周期、并发闸门、LLM 调用计数         │
 │  ├ agui.go         活动流 → AG-UI 事件（since 续传 + 心跳）     │
-│  ├ conversations.go 对话（无 goal 的聊天）与任务（有 goal 的运行）│
+│  ├ conversations.go 对话轮次；conversation_turn/observe/workspace.go │
+│  │                 对话即任务：revision、轨迹/回放/检查点/工作台/存储 │
+│  ├ storage.go      本地数据目录占用与批量删除/垃圾桶/复制/移动  │
 │  └ harness_*.go    HARNESS 观测面：文件、预算、子代理、回放      │
 ├──────────────────────────────────────────────────────────────┤
 │  agent/          LLM 接入与运行编排（provider、提示词、压缩钩子）│
@@ -51,23 +53,20 @@
 | `docs/` | 设计与 ADR（`docs/adr/NNNN-*.md`） | 教程 |
 | `eval/ evidence/` | 评测与取证相关 | 运行时代码 |
 
-## 两条产品线，不要混
+## 产品面：对话即任务
 
-- **对话（conversation）**：`POST /api/conversations`，**没有 goal**，发第一条消息才开跑。
-  适合"聊两句"。
-- **运行（task）**：`POST /api/tasks`，**必须有 goal**，带目标判定、预算、子代理。
-  `harness_mode=true` 才是 HARNESS 的单 agent 对话式执行；`false` 是旧 ARTEX
-  planner/worker 模式，属于另一条产品线，控制台默认不展示。
+控制台当前只展示**对话**：`POST /api/conversations`，无 goal，发第一条消息才开跑；模型与推理深度属于该对话（`conversations.llm_profile_id / thinking_type / reasoning_effort`）。每轮开始时 `openConversationTurn` 分配 revision（`conversation_revisions`）并做会话目录快照，于是轨迹、回放、检查点对对话同样成立。子代理与漏洞上报也在对话侧接入（`Agent` 工具 / `report_finding`）。
 
-数据模型上两者是不同表（`conversations` / `tasks`），不要为了省事把对话塞进任务。
+历史 **task** 表与 planner/worker 管线仍在后端，仅为旧数据与部分观测面（findings、browser manager、AG-UI）服务，控制台默认不创建、不展示。两者仍是不同表（`conversations` / `tasks`），不要为了省事把对话塞进任务表。
 
 ## 数据流（一次发言）
 
 ```
 浏览器 POST /api/conversations/{id}/messages
-   → engine 起一轮 agent（norma）
-   → 每个事件写 activity（summary=首行索引，detail=完整正文）
-   → 前端轮询 ?since=N（对话）或订阅 /api/agui/agent（任务）
+   → openConversationTurn：分配 revision + 会话目录快照
+   → ChatAgent 起一轮 agent（norma），事件写 conversation_activities
+     （revision 标记，summary=首行索引，detail=完整正文）
+   → 前端轮询 /api/conversations/{id}/messages?since=N
 ```
 
 **关键约定**：`activity.summary` 只是 `firstLine(s, 200/400)` 的索引，**完整正文在

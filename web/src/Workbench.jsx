@@ -35,7 +35,7 @@ const TABS = [
   { key: "terminal", label: "终端", icon: SquareTerminal },
 ];
 
-export default function Workbench({ taskId, onClose, initialTab = "files" }) {
+export default function Workbench({ taskId, convId, onClose, initialTab = "files" }) {
   const [tab, setTab] = useState(initialTab);
   return (
     <div className="subpanel">
@@ -54,9 +54,9 @@ export default function Workbench({ taskId, onClose, initialTab = "files" }) {
           <IconButton size="1" variant="ghost" aria-label="关闭工作台" onClick={onClose}><X size={13} /></IconButton>
         </Tooltip>
       </Flex>
-      {tab === "files" ? <FilesPane taskId={taskId} /> : null}
-      {tab === "diff" ? <DiffPane taskId={taskId} /> : null}
-      {tab === "terminal" ? <TerminalPane taskId={taskId} /> : null}
+      {tab === "files" ? <FilesPane taskId={taskId} convId={convId} /> : null}
+      {tab === "diff" ? (convId ? <ConvDiffNote /> : <DiffPane taskId={taskId} />) : null}
+      {tab === "terminal" ? <TerminalPane taskId={taskId} convId={convId} /> : null}
     </div>
   );
 }
@@ -64,7 +64,11 @@ export default function Workbench({ taskId, onClose, initialTab = "files" }) {
 
 /* ── 文件树 ───────────────────────────────────────────────────────────── */
 
-function FilesPane({ taskId }) {
+function ConvDiffNote() {
+  return <Box px="3" py="3"><Text size="1" color="gray">对话使用自己的会话目录，没有任务基线；文件页会标出文件，但不提供 DIFF。历史任务仍在任务视图保留 DIFF。</Text></Box>;
+}
+
+function FilesPane({ taskId, convId }) {
   const [tree, setTree] = useState(null);
   const [err, setErr] = useState("");
   const [busy, setBusy] = useState(false);
@@ -74,24 +78,28 @@ function FilesPane({ taskId }) {
   const [fileBusy, setFileBusy] = useState(false);
 
   const load = useCallback(async () => {
-    if (!taskId) return;
+    if (!taskId && !convId) return;
     setBusy(true);
     try {
-      const d = await api(`/api/harness/files/${encodeURIComponent(taskId)}`);
+      const d = await api(taskId
+        ? `/api/harness/files/${encodeURIComponent(taskId)}`
+        : `/api/conversations/${encodeURIComponent(convId)}/files`);
       setTree(d); setErr("");
     } catch (e) { setErr(e.message); }
     finally { setBusy(false); }
-  }, [taskId]);
+  }, [taskId, convId]);
   useEffect(() => { setTree(null); setOpenPath(null); setFile(null); load(); }, [load]);
 
   const openFile = useCallback(async (path) => {
     setOpenPath(path); setFile(null); setFileErr(""); setFileBusy(true);
     try {
-      const d = await api(`/api/harness/file/${encodeURIComponent(taskId)}?path=${encodeURIComponent(path)}`);
+      const d = await api(taskId
+        ? `/api/harness/file/${encodeURIComponent(taskId)}?path=${encodeURIComponent(path)}`
+        : `/api/conversations/${encodeURIComponent(convId)}/file?path=${encodeURIComponent(path)}`);
       setFile(d);
     } catch (e) { setFileErr(e.message); }
     finally { setFileBusy(false); }
-  }, [taskId]);
+  }, [taskId, convId]);
 
   const rows = useMemo(() => {
     const list = tree?.files || [];
@@ -262,7 +270,7 @@ function DiffPane({ taskId }) {
 
 /* ── 终端 ─────────────────────────────────────────────────────────────── */
 
-function TerminalPane({ taskId }) {
+function TerminalPane({ taskId, convId }) {
   const [cmd, setCmd] = useState("");
   const [out, setOut] = useState(null);
   const [err, setErr] = useState("");
@@ -277,7 +285,9 @@ function TerminalPane({ taskId }) {
     if (!command) return;
     setBusy(true); setErr(""); setOut(null);
     try {
-      const d = await api(`/api/tasks/${encodeURIComponent(taskId)}/exec`, {
+      const d = await api(taskId
+        ? `/api/tasks/${encodeURIComponent(taskId)}/exec`
+        : `/api/conversations/${encodeURIComponent(convId)}/exec`, {
         method: "POST",
         headers: { "Content-Type": "application/json" },
         body: JSON.stringify({ command, inject, timeout_seconds: 60 }),
@@ -288,7 +298,7 @@ function TerminalPane({ taskId }) {
       if (d.injected) toast.success("输出已交给 agent");
     } catch (e) { setErr(e.message); }
     finally { setBusy(false); inputRef.current?.focus(); }
-  }, [cmd, inject, taskId]);
+  }, [cmd, inject, taskId, convId]);
 
   const onKey = (e) => {
     if (e.key === "Enter" && !e.shiftKey) { e.preventDefault(); run(); return; }

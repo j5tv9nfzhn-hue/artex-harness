@@ -1,6 +1,7 @@
 package db
 
 import (
+	"context"
 	"encoding/json"
 	"errors"
 	"fmt"
@@ -61,6 +62,47 @@ func TestDeleteFinding(t *testing.T) {
 // TestFindingsPageAndStats exercises ListFindingsPage (filter/sort/paging) and
 // FindingStats against the live dev PG. It tags its rows with a unique vulnclass
 // so assertions are isolated from any pre-existing data, and cleans up after.
+// TestRecordStandaloneFinding covers conversation-origin findings: no task or
+// exploration node, attributed by conversation_id, visible in the unassigned
+// bucket of the findings page.
+func TestRecordStandaloneFinding(t *testing.T) {
+	d, err := Open(testDSN(t))
+	if err != nil {
+		t.Skipf("postgres unavailable (%v) — skipping", err)
+	}
+	defer d.Close()
+	c, err := d.CreateConversation("harness", "standalone finding test", nil)
+	if err != nil {
+		t.Fatal(err)
+	}
+	t.Cleanup(func() { _ = d.DeleteConversation(c.ID) })
+
+	id, err := d.RecordStandaloneFinding(context.Background(), RecordFindingInput{
+		ConversationID: c.ID, VulnClass: "XSS", Name: "反射型 XSS", Severity: "high",
+		Summary: "q 参数未编码", Evidence: "curl ...", Worker: "harness",
+	})
+	if err != nil {
+		t.Fatal(err)
+	}
+	got, err := d.GetFinding(id)
+	if err != nil || got == nil {
+		t.Fatalf("GetFinding = %+v, %v", got, err)
+	}
+	if got.TaskID != nil || got.NodeID != nil {
+		t.Fatalf("standalone finding must have no task/node: %+v", got)
+	}
+	if got.ConversationID == nil || *got.ConversationID != c.ID {
+		t.Fatalf("conversation attribution = %v, want %d", got.ConversationID, c.ID)
+	}
+	_, total, err := d.ListFindingsPage(FindingFilter{TaskID: FindingUnassignedTask, Query: "反射型 XSS"}, 1, 20)
+	if err != nil || total < 1 {
+		t.Fatalf("unassigned page total = %d, %v", total, err)
+	}
+	if _, err := d.DeleteFinding(id); err != nil {
+		t.Fatal(err)
+	}
+}
+
 func TestFindingsPageAndStats(t *testing.T) {
 	d, err := Open(testDSN(t))
 	if err != nil {

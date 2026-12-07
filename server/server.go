@@ -13,9 +13,11 @@ import (
 	"os"
 	"path/filepath"
 	"regexp"
+	"sort"
 	"strconv"
 	"strings"
 	"sync"
+	"unicode/utf8"
 	"time"
 
 	"github.com/Autumn-27/artex/agent"
@@ -76,6 +78,16 @@ type Server struct {
 	// cleared alongside chatBusy under chatMu. Aborting a run does NOT touch the P3
 	// trigger queue — the drain goroutine simply proceeds to the next queued fire.
 	chatCancel map[string]context.CancelCauseFunc
+	// chatDraft is the live partial text of an in-flight turn (keyed by conv id),
+	// exposed by the message poll so the console can paint the answer before it is
+	// flushed to conversation_activities. Ephemeral: cleared when the turn ends, so
+	// it never duplicates the durable record. Guarded by chatMu.
+	chatDraft map[int64]convDraft
+	// convNotes queues conversation-subagent completion blocks while a turn is
+	// running. They are delivered as the next user message once the turn rests,
+	// so a background child never has to block the parent.
+	convNoteMu sync.Mutex
+	convNotes  map[int64][]string
 
 	// triggerQ buffers P3 trigger fires PER AGENT. A per-agent "pump" launches runs up
 	// to a concurrency limit derived from the agent's策略: serial → limit 1 (+ optional
@@ -197,6 +209,7 @@ func New(ctx context.Context, m *Manager, skillDir string, dataDir string, keyDi
 	s.engine.SetHarnessResolver(func(t *Task) (*agent.HarnessAgent, bool) {
 		return s.harnessAgentFor(t)
 	})
+	s.engine.harnessAdmission = s.acceptHarnessMessage
 	// Sprint 2: snapshot the workspace at the start of every turn so the console
 	// can offer "undo this turn". Best-effort; failures never stop a run.
 	s.wireCheckpoints()
@@ -363,7 +376,13 @@ func (s *Server) loadLLMConfig() (agent.Config, bool) {
 	if err != nil || p == nil {
 		return agent.Config{}, false
 	}
-	cfg := agent.ConfigFrom(p.Format, p.Model, p.BaseURL, p.APIKey, p.Proxy)
+	proxy := strings.TrimSpace(p.Proxy)
+	if proxy == "" {
+		// Global egress proxy is the fallback so a profile without its own proxy
+		// cannot silently leak the host's real IP.
+		proxy = s.m.GlobalProxy()
+	}
+	cfg := agent.ConfigFrom(p.Format, p.Model, p.BaseURL, p.APIKey, proxy)
 	cfg.RatePerSecond, cfg.RatePerMinute = p.RatePerSecond, p.RatePerMinute
 	cfg.ContextWindowK = p.ContextWindowK
 	cfg.ThinkingType = p.ThinkingType
@@ -514,6 +533,9 @@ func (s *Server) applyLLM(cfg agent.Config) error {
 	s.chatAgent.SetNonStreaming(nonStreamingResolver(cfg))
 	s.chatAgent.SetMaxTokens(maxTokensResolver(cfg))
 	s.chatAgent.SetNoaEnabled(s.m.NoaCompactionEnabled) // 实验功能:noa 上下文压缩(每 run 读)
+	s.chatAgent.SetDelegationNotifier(s.notifyConversationDelegation)
+	s.chatAgent.SetFindingReporter(s.recordConversationFinding)
+	s.chatAgent.SetMaxSubagents(s.m.SubagentMax)
 	s.llmProv = prov
 	s.llmCfg = cfg
 	s.llmOn = true
@@ -534,7 +556,13 @@ func (s *Server) loadProfileConfig(id int64) (agent.Config, bool) {
 	if err != nil || p == nil {
 		return agent.Config{}, false
 	}
-	cfg := agent.ConfigFrom(p.Format, p.Model, p.BaseURL, p.APIKey, p.Proxy)
+	proxy := strings.TrimSpace(p.Proxy)
+	if proxy == "" {
+		// Global egress proxy is the fallback so a profile without its own proxy
+		// cannot silently leak the host's real IP.
+		proxy = s.m.GlobalProxy()
+	}
+	cfg := agent.ConfigFrom(p.Format, p.Model, p.BaseURL, p.APIKey, proxy)
 	cfg.RatePerSecond, cfg.RatePerMinute = p.RatePerSecond, p.RatePerMinute
 	cfg.ContextWindowK = p.ContextWindowK
 	cfg.ThinkingType = p.ThinkingType
@@ -576,6 +604,41 @@ func (s *Server) resolveChatAgent(c *db.Conversation) *agent.ChatAgent {
 			ca = pa
 		}
 	}
+	return ca
+}
+
+// chatAgentForConversation resolves the runner for one turn and applies the
+// conversation's own thinking-depth override. The per-profile agent cache is
+// keyed by profile id alone, so a tuned provider is built per run (same approach
+// as taskLLMRuntime) rather than mutating the shared ChatAgent — two
+// conversations on one profile may run at different depths concurrently.
+func (s *Server) chatAgentForConversation(c *db.Conversation) *agent.ChatAgent {
+	base := s.resolveChatAgent(c)
+	if base == nil {
+		return nil
+	}
+	if c.ThinkingType == "" && c.ReasoningEffort == "" {
+		return base
+	}
+	eff := s.effectiveProfileForAgent(c.AgentKey, c.LLMProfileID)
+	if eff == nil {
+		return base // global env config has no profile id to tune
+	}
+	prov, cfg, ok := s.tunedProvider(*eff, c.ThinkingType, c.ReasoningEffort)
+	if !ok {
+		return base
+	}
+	tx := transcript.NewStore(filepath.Join(s.m.dir, "transcripts"))
+	ca := agent.NewChatAgent(s.poolForBinding(*eff, prov, cfg), cfg.Model, s.m.dir, tx, cfg.CompactionWindow())
+	ca.SetProxy(s.m.ProxyAddr(), s.m.ProxyCACert())
+	ca.SetWebSearch(s.m.WebSearchOpts())
+	ca.SetGuard(s.chatGuard())
+	ca.SetNonStreaming(nonStreamingResolver(cfg))
+	ca.SetMaxTokens(maxTokensResolver(cfg))
+	ca.SetNoaEnabled(s.m.NoaCompactionEnabled)
+	ca.SetDelegationNotifier(s.notifyConversationDelegation)
+	ca.SetFindingReporter(s.recordConversationFinding)
+	ca.SetMaxSubagents(s.m.SubagentMax)
 	return ca
 }
 
@@ -682,6 +745,9 @@ func (s *Server) chatAgentForProfile(id int64) *agent.ChatAgent {
 	ca.SetNonStreaming(nonStreamingResolver(cfg))
 	ca.SetMaxTokens(maxTokensResolver(cfg))
 	ca.SetNoaEnabled(s.m.NoaCompactionEnabled) // 实验功能:noa 上下文压缩(每 run 读)
+	ca.SetDelegationNotifier(s.notifyConversationDelegation)
+	ca.SetFindingReporter(s.recordConversationFinding)
+	ca.SetMaxSubagents(s.m.SubagentMax)
 	s.profMu.Lock()
 	if ex := s.profChatAgents[id]; ex != nil { // lost the race → keep the winner
 		ca = ex
@@ -842,6 +908,16 @@ func (s *Server) Handler() http.Handler {
 
 	// HARNESS 运行模式（docs/07）：一个任务一个会话 agent。
 	mux.HandleFunc("GET /api/harness/ready", s.harnessReady)
+	// Storage management: local data-directory occupancy + batch file actions.
+	mux.HandleFunc("GET /api/storage/list", s.storageList)
+	mux.HandleFunc("GET /api/storage/trash", s.trashList)
+	mux.HandleFunc("POST /api/storage/trash", s.storageTrash)
+	mux.HandleFunc("POST /api/storage/trash/restore", s.trashRestore)
+	mux.HandleFunc("POST /api/storage/trash/empty", s.trashEmpty)
+	mux.HandleFunc("POST /api/storage/delete", s.storageDelete)
+	mux.HandleFunc("POST /api/storage/copy", s.storageCopy)
+	mux.HandleFunc("POST /api/storage/move", s.storageMove)
+	mux.HandleFunc("POST /api/storage/pick-dir", s.storagePickDir)
 	mux.HandleFunc("POST /api/tasks/{id}/say", s.harnessSay)
 	mux.HandleFunc("PUT /api/tasks/{id}/harness-mode", s.harnessMode)
 	// 三栏工作区（P1）：文件树 / DIFF / 预算 / 委派
@@ -880,6 +956,8 @@ func (s *Server) Handler() http.Handler {
 	mux.HandleFunc("GET /api/commands", s.pgListCommands)
 	mux.HandleFunc("GET /api/commands/stats", s.pgToolStats) // 按工具聚合调用次数
 	mux.HandleFunc("GET /api/llm/records", s.pgListLLMRecords)
+	// Always-on usage ledger (the 会话日志 panel's real source).
+	mux.HandleFunc("GET /api/llm/usage", s.pgListLLMUsage)
 	mux.HandleFunc("DELETE /api/llm/records", s.pgDeleteLLMRecords)
 	mux.HandleFunc("GET /api/llm/records/tasks", s.pgLLMTasks)
 	mux.HandleFunc("GET /api/llm/records/by-model", s.pgTokenByModel) // 按模型聚合本任务 token 用量
@@ -916,6 +994,16 @@ func (s *Server) Handler() http.Handler {
 	mux.HandleFunc("POST /api/conversations/{id}/messages", s.pgSendConversationMessage)
 	mux.HandleFunc("POST /api/conversations/{id}/stop", s.pgStopConversation)
 	mux.HandleFunc("GET /api/conversations/{id}/messages/{seq}", s.pgConversationMsgDetail)
+	mux.HandleFunc("GET /api/conversations/{id}/files", s.conversationFiles)
+	mux.HandleFunc("GET /api/conversations/{id}/file", s.conversationFileRead)
+	mux.HandleFunc("POST /api/conversations/{id}/exec", s.conversationExec)
+	mux.HandleFunc("GET /api/conversations/{id}/search", s.conversationSearch)
+	mux.HandleFunc("GET /api/conversations/{id}/budget", s.conversationBudget)
+	mux.HandleFunc("GET /api/conversations/{id}/trajectory", s.conversationTrajectory)
+	mux.HandleFunc("GET /api/conversations/{id}/replay", s.conversationReplay)
+	mux.HandleFunc("GET /api/conversations/{id}/checkpoints", s.conversationCheckpoints)
+	mux.HandleFunc("GET /api/conversations/{id}/checkpoints/{rev}", s.conversationCheckpoints)
+	mux.HandleFunc("POST /api/conversations/{id}/checkpoints/{rev}/restore", s.conversationCheckpointRestore)
 	mux.HandleFunc("GET /api/agents", s.pgListAgents)
 	mux.HandleFunc("POST /api/agents", s.pgCreateAgent)
 	mux.HandleFunc("GET /api/agents/{key}", s.pgGetAgent)
@@ -945,6 +1033,7 @@ func (s *Server) Handler() http.Handler {
 	mux.HandleFunc("DELETE /api/tools/custom/{key}", s.pgDeleteCustomTool)
 	mux.HandleFunc("POST /api/settings/python/detect", s.pgDetectPython)
 	mux.HandleFunc("POST /api/settings/git-bash/detect", s.pgDetectGitBash)
+	mux.HandleFunc("POST /api/settings/git-bash/pick", s.gitBashPick)
 	mux.HandleFunc("GET /api/settings/git-bash/browse", s.gitBashBrowse)
 	mux.HandleFunc("POST /api/tools/{key}/reset", s.pgResetTool)
 
@@ -1397,6 +1486,17 @@ func (s *Server) createTask(w http.ResponseWriter, r *http.Request) {
 	var req createTaskReq
 	if err := json.NewDecoder(r.Body).Decode(&req); err != nil {
 		writeErr(w, 400, "bad json: "+err.Error())
+		return
+	}
+	// Goal 是授权的全部范围：空目标的任务无法界定"做什么/到哪停"，也就无法审计。
+	// 控制台表单已拦一次；这里再拦一次，因为 /api/tasks 也被 CLI 与脚本直接调用。
+	req.Goal = strings.TrimSpace(req.Goal)
+	if req.Goal == "" {
+		writeErr(w, 400, "目标不能为空：请写清本次要达成的结果")
+		return
+	}
+	if utf8.RuneCountInString(req.Goal) > db.MaxTaskTemplateTextRunes {
+		writeErr(w, 400, fmt.Sprintf("目标最多 %d 个字符", db.MaxTaskTemplateTextRunes))
 		return
 	}
 	if strings.TrimSpace(req.Description) == "" {
@@ -2613,10 +2713,38 @@ func (s *Server) tokenDailyStats(w http.ResponseWriter, r *http.Request) {
 		writeErr(w, 500, err.Error())
 		return
 	}
-	if buckets == nil {
-		buckets = []db.DailyTokenBucket{}
+	// Merge conversation usage so the heat grid reflects chat as well as tasks.
+	convBuckets, cerr := s.m.pg.ConvTokenDailyAll(days)
+	if cerr != nil {
+		log.Printf("[tokens] conversation daily aggregate: %v", cerr)
 	}
-	writeJSON(w, 200, buckets)
+	merged := map[string]*db.DailyTokenBucket{}
+	order := []string{}
+	add := func(b db.DailyTokenBucket) {
+		m, ok := merged[b.Day]
+		if !ok {
+			copied := b
+			copied.InputTokens, copied.OutputTokens, copied.CacheReadTokens = 0, 0, 0
+			m = &copied
+			merged[b.Day] = m
+			order = append(order, b.Day)
+		}
+		m.InputTokens += b.InputTokens
+		m.OutputTokens += b.OutputTokens
+		m.CacheReadTokens += b.CacheReadTokens
+	}
+	for _, b := range buckets {
+		add(b)
+	}
+	for _, b := range convBuckets {
+		add(b)
+	}
+	out := make([]db.DailyTokenBucket, 0, len(order))
+	for _, day := range order {
+		out = append(out, *merged[day])
+	}
+	sort.Slice(out, func(i, j int) bool { return out[i].Day < out[j].Day })
+	writeJSON(w, 200, out)
 }
 
 // conversationTokens returns per-conversation token summaries so the dashboard can
@@ -2980,6 +3108,7 @@ func (s *Server) settingsPayload() map[string]any {
 		"python_interpreter":    strings.TrimSpace(pyStored), // 用户/自动设的值(空=用运行时检测)
 		// 工具调用层的 shell 解析结果（Windows 上是否真的用上 Git Bash、降级到哪档）。
 		"git_bash":                 s.shellStatus(),
+		"subagent_max_parallel":    s.m.SubagentMax(),
 		"workers":                  s.m.Workers(), // 并发工作 agent 数(默认3)；对之后启动的任务生效
 		"task_concurrency_enabled": concOn,        // 任务并发上限开关(默认关)
 		"task_concurrency_limit":   concLimit,     // 同时运行任务上限(开启后默认5)
@@ -3056,6 +3185,7 @@ func (s *Server) putSettings(w http.ResponseWriter, r *http.Request) {
 		// 保存即生效：执行层每条命令重新解析，不需要重启或重建 agent。
 		GitBashPath *string `json:"git_bash_path"`
 		Workers     *int    `json:"workers"` // 并发工作 agent 数(>0)；对之后启动的任务生效
+		SubagentMax *int    `json:"subagent_max_parallel"` // 子代理并发上限(0=不限)；下一条派发即生效
 		// 任务并发上限:同时「运行中」的任务数上限。关闭=不限;开启后新建任务超限则排队,有空位自动启动。
 		ConcurrencyEnabled *bool `json:"task_concurrency_enabled"`
 		ConcurrencyLimit   *int  `json:"task_concurrency_limit"`
@@ -3130,6 +3260,12 @@ func (s *Server) putSettings(w http.ResponseWriter, r *http.Request) {
 	}
 	if req.Workers != nil {
 		if err := s.m.SetWorkers(*req.Workers); err != nil {
+			writeErr(w, 400, err.Error())
+			return
+		}
+	}
+	if req.SubagentMax != nil {
+		if err := s.m.SetSubagentMax(*req.SubagentMax); err != nil {
 			writeErr(w, 400, err.Error())
 			return
 		}

@@ -66,4 +66,17 @@ func TestConversationPinOrderingAndPatch(t *testing.T) {
 	if err != nil || first == nil || first.Pinned || first.PinnedAt != nil {
 		t.Fatalf("unpin first = %+v, %v", first, err)
 	}
+
+	// Conversation-level depth is the conversation's own state: setting it must
+	// not disturb title/pin/archive, and clearing it returns to "follow profile".
+	thinking, effort := "enabled", "high"
+	first, err = d.UpdateConversation(first.ID, ConversationPatch{ThinkingType: &thinking, ReasoningEffort: &effort})
+	if err != nil || first == nil || first.Title != newTitle || first.ThinkingType != thinking || first.ReasoningEffort != effort {
+		t.Fatalf("set conversation depth = %+v, %v", first, err)
+	}
+	empty := ""
+	first, err = d.UpdateConversation(first.ID, ConversationPatch{ReasoningEffort: &empty})
+	if err != nil || first == nil || first.ReasoningEffort != "" || first.ThinkingType != thinking || first.Title != newTitle {
+		t.Fatalf("clear conversation depth = %+v, %v", first, err)
+	}
 }

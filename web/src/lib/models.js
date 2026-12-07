@@ -1,0 +1,53 @@
+const profileNumber = value => {
+  const id = Number(value);
+  return Number.isSafeInteger(id) && id > 0 ? id : null;
+};
+
+export function profileList(data) {
+  const list = Array.isArray(data) ? data : data?.profiles ?? data?.items;
+  if (!Array.isArray(list)) throw new Error("模型列表格式无效，请重试");
+  return list;
+}
+
+export function defaultProfileId(profiles) {
+  const profile = profiles.find(p => p.is_default && profileNumber(p.id));
+  return profile ? String(profileNumber(profile.id)) : "";
+}
+
+/** A conversation owns its model choice; a stale pin falls back to the default. */
+export function conversationProfileId(conversation, profiles) {
+  const pinned = profileNumber(conversation?.llm_profile_id);
+  if (pinned && profiles.some(p => profileNumber(p.id) === pinned)) return String(pinned);
+  return defaultProfileId(profiles);
+}
+
+/** An explicit task chain must never silently display the global default. */
+export function taskProfileId(task, profiles) {
+  const available = new Set(profiles.map(p => profileNumber(p.id)).filter(Boolean));
+  const active = profileNumber(task?.active_llm_profile_id);
+  if (active && available.has(active)) return String(active);
+  if (task?.llm_failover_state === "chain_exhausted") return "";
+  const chain = Array.isArray(task?.llm_profile_ids) ? task.llm_profile_ids : [];
+  if (chain.length) {
+    const first = chain.map(profileNumber).find(id => available.has(id));
+    return first ? String(first) : "";
+  }
+  // A missing active profile is still an explicit task choice.
+  return active ? "" : defaultProfileId(profiles);
+}
+
+/** Preserve the task's valid fallback order while explicitly selecting a model. */
+export function taskModelChange(task, profiles, selected) {
+  const available = new Set(profiles.map(p => profileNumber(p.id)).filter(Boolean));
+  const id = profileNumber(selected);
+  if (!id || !available.has(id)) throw new Error("所选模型已不可用，请刷新模型列表");
+  const chain = [...new Set((Array.isArray(task?.llm_profile_ids) ? task.llm_profile_ids : [])
+    .map(profileNumber).filter(value => value && available.has(value)))];
+  if (!chain.includes(id)) chain.push(id);
+  return { llm_profile_ids: chain, active_llm_profile_id: id };
+}
+
+export function firstNewDefaultId(profiles, createdIds) {
+  if (defaultProfileId(profiles)) return null;
+  return createdIds.map(profileNumber).find(Boolean) || null;
+}

@@ -80,11 +80,11 @@ test("connection rollover resumes at the committed cursor without duplicates", a
 test("RUN_ERROR cancels the old reader before retry and repeated failures back off", async () => {
   let cancelled = 0;
   const h = feedHarness(async () => new Response(new ReadableStream({ start(c) {
-    c.enqueue(encoder.encode(frame({ type: "RUN_ERROR", message: "数据库暂时不可用" })));
+    c.enqueue(encoder.encode(frame({ type: "RUN_ERROR", message: "模型暂时不可用\n请重试" })));
   }, cancel() { cancelled++; } })));
   h.feed.start(); await settle();
   assert.equal(cancelled, 1);
-  assert.match(h.feed.getSnapshot().error, /数据库暂时不可用/);
+  assert.match(h.feed.getSnapshot().error, /模型暂时不可用/);
   assert.equal([...h.timers.values()][0].delay, 600);
   await h.next();
   assert.equal(cancelled, 2);
@@ -95,14 +95,14 @@ test("a stopped conversation ignores a late response and does not schedule a pol
   let resolve;
   const h = feedHarness(() => new Promise(r => { resolve = r; }), "conv");
   h.feed.start(); h.feed.stop();
-  resolve(Response.json({ items: [{ seq: 1, kind: "result", detail: "旧会话" }], cursor: 1 }));
+  resolve(Response.json({ items: [{ seq: 1, kind: "result", detail: "结果" }], cursor: 1 }));
   await settle();
   assert.equal(h.feed.getSnapshot().rows.length, 0);
   assert.equal(h.timers.size, 0);
 });
 test("manual retry restarts a conversation and retains committed history", async () => {
   const urls = [];
-  const h = feedHarness(async url => { urls.push(url); return Response.json({ items: [{ seq: 2, kind: "result", detail: "结果" }], cursor: 2, running: false }); }, "conv");
+  const h = feedHarness(async url => { urls.push(url); return Response.json({ items: [{ seq: 2, kind: "result", detail: "???" }], cursor: 2, running: false }); }, "conv");
   h.feed.start(); await settle();
   h.feed.retry(); await settle();
   assert.match(urls[1], /since=2/);
@@ -141,5 +141,58 @@ test("reconnect preserves a genuinely new step after the previous step ended", a
   });
   h.feed.start(); await settle(); h.feed.retry(); await settle();
   assert.deepEqual(h.feed.getSnapshot().rows.filter(row => row.type === "turn").map(row => row.label), ["round-1", "round-2"]);
+  h.feed.stop();
+});
+
+test("conversation running state follows the server across stop and idle polls", async () => {
+  let count = 0;
+  const h = feedHarness(async () => Response.json({ items: [], cursor: 0, running: ++count === 1 }), "conv");
+  assert.equal(h.feed.getSnapshot().running, null);
+  h.feed.start(); await settle();
+  assert.equal(h.feed.getSnapshot().running, true);
+  await h.next();
+  assert.equal(h.feed.getSnapshot().running, false);
+  assert.equal(h.feed.getSnapshot().live, "done");
+  h.feed.stop();
+});
+
+test("final error messages preserve status in both event and activity histories", () => {
+  const events = [{ type: "TEXT_MESSAGE_START", seq: 12, messageId: "m12", role: "assistant", status: "error" },
+    { type: "TEXT_MESSAGE_CONTENT", seq: 12, messageId: "m12", delta: "模型暂时不可用\n请重试" },
+    { type: "TEXT_MESSAGE_END", seq: 12, messageId: "m12" }];
+  const streamed = events.reduce(applyEvent, []);
+  assert.equal(streamed[0].isError, true);
+  assert.equal(streamed[0].text, "模型暂时不可用\n请重试");
+  const history = applyActivity([], { seq: 12, kind: "result", detail: streamed[0].text, is_error: true });
+  assert.equal(history[0].isError, true);
+  assert.equal(history[0].text, streamed[0].text);
+});
+
+test("conversation approval history preserves the addressing id and full input", () => {
+  const rows = applyActivity([], { seq: 3, kind: "intercept_request", summary: "index", detail: JSON.stringify({ pending_id: 27, tool: "Bash", input: { command: "echo approval" } }) });
+  assert.equal(rows[0].pendingId, 27);
+  assert.equal(rows[0].tool, "Bash");
+  assert.match(rows[0].input, /echo approval/);
+});
+
+test("conversation poll exposes the live draft and clears it when the turn ends", async () => {
+  let count = 0;
+  const fetcher = async () => Response.json(count++ === 0
+    ? { items: [], cursor: 0, running: true, draft: { kind: "text", text: "正在写" } }
+    : { items: [], cursor: 0, running: false, draft: { kind: "text", text: "" } });
+  const h = feedHarness(fetcher, "conv");
+  h.feed.start(); await settle();
+  assert.equal(h.feed.getSnapshot().draft.text, "正在写");
+  assert.equal(h.feed.getSnapshot().rows.length, 0, "preview must not become a transcript row");
+
+  await h.next();
+  assert.equal(h.feed.getSnapshot().draft, null, "empty draft clears");
+  h.feed.stop();
+});
+
+test("conversation poll without a draft field keeps draft null", async () => {
+  const h = feedHarness(async () => Response.json({ items: [], cursor: 0, running: false }), "conv");
+  h.feed.start(); await settle();
+  assert.equal(h.feed.getSnapshot().draft, null);
   h.feed.stop();
 });

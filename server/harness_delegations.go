@@ -33,6 +33,27 @@ func (s *Server) delegationOutputDir(taskID int64) string {
 	return filepath.Join(s.m.dir, "delegations", strconv.FormatInt(taskID, 10))
 }
 
+// conversationDelegationRegistry is the conversation-side registry: keyed by
+// "conv-<id>" and stored under delegations/conv-<id>, so it can never collide
+// with a task id that happens to share the number.
+func (s *Server) conversationDelegationRegistry(convID int64) *delegation.Registry {
+	key := s.convBusyKey(convID)
+	return delegation.Global.For(key, filepath.Join(s.m.dir, "delegations", key))
+}
+
+// registryForScope resolves either a task or a conversation id to its registry.
+func (s *Server) registryForScope(idStr string) (*delegation.Registry, bool) {
+	if t, ok := s.m.Task(idStr); ok {
+		return s.delegationRegistry(t.ID), true
+	}
+	if id, err := strconv.ParseInt(idStr, 10, 64); err == nil {
+		if c, _ := s.m.pg.GetConversation(id); c != nil {
+			return s.conversationDelegationRegistry(id), true
+		}
+	}
+	return nil, false
+}
+
 // settingDelegationRetentionHours is how long a finished background delegation's
 // isolated scratch directory is kept. 0 disables the sweep. The result body and
 // the registry record are kept regardless — only the directory goes.
@@ -77,12 +98,12 @@ func (s *Server) startDelegationGC(ctx context.Context) {
 }
 
 func (s *Server) harnessDelegationStop(w http.ResponseWriter, r *http.Request) {
-	t, ok := s.m.Task(r.PathValue("id"))
+	reg, ok := s.registryForScope(r.PathValue("id"))
 	if !ok {
-		writeErr(w, http.StatusNotFound, "task not found")
+		writeErr(w, http.StatusNotFound, "task or conversation not found")
 		return
 	}
-	killed := s.delegationRegistry(t.ID).Kill(r.PathValue("did"))
+	killed := reg.Kill(r.PathValue("did"))
 	if !killed {
 		writeErr(w, http.StatusBadRequest, "委派已结束或不存在")
 		return

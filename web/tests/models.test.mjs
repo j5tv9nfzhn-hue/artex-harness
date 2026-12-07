@@ -1,0 +1,58 @@
+import assert from "node:assert/strict";
+import test from "node:test";
+import { conversationProfileId, defaultProfileId, firstNewDefaultId, profileList, taskModelChange, taskProfileId } from "../src/lib/models.js";
+
+const profiles = [{ id: "1", is_default: true }, { id: "2" }, { id: 3 }];
+
+test("task active model wins over global default and chain order after refresh", () => {
+  const task = { active_llm_profile_id: "3", llm_profile_ids: [2, 3] };
+  assert.equal(taskProfileId(task, profiles), "3");
+  assert.equal(taskProfileId({ ...task, active_llm_profile_id: 2 }, profiles), "2");
+  assert.equal(taskProfileId(task, profiles.map(p => ({ ...p, is_default: p.id === "2" }))), "3");
+});
+
+test("missing active model uses the first valid task fallback, never an unrelated default", () => {
+  assert.equal(taskProfileId({ active_llm_profile_id: 99, llm_profile_ids: [99, "3", 2] }, profiles), "3");
+  assert.equal(taskProfileId({ llm_profile_ids: [99] }, profiles), "");
+  assert.equal(taskProfileId({ active_llm_profile_id: 99 }, profiles), "");
+  assert.equal(taskProfileId({ llm_failover_state: "chain_exhausted", llm_profile_ids: [2, 3] }, profiles), "");
+});
+
+test("unbound tasks follow the refreshed default without inventing a default", () => {
+  assert.equal(taskProfileId({}, profiles), "1");
+  const changed = profiles.map(p => ({ ...p, is_default: p.id === 3 }));
+  assert.equal(taskProfileId({}, changed), "3");
+  assert.equal(defaultProfileId([{ id: 2 }]), "");
+  assert.equal(taskProfileId({}, [{ id: 2 }]), "");
+});
+
+test("a conversation owns its model and falls back only when the pin is stale", () => {
+  assert.equal(conversationProfileId({ llm_profile_id: 3 }, profiles), "3");
+  assert.equal(conversationProfileId({ llm_profile_id: "2" }, profiles), "2");
+  assert.equal(conversationProfileId({ llm_profile_id: 99 }, profiles), "1");
+  assert.equal(conversationProfileId({}, profiles), "1");
+  assert.equal(conversationProfileId({ llm_profile_id: 2 }, [{ id: 9 }]), "");
+});
+
+test("model switch sends numeric chain and active id while preserving valid fallback order", () => {
+  const task = { llm_profile_ids: ["2", 99, 2, 3] };
+  assert.deepEqual(taskModelChange(task, profiles, "3"), { llm_profile_ids: [2, 3], active_llm_profile_id: 3 });
+  assert.deepEqual(taskModelChange(task, profiles, "1"), { llm_profile_ids: [2, 3, 1], active_llm_profile_id: 1 });
+  assert.deepEqual(task.llm_profile_ids, ["2", 99, 2, 3]);
+  assert.deepEqual(taskModelChange({}, profiles, "2"), { llm_profile_ids: [2], active_llm_profile_id: 2 });
+  for (const id of ["", "99", "2.5", "invalid"]) assert.throws(() => taskModelChange(task, profiles, id));
+});
+
+test("first setup activates the first newly created profile and keeps an existing default", () => {
+  assert.equal(firstNewDefaultId([{ id: 10 }], ["21", 22]), 21);
+  assert.equal(firstNewDefaultId([], [null, "21", 22]), 21);
+  assert.equal(firstNewDefaultId(profiles, [21, 22]), null);
+  assert.equal(firstNewDefaultId([], []), null);
+});
+
+test("model list accepts supported response shapes and rejects malformed data for retry", () => {
+  assert.equal(profileList(profiles), profiles);
+  assert.equal(profileList({ profiles }), profiles);
+  assert.equal(profileList({ items: profiles }), profiles);
+  for (const data of [null, {}, { profiles: "bad" }]) assert.throws(() => profileList(data));
+});

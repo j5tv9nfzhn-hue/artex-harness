@@ -51,6 +51,11 @@ Thumbs.db
 # 内嵌前端的单二进制产物
 /artex
 /artex-harness
+# 编译出的可执行文件与它们的临时/备份副本（Windows 的 .exe、.exe~ 等），绝不入库
+*.exe
+*.exe~
+/artex-harness.exe
+/artex-harness.exe~
 # 一键更新在可执行文件旁留下的中间产物（暂存件 / 备份 / 失败版本 / 升级标记）
 /artex.new
 /artex-harness.new

@@ -71,7 +71,8 @@ function findingKey(f) { return String(f.finding_id || f.id); }
 function taskLabel(f) {
   if (f.task_description) return f.task_description;
   if (f.task_id) return "任务 #" + f.task_id;
-  return "任务已删除";
+  if (f.conversation_id) return "对话 #" + f.conversation_id;
+  return "未关联任务";
 }
 
 // The export endpoint streams a file (Content-Disposition attachment).

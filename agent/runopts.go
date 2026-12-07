@@ -16,9 +16,25 @@ package agent
 
 import (
 	"github.com/Autumn-27/norma/agentcore"
+	"github.com/Autumn-27/norma/compaction"
 
 	actool "github.com/Autumn-27/norma/tool"
 )
+
+// TuneHarnessCompaction makes HARNESS-side conversations compact at 80% of the
+// effective window and keep going. The upstream ARTEX pipeline keeps its 70%
+// default; the env overrides still win when explicitly set.
+func TuneHarnessCompaction(c *compaction.Config) {
+	if c == nil {
+		return
+	}
+	if envRatio("HARNESS_COMPACT_AUTO_RATIO") == 0 {
+		c.AutoRatio = 0.8
+	}
+	if envRatio("HARNESS_COMPACT_MICRO_RATIO") == 0 && c.AutoRatio > 0.5 {
+		c.MicroRatio = 0.5
+	}
+}
 
 // ModelRunConfig is the shared subset of conversational runner settings.
 type ModelRunConfig struct {

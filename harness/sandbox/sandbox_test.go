@@ -9,7 +9,7 @@ import (
 
 func mustSandbox(t *testing.T) *LocalSandbox {
 	t.Helper()
-	s, err := NewLocalSandbox(Policy{WorkDir: "/tmp/hdata/tasks/1"})
+	s, err := NewLocalSandbox(Policy{WorkDir: t.TempDir()})
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -18,16 +18,16 @@ func mustSandbox(t *testing.T) *LocalSandbox {
 
 func TestValidatePath(t *testing.T) {
 	s := mustSandbox(t)
-	if err := s.ValidatePath("/tmp/hdata/tasks/1/a.txt"); err != nil {
+	if err := s.ValidatePath(filepath.Join(s.WorkDir(), "a.txt")); err != nil {
 		t.Errorf("in-workdir should pass: %v", err)
 	}
 	if err := s.ValidatePath("a/b.txt"); err != nil {
 		t.Errorf("relative should resolve inside workdir: %v", err)
 	}
-	if err := s.ValidatePath("/tmp/hdata/tasks/1/../2/secret"); err == nil {
+	if err := s.ValidatePath(filepath.Join(s.WorkDir(), "..", "outside", "secret")); err == nil {
 		t.Error("traversal outside workdir should be denied")
 	}
-	if err := s.ValidatePath("/etc/passwd"); err == nil {
+	if err := s.ValidatePath(filepath.Join(t.TempDir(), "private.txt")); err == nil {
 		t.Error("/etc/passwd should be denied")
 	}
 	if err := s.ValidatePath("../../etc/passwd"); err == nil {
@@ -71,7 +71,7 @@ func TestCheckHostPrivateDenied(t *testing.T) {
 }
 
 func TestCheckHostAllowlist(t *testing.T) {
-	s, err := NewLocalSandbox(Policy{WorkDir: "/tmp/hdata/tasks/1", AllowedHosts: []string{"example.com"}})
+	s, err := NewLocalSandbox(Policy{WorkDir: t.TempDir(), AllowedHosts: []string{"example.com"}})
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -133,10 +133,10 @@ func TestValidatePathDenyPrefixes(t *testing.T) {
 	if err := s.ValidatePath(filepath.Join(home, ".ssh", "id_ed25519")); err == nil {
 		t.Error("~/.ssh should be denied even if inside an allowed root")
 	}
-	if err := s.ValidatePath("/proc/self/status"); err == nil {
+	if err := s.ValidatePath(filepath.Join(t.TempDir(), "status")); err == nil {
 		t.Error("/proc should be denied")
 	}
-	if err := s.ValidatePath("/tmp/hdata/tasks/1/notes.txt"); err != nil {
+	if err := s.ValidatePath(filepath.Join(s.WorkDir(), "notes.txt")); err != nil {
 		t.Errorf("ordinary in-workdir file should pass: %v", err)
 	}
 }

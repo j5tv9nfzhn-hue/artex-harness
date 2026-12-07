@@ -1,8 +1,10 @@
 import { authedFetch, errorText } from "./lib/auth.js";
 import { useCallback, useEffect, useRef, useState } from "react";
+import Markdown from "react-markdown";
+import remarkGfm from "remark-gfm";
 import { Badge, Box, Button, Card, Code, Flex, IconButton, ScrollArea, Separator, Text, Tooltip } from "./ui.jsx";
 import { motion } from "motion/react";
-import { ArrowLeft, ChevronRight, Clock, Loader2, RefreshCw, Square, Users, X, XCircle } from "lucide-react";
+import { ArrowLeft, CheckCircle2, ChevronRight, Clock, Loader2, RefreshCw, Square, Users, Wrench, X, XCircle } from "lucide-react";
 import { toast } from "./toast.jsx";
 
 /* 子代理侧栏（对照 DSH packages/client/ui-subagent）：
@@ -49,7 +51,7 @@ const STATE = {
   error: { label: "失败", color: "red" },
 };
 
-const AGENT_LABEL = { recon: "侦察", verify: "验证" };
+const AGENT_LABEL = { recon: "侦察", verify: "验证", general: "通用", explore: "侦察" };
 
 export default function Subagents({ taskId, live, onClose }) {
   const [rows, setRows] = useState(null);       // null = 未加载
@@ -82,26 +84,41 @@ export default function Subagents({ taskId, live, onClose }) {
   useEffect(() => { setSel(null); setDetail(null); setDetailErr(""); }, [taskId]);
 
   // 有子代理在跑、或主事件流还在跑时轮询；都停下就不再打扰后端。
+  // 看明细时也继续刷新列表（不重置选中项），这样明细里的状态与实时预览能跟上。
   const anyRunning = (rows || []).some((r) => r.state === "running");
   useEffect(() => {
-    if (!taskId || sel) return; // 看明细时不刷新列表，避免选中项被顶掉
+    if (!taskId) return;
     if (!anyRunning && live !== "streaming" && live !== "connecting") return;
     const t = setInterval(() => load(true), anyRunning ? 2000 : 4000);
     return () => clearInterval(t);
-  }, [taskId, anyRunning, live, load, sel]);
+  }, [taskId, anyRunning, live, load]);
 
-  const openDetail = useCallback(async (row) => {
-    setSel(row); setDetail(null); setDetailErr(""); setDetailBusy(true);
+  const openDetail = useCallback(async (row, silent) => {
+    if (!row?.agent_id && !row?.delegation_id) { setSel(row); setDetail(null); return; }
+    if (!silent) { setSel(row); setDetail(null); setDetailErr(""); setDetailBusy(true); }
     try {
-      const d = await jget(`/api/harness/subagent/${encodeURIComponent(row.agent_id)}?task=${encodeURIComponent(taskId)}`);
+      // Live rows are read from the registry (no sidechain yet); finished rows
+      // read their sidechain transcript. Both accept the same endpoint.
+      const d = await jget(`/api/harness/subagent/${encodeURIComponent(row.agent_id || row.delegation_id)}?task=${encodeURIComponent(taskId)}&delegation=${encodeURIComponent(row.delegation_id || "")}`);
       if (!alive.current) return;
       setDetail(d);
     } catch (e) {
-      if (alive.current) setDetailErr(e.message || "无法加载子代理明细");
+      if (alive.current && !silent) setDetailErr(e.message || "无法加载子代理明细");
     } finally {
-      if (alive.current) setDetailBusy(false);
+      if (alive.current && !silent) setDetailBusy(false);
     }
   }, [taskId]);
+
+  // The list refreshes every 2s while a child runs; the DETAIL pane must too,
+  // or the operator has to refresh the browser to see progress. Poll the
+  // selected row silently while it is running.
+  useEffect(() => {
+    if (!sel) return;
+    const runningRow = (rows || []).find((r) => r.delegation_id && r.delegation_id === sel.delegation_id);
+    if (!runningRow || runningRow.state !== "running") return;
+    const t = setInterval(() => openDetail(runningRow, true), 1500);
+    return () => clearInterval(t);
+  }, [sel, rows, openDetail]);
 
   const total = (rows || []).length;
   const running = (rows || []).filter((r) => r.state === "running").length;
@@ -162,7 +179,8 @@ export default function Subagents({ taskId, live, onClose }) {
       <ScrollArea style={{ flex: 1, minHeight: 0 }}>
         <Box p="3">
           {sel ? (
-            <SubagentDetail row={sel} detail={detail} err={detailErr} busy={detailBusy} onRetry={() => openDetail(sel)} />
+            <SubagentDetail row={(rows || []).find((r) => r.delegation_id && r.delegation_id === sel.delegation_id) || sel}
+                            detail={detail} err={detailErr} busy={detailBusy} onRetry={() => openDetail(sel)} />
           ) : (
             <SubagentList
               rows={rows} err={err} busy={busy} onRetry={() => load(false)}
@@ -197,8 +215,8 @@ function SubagentList({ rows, err, busy, onRetry, onOpen, onStop }) {
         <Flex direction="column" gap="2">
           <Text size="1" weight="medium">暂无子智能体</Text>
           <Text size="1" color="gray" style={{ lineHeight: 1.6 }}>
-            HARNESS 没有 worker 池：派不派由模型自己判断。它判定某块工作能独立完成时，
-            才会调用 Agent 派一个侦察或验证子代理。
+            对话没有 worker 池：派不派由模型自己判断。它判定某块工作能独立完成时，
+            才会调用 Agent 派一个通用、侦察或验证子代理；后台子代理完成后会把通知送回对话。
           </Text>
           <Separator size="4" />
           <Text size="1" color="gray" style={{ lineHeight: 1.6 }}>
@@ -212,7 +230,7 @@ function SubagentList({ rows, err, busy, onRetry, onOpen, onStop }) {
           const st = STATE[r.state] || STATE.running;
           const clickable = !!r.agent_id;
           return (
-            <motion.div key={r.activity_id} initial={{ opacity: 0, y: 4 }} animate={{ opacity: 1, y: 0 }} transition={{ duration: 0.16 }}>
+            <motion.div key={r.delegation_id || ("act-" + r.activity_id)} initial={{ opacity: 0, y: 4 }} animate={{ opacity: 1, y: 0 }} transition={{ duration: 0.16 }}>
               <Card size="1" style={{ cursor: clickable ? "pointer" : "default" }}
                     onClick={clickable ? () => onOpen(r) : undefined}>
                 <Flex direction="column" gap="2">
@@ -253,6 +271,37 @@ function SubagentList({ rows, err, busy, onRetry, onOpen, onStop }) {
   );
 }
 
+/* A subagent's tool call uses the same folded idiom as the parent transcript:
+ * 28px bar, expand for input/output. Nothing is truncated while closed. */
+function SubagentToolStep({ s }) {
+  const [open, setOpen] = useState(false);
+  const preview = String(s.args || "").replace(/\s+/g, " ").trim();
+  return (
+    <div className={"tool-call" + (s.is_error ? " tool-call--error" : "")}>
+      <button type="button" className="tool-call__head" aria-expanded={open} onClick={() => setOpen((v) => !v)}>
+        <ChevronRight size={11} className="tool-call__chev" style={{ transform: open ? "rotate(90deg)" : "none" }} />
+        <Wrench size={11} color="var(--c-accent)" />
+        <Text size="1" weight="medium" className="tool-call__name">{s.tool}</Text>
+        {preview ? <Text size="1" color="gray" className="tool-call__arg mono">{preview}</Text> : null}
+        <Box style={{ marginLeft: "auto" }} />
+        {s.result !== undefined ? <CheckCircle2 size={11} color={s.is_error ? "var(--c-status-bad)" : "var(--c-status-ok)"} /> : <Badge size="1" variant="soft" color="amber">running</Badge>}
+      </button>
+      {open ? (
+        <div className="tool-call__body">
+          <Text size="1" color="gray">输入</Text>
+          <Code size="1" variant="ghost" className="mono">{s.args || "(无参数)"}</Code>
+          {s.result !== undefined ? (
+            <>
+              <Text size="1" color="gray">输出</Text>
+              <Code size="1" variant="ghost" color={s.is_error ? "red" : undefined} className="mono">{s.result || "(无输出)"}</Code>
+            </>
+          ) : null}
+        </div>
+      ) : null}
+    </div>
+  );
+}
+
 function SubagentDetail({ row, detail, err, busy, onRetry }) {
   const st = STATE[row.state] || STATE.running;
   const steps = (detail && detail.steps) || [];
@@ -288,7 +337,28 @@ function SubagentDetail({ row, detail, err, busy, onRetry }) {
         <Flex align="center" gap="2"><Loader2 size={13} className="spin" /><Text size="1" color="gray">正在读取子代理会话…</Text></Flex>
       ) : null}
 
-      {!busy && !err && detail && !steps.length ? (
+      {/* Live preview while the child runs: the same experience as the main
+       * transcript, so the operator does not have to refresh the page. */}
+      {row.state === "running" ? (
+        <Card size="1" style={{ borderColor: "var(--c-status-awaiting)" }}>
+          <Flex direction="column" gap="1">
+            <Flex align="center" gap="2">
+              <Loader2 size={12} className="spin" />
+              <Text size="1" weight="medium">实时</Text>
+              {row.live_tool ? <Badge size="1" variant="soft" color="amber">{row.live_tool}</Badge> : null}
+            </Flex>
+            {row.live ? (
+              <div className={"md " + (row.live_kind === "thinking" ? "thinking" : "")}>
+                <Markdown remarkPlugins={[remarkGfm]}>{row.live}</Markdown>
+              </div>
+            ) : (
+              <Text size="1" color="gray">{row.live_tool ? `正在执行 ${row.live_tool}…` : "等待子代理输出…"}</Text>
+            )}
+          </Flex>
+        </Card>
+      ) : null}
+
+      {!busy && !err && detail && !steps.length && row.state !== "running" ? (
         <Text size="1" color="gray">{detail.note || "这个子代理没有可显示的内容。"}</Text>
       ) : null}
 
@@ -300,29 +370,17 @@ function SubagentDetail({ row, detail, err, busy, onRetry }) {
             </Text>
             {s.ts ? <Text size="1" color="gray" style={{ opacity: 0.7 }}>{hhmmss(s.ts)}</Text> : null}
           </Flex>
-          {s.text ? (
+          {s.text ? (s.role === "user" ? (
             <Text size="1" style={{ lineHeight: 1.65, whiteSpace: "pre-wrap" }}>{s.text}</Text>
-          ) : null}
+          ) : (
+            <div className="md">
+              <Markdown remarkPlugins={[remarkGfm]}>{s.text}</Markdown>
+            </div>
+          )) : null}
           {s.thinking ? (
             <Text size="1" color="gray" style={{ lineHeight: 1.6, whiteSpace: "pre-wrap", fontStyle: "italic" }}>{s.thinking}</Text>
           ) : null}
-          {s.tool ? (
-            <Card size="1">
-              <Flex direction="column" gap="2">
-                <Text size="1" weight="medium">{s.tool}</Text>
-                {s.args ? <Code size="1" variant="ghost" className="mono" style={{ display: "block", maxHeight: 160, overflow: "auto" }}>{s.args}</Code> : null}
-                {s.result ? (
-                  <>
-                    <Separator size="4" />
-                    <Code size="1" variant="ghost" color={s.is_error ? "red" : undefined} className="mono"
-                          style={{ display: "block", maxHeight: 220, overflow: "auto", whiteSpace: "pre-wrap" }}>
-                      {s.result}
-                    </Code>
-                  </>
-                ) : null}
-              </Flex>
-            </Card>
-          ) : null}
+          {s.tool ? <SubagentToolStep s={s} /> : null}
           {!s.text && !s.thinking && !s.tool && s.result ? (
             <Code size="1" variant="ghost" className="mono" style={{ display: "block", maxHeight: 200, overflow: "auto" }}>{s.result}</Code>
           ) : null}

@@ -13,7 +13,9 @@ import (
 // only the dimensions needed to slice token spend (model / profile / task / agent),
 // never any prompt or response content.
 type LLMUsage struct {
-	TaskID        string `json:"task_id"`        // task registry id (matches llm_records.task_id)
+	ID            int64     `json:"id,omitempty"`
+	Ts            time.Time `json:"ts"`
+	TaskID        string    `json:"task_id"`        // task registry id (matches llm_records.task_id)
 	ExplorationID int64  `json:"exploration_id"` // exploration id parsed from the session (0 = unknown/non-task)
 	Worker        string `json:"worker"`         // agent lane: worker / planner / mainagent / goals
 	Model         string `json:"model"`
@@ -46,6 +48,35 @@ CREATE INDEX IF NOT EXISTS idx_llm_usage_task  ON llm_usage(task_id);
 CREATE INDEX IF NOT EXISTS idx_llm_usage_model ON llm_usage(task_id, model);
 CREATE INDEX IF NOT EXISTS idx_llm_usage_exp   ON llm_usage(exploration_id);
 `
+
+// ListLLMUsage returns the most recent metering rows (always-on ledger). This is
+// what the console's 会话日志 panel reads; llm_records is empty unless the heavy
+// body-recording toggle is on.
+func (d *DB) ListLLMUsage(limit int) ([]LLMUsage, error) {
+	if limit <= 0 || limit > 500 {
+		limit = 100
+	}
+	rows, err := d.Query(`
+SELECT id, ts, COALESCE(task_id,''), COALESCE(exploration_id,0), COALESCE(worker,''),
+       COALESCE(model,''), COALESCE(profile_name,''), COALESCE(latency_ms,0),
+       input_tokens, output_tokens, cache_read, cache_write, COALESCE(status,'')
+FROM llm_usage ORDER BY id DESC LIMIT $1`, limit)
+	if err != nil {
+		return nil, err
+	}
+	defer rows.Close()
+	out := []LLMUsage{}
+	for rows.Next() {
+		var u LLMUsage
+		if err := rows.Scan(&u.ID, &u.Ts, &u.TaskID, &u.ExplorationID, &u.Worker,
+			&u.Model, &u.ProfileName, &u.LatencyMs, &u.InputTokens, &u.OutputTokens,
+			&u.CacheRead, &u.CacheWrite, &u.Status); err != nil {
+			return nil, err
+		}
+		out = append(out, u)
+	}
+	return out, rows.Err()
+}
 
 // EnsureLLMUsageTable creates the llm_usage metering table if it does not exist.
 func (d *DB) EnsureLLMUsageTable() error {

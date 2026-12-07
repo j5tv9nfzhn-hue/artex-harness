@@ -18,7 +18,7 @@ export function applyEvent(rows, ev) {
     }
     case "TEXT_MESSAGE_START": {
       const i = lastIndex(rows, r => r.type === "msg" && r.msgId === ev.messageId);
-      return upsert(i, { type: "msg", key: key("m"), role: ev.role || "assistant", text: "", msgId: ev.messageId });
+      return upsert(i, { type: "msg", key: key("m"), role: ev.role || "assistant", text: "", msgId: ev.messageId, isError: ev.status === "error" });
     }
     case "TEXT_MESSAGE_CONTENT": {
       const i = lastIndex(rows, r => r.type === "msg" && r.msgId === ev.messageId);
@@ -60,7 +60,7 @@ export function applyActivity(rows, a) {
   const body = a.detail && String(a.detail).trim() ? a.detail : (a.summary || "");
   switch (a.kind) {
     case "text": case "result": case "user": case "thinking":
-      return [...rows, { type: "msg", key, role: a.kind === "user" ? "user" : a.kind === "thinking" ? "thinking" : "assistant", text: body }];
+      return [...rows, { type: "msg", key, role: a.kind === "user" ? "user" : a.kind === "thinking" ? "thinking" : "assistant", text: body, isError: !!a.is_error }];
     case "tool_use": return [...rows, { type: "tool", key, callId, name: a.tool || "工具", args: body, done: false }];
     case "tool_result": {
       const i = lastIndex(rows, r => r.type === "tool" && r.callId === callId);

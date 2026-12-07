@@ -22,7 +22,7 @@ const kindLabel = (k) => ({
   system: "系统", user: "用户", context: "上下文", assistant: "助手", tool: "工具",
 }[k] || k);
 
-export default function Trajectory({ taskId, onClose, onLocate }) {
+export default function Trajectory({ taskId, convId, onClose, onLocate }) {
   const [data, setData] = useState(null);
   const [err, setErr] = useState("");
   const [agent, setAgent] = useState("");
@@ -35,15 +35,18 @@ export default function Trajectory({ taskId, onClose, onLocate }) {
   const scrollerRef = (el) => { scroller.current = el; };
 
   const load = useCallback(async () => {
-    if (!taskId) { setData(null); return; }
+    if (!taskId && !convId) { setData(null); return; }
     setLoading(true); setErr("");
     try {
-      const u = `/api/harness/trajectory?task=${encodeURIComponent(taskId)}${agent ? "&agent=" + encodeURIComponent(agent) : ""}`;
+      // Conversations share the same trajectory surface, keyed by conversation.
+      const u = convId
+        ? `/api/conversations/${encodeURIComponent(convId)}/trajectory`
+        : `/api/harness/trajectory?task=${encodeURIComponent(taskId)}${agent ? "&agent=" + encodeURIComponent(agent) : ""}`;
       const d = await api(u);
       setData(d);
     } catch (e) { setErr(e.message); setData(null); }
     finally { setLoading(false); }
-  }, [taskId, agent]);
+  }, [taskId, convId, agent]);
   useEffect(() => { load(); }, [load]);
 
   const turns = data?.view?.turns || [];

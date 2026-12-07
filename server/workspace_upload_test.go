@@ -4,6 +4,7 @@ import (
 	"errors"
 	"os"
 	"path/filepath"
+	"runtime"
 	"strings"
 	"testing"
 )
@@ -81,7 +82,11 @@ func TestWriteFileAtomicReplacesCompletely(t *testing.T) {
 	if err != nil {
 		t.Fatal(err)
 	}
-	if info.Mode().Perm() != 0o644 {
+	if runtime.GOOS == "windows" {
+		if info.Mode().Perm()&0o200 == 0 {
+			t.Fatalf("replacement must remain writable: %v", info.Mode().Perm())
+		}
+	} else if info.Mode().Perm() != 0o644 {
 		t.Fatalf("permissions = %v, want 0644", info.Mode().Perm())
 	}
 	// A single file remains: no stray temp files next to it.

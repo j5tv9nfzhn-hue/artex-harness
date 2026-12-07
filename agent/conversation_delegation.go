@@ -1,0 +1,265 @@
+package agent
+
+// Conversation-side delegation: the generic ChatAgent gets the same Agent tool
+// semantics as the HARNESS task runtime, but keyed by the conversation instead
+// of a task. Background runs are detached from the parent turn, tracked in the
+// shared delegation registry, and delivered back as a <task-notification> so the
+// model can keep working on its own tasks while a subagent runs.
+
+import (
+	"context"
+	"encoding/json"
+	"fmt"
+	"log"
+	"os"
+	"path/filepath"
+	"strconv"
+	"strings"
+	"time"
+
+	"github.com/Autumn-27/artex/harness/delegation"
+	"github.com/Autumn-27/artex/llmpool"
+	"github.com/Autumn-27/norma/harness"
+	"github.com/Autumn-27/norma/llm"
+	acperm "github.com/Autumn-27/norma/permission"
+	"github.com/Autumn-27/norma/subagent"
+	actool "github.com/Autumn-27/norma/tool"
+	"github.com/Autumn-27/norma/transcript"
+)
+
+type conversationDelegation struct {
+	key    string // "conv-<id>" — registry key and output directory name
+	root   string // <data>/delegations
+	prov   llm.Provider
+	tx     *transcript.Store
+	hooks  harness.HookRunner
+	notify func(key, text string) bool
+	// maxSubagents caps simultaneously running delegations (0 = unlimited).
+	maxSubagents func() int
+}
+
+func (d *conversationDelegation) outputDir() string { return filepath.Join(d.root, d.key) }
+
+// conversationIDFromSession extracts the numeric id from "conv-<id>"; 0 when
+// the session is not a conversation (then findings carry no attribution).
+func conversationIDFromSession(sessionID string) int64 {
+	id, err := strconv.ParseInt(strings.TrimPrefix(strings.TrimSpace(sessionID), "conv-"), 10, 64)
+	if err != nil || id <= 0 {
+		return 0
+	}
+	return id
+}
+
+func (d *conversationDelegation) tool(base []actool.CoreTool) actool.CoreTool {
+	registry := actool.NewRegistry(base...)
+	cfg := subagent.Config{
+		Provider:    d.prov,
+		ParentTools: registry,
+		Transcript:  d.tx,
+		CanUseTool: func(context.Context, string, json.RawMessage, acperm.Context) acperm.Decision {
+			return acperm.Allowed()
+		},
+		// Same gate as the parent: subagents cannot bypass intercept rules.
+		Hooks:  d.hooks,
+		Agents: d.definitions(base),
+	}
+	inner := subagent.NewTool(cfg)
+	schema := inner.InputSchema()
+	if props, ok := schema["properties"].(map[string]any); ok {
+		props["run_in_background"] = map[string]any{
+			"type": "boolean", "description": "若为 true，立即返回委派 id，不阻塞当前轮次；完成后会以 task-notification 通知你。默认 false（等待结果）。",
+		}
+		props["description"] = map[string]any{
+			"type": "string", "description": "给这次委派起 5-10 词的短名，显示在活动面板里。",
+		}
+	}
+	return actool.Build(actool.Spec{
+		Name:        inner.Name(),
+		Description: inner.Description(),
+		Prompt:      inner.Prompt(),
+		Schema:      schema,
+		Permissions: func(context.Context, json.RawMessage, acperm.Context) acperm.Decision {
+			return acperm.Allowed()
+		},
+		Run: func(ctx context.Context, in json.RawMessage, tc *actool.ToolContext) (actool.Result, error) {
+			agentType, prompt, background, description := peekAgentInput(in)
+			if !shouldStartSubagent(ctx) {
+				return actool.Errorf("Error: 本轮已取消，未启动子代理 " + agentType), nil
+			}
+			if _, ok := cfg.Agents[agentType]; !ok {
+				return actool.Errorf("Error: unknown agent_type " + agentType), nil
+			}
+			reg := delegation.Global.For(d.key, d.outputDir())
+			cap := 0
+			if d.maxSubagents != nil {
+				cap = d.maxSubagents()
+			}
+			id, serr := reg.TryStart(agentType, prompt, description, tc.WorkingDir, background, time.Now(), cap)
+			if serr != nil {
+				return actool.Errorf("Error: " + serr.Error()), nil
+			}
+			if background {
+				d.startBackground(reg, id, cfg, agentType, prompt)
+				return actool.Text(fmt.Sprintf(
+					"后台子代理已启动：id=%s agent_type=%s。它会独立运行，完成后你会收到 <task-notification>；"+
+						"现在可以继续做别的事，不要反复轮询或 sleep 等待。", id, agentType)), nil
+			}
+			subCtx, cancel := subagentContext(transcript.WithSessionID(ctx, d.key))
+			defer cancel()
+			// Attach the live tap to BOTH paths so the console sees foreground
+			// children too. inner was built from cfg; rebuild with the tap.
+			cfg.OnEvent = liveAgentEvent(reg, id)
+			cfg.OnAgentID = func(aid string) { reg.SetAgentID(id, aid) }
+	cfg.WrapContext = subagentWrapContext
+			live := subagent.NewTool(cfg)
+			res, err := live.Call(subCtx, in, tc)
+			if err != nil && subCtx.Err() == context.DeadlineExceeded {
+				err = fmt.Errorf("子代理 %s 超时（%s）：%w", agentType, subagentTimeout(), err)
+			}
+			d.finish(reg, id, res, err, false)
+			return res, err
+		},
+	})
+}
+
+func (d *conversationDelegation) definitions(base []actool.CoreTool) map[string]subagent.Definition {
+	// Layer 1: never let a subagent delegate again or drive interactive tools.
+	deny := map[string]bool{
+		"Agent": true, "TaskOutput": true, "TaskStop": true, "TaskList": true, "Monitor": true,
+		"EnterPlanMode": true, "ExitPlanMode": true, "AskUserQuestion": true,
+	}
+	allow := func(names []string) []string {
+		keep := map[string]bool{}
+		for _, n := range names {
+			if !deny[n] {
+				keep[n] = true
+			}
+		}
+		for _, t := range base {
+			n := t.Name()
+			if strings.HasPrefix(n, "mcp__") && !deny[n] {
+				keep[n] = true
+			}
+		}
+		out := make([]string, 0, len(keep))
+		for n := range keep {
+			out = append(out, n)
+		}
+		return out
+	}
+	full := []string{}
+	for _, t := range base {
+		n := t.Name()
+		if n == "Delegate" { // not a real tool name; kept for clarity
+			continue
+		}
+		full = append(full, n)
+	}
+	return map[string]subagent.Definition{
+		"general": {
+			Description: "通用子代理：执行一块独立、边界清晰的工作并把结论带回父对话。",
+			Prompt: []string{
+				"你是父对话派出的通用子代理。只完成交给你的那一块工作，不要扩散范围。",
+				"需要写文件时写到给你的工作目录；完成后用几句话说明：做了什么、证据（命令与关键输出）、还剩什么没做。",
+			},
+			Tools: allow(full), MaxTurns: 0,
+		},
+		"explore": {
+			Description: "只读侦察子代理：读文件、找入口、核对可达性，不修改任何东西。",
+			Prompt: []string{
+				"你是只读侦察子代理。只做信息收集：入口、接口、指纹、参数、可达性。",
+				"不要写入、删除或修改目标；把证据（命令与输出摘要）带回来。",
+			},
+			Tools: allow([]string{"Bash", "Read", "LS", "Glob", "Grep"}), MaxTurns: 0,
+		},
+		"verify": {
+			Description: "验证子代理：对给定结论用独立路径复现，只回答成立/不成立及证据。",
+			Prompt: []string{
+				"你是验证子代理。任务是一个待验证的结论；用与原始路径不同的方法独立复现。",
+				"只回答：成立 / 不成立 / 无法确认，并给出命令与关键输出。",
+			},
+			Tools: allow([]string{"Bash", "Read", "Grep"}), MaxTurns: 0,
+		},
+	}
+}
+
+func (d *conversationDelegation) startBackground(reg *delegation.Registry, id string, cfg subagent.Config,
+	agentType, prompt string) {
+	// Sidechains are named from the context session id; background work has no
+	// parent context, so attach it explicitly or the detail view cannot find it.
+	// Unbounded by default; only an explicit HARNESS_SUBAGENT_TIMEOUT bounds it.
+	var bgCtx context.Context
+	var cancel context.CancelFunc
+	if t := subagentTimeout(); t > 0 {
+		bgCtx, cancel = context.WithTimeout(transcript.WithSessionID(context.Background(), d.key), t)
+	} else {
+		bgCtx, cancel = context.WithCancel(transcript.WithSessionID(context.Background(), d.key))
+	}
+	reg.AttachCancel(id, cancel)
+	cfg.OnEvent = liveAgentEvent(reg, id)
+	cfg.OnAgentID = func(aid string) { reg.SetAgentID(id, aid) }
+	cfg.WrapContext = subagentWrapContext
+	iso := filepath.Join(d.outputDir(), id)
+	_ = os.MkdirAll(iso, 0o755)
+	reg.SetWorkDir(id, iso)
+	go func() {
+		defer cancel()
+		text, err := subagent.Run(bgCtx, cfg, agentType, prompt, iso)
+		var res actool.Result
+		if err != nil {
+			res = actool.Errorf("Error: subagent failed: " + err.Error())
+		} else {
+			res = actool.Text(text)
+		}
+		d.finish(reg, id, res, err, true)
+		if entries, rerr := os.ReadDir(iso); rerr == nil && len(entries) == 0 {
+			_ = os.Remove(iso)
+		}
+	}()
+}
+
+func (d *conversationDelegation) finish(reg *delegation.Registry, id string, res actool.Result, err error,
+	background bool) {
+	body := "(无输出)"
+	if len(res.Content) > 0 {
+		body = res.Content[0].Text
+	}
+	status := delegation.StatusDone
+	if res.IsError || err != nil {
+		status = delegation.StatusFailed
+	}
+	refused := llmpool.Detect(llm.Message{Role: llm.RoleAssistant,
+		Content: []llm.ContentBlock{llm.TextBlock(body)}}).Refused
+	if refused {
+		log.Printf("[delegation] %s 子代理拒答（状态 %s 不变）", id, status)
+	}
+	if _, werr := reg.WriteOutput(id, body); werr != nil {
+		log.Printf("[delegation] %s 写结果文件失败: %v", id, werr)
+	}
+	reg.FinishWithRefused(id, status, body, errText(err), refused)
+	if background {
+		notes := reg.PeekNotifications()
+		if len(notes) == 0 {
+			return
+		}
+		var b strings.Builder
+		for i, n := range notes {
+			if i > 0 {
+				b.WriteString("\n")
+			}
+			b.WriteString(n.String())
+		}
+		if d.notify == nil || d.notify(d.key, b.String()) {
+			reg.DrainNotifications()
+		}
+	}
+}
+
+// convSubagentSpec explains the Agent capability in the conversation system
+// prompt. It is appended only when the tool is actually wired.
+func convSubagentSpec() string {
+	return "\n\n**子代理**：独立且会产生大量中间输出的工作，用 `Agent` 工具（agent_type：" +
+		"`general` 通用、`explore` 只读侦察、`verify` 验证）。" +
+		"传 `run_in_background:true` 会立即返回委派 id，你可以继续做自己的事；完成后会收到 <task-notification>，" +
+		"不要用 sleep 或轮询等待。前台调用会等到子代理结束再返回。子代理不能再派子代理。"
+}

@@ -6,6 +6,7 @@ import (
 	"encoding/json"
 	"net/http"
 	"net/http/httptest"
+	"net/url"
 	"os"
 	"os/exec"
 	"path/filepath"
@@ -176,9 +177,9 @@ func TestGitBashDetect(t *testing.T) {
 		t.Errorf("applicable=%v 与平台不符", applicable)
 	}
 
-	bashPath, err := exec.LookPath("bash")
-	if err != nil {
-		t.Skip("no bash on this host")
+	bashPath := actool.CurrentShell().Path
+	if bashPath == "" {
+		t.Skip("no shell available on this host")
 	}
 
 	// 手动路径实测：真 bash 应通过并带出版本行。
@@ -240,7 +241,7 @@ func TestGitBashBrowseIsWindowsOnlyAndPathGuarded(t *testing.T) {
 	}
 	// 相对路径与 .. 越界都要拒绝。
 	for _, bad := range []string{"Git/bin", `C:\Program Files\..\..\Windows`} {
-		code, _ := do(http.MethodGet, "/api/settings/git-bash/browse?dir="+bad, nil)
+		code, _ := do(http.MethodGet, "/api/settings/git-bash/browse?dir="+url.QueryEscape(bad), nil)
 		if code == 200 {
 			t.Errorf("不应接受 dir=%q", bad)
 		}

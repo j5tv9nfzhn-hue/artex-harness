@@ -3,6 +3,7 @@ package agent
 import (
 	"context"
 	"strings"
+	"sync"
 	"time"
 	"unicode/utf8"
 
@@ -13,6 +14,9 @@ import (
 	"github.com/Autumn-27/norma/harness"
 	"github.com/Autumn-27/norma/llm"
 )
+
+// previewInterval is how often a streaming host gets a partial-text callback.
+const previewInterval = 120 * time.Millisecond
 
 // captureRun drives one agent turn-to-completion over Session.Prompt and emits a
 // coalesced ActivityRecord per execution step (tool_use / tool_result / text /
@@ -26,15 +30,29 @@ import (
 // contiguous run is coalesced into a single record so the trace shows whole
 // messages, not dozens of fragments.
 func captureRun(ctx context.Context, opts agentcore.Options, input string, emit func(db.Activity)) (string, harness.TerminalReason, error) {
+	return captureRunStream(ctx, opts, input, emit, nil)
+}
+
+// captureRunStream is captureRun plus a throttled partial-text callback: onDelta
+// receives the text buffered so far for the kind being streamed. It lets a host
+// paint the answer while it is still arriving. Nothing extra is persisted — the
+// callback only feeds an ephemeral preview — so the final record stays the single
+// durable copy of the message (no duplicate bubbles on reload).
+func captureRunStream(ctx context.Context, opts agentcore.Options, input string, emit func(db.Activity), onDelta func(kind, text string)) (string, harness.TerminalReason, error) {
 	s := agentcore.NewSession(opts)
 	defer s.Close() // release the session's background-task manager (temp dir + processes)
-	return captureRunSession(ctx, s, input, emit)
+	return captureRunSessionStream(ctx, s, input, emit, onDelta)
 }
 
 // captureRunSession is captureRun over an existing session, so a caller can run
 // multiple prompts on the SAME conversation (e.g. a settlement round that reuses
 // the worker's accumulated context after the main run hit max_turns).
 func captureRunSession(ctx context.Context, s *agentcore.Session, input string, emit func(db.Activity)) (string, harness.TerminalReason, error) {
+	return captureRunSessionStream(ctx, s, input, emit, nil)
+}
+
+// captureRunSessionStream is captureRunSession with the onDelta preview hook.
+func captureRunSessionStream(ctx context.Context, s *agentcore.Session, input string, emit func(db.Activity), onDelta func(kind, text string)) (string, harness.TerminalReason, error) {
 	ctx, auditTrace := intercept.WithTrace(ctx, input, approvalHistory(s.Messages()))
 	defer auditTrace.Finish()
 	var reason harness.TerminalReason
@@ -48,16 +66,24 @@ func captureRunSession(ctx context.Context, s *agentcore.Session, input string, 
 	}
 	toolNames := map[string]string{} // tool_use id -> name, to label results
 
+	// tbuf/tkind are touched by the prompt loop and by the preview ticker below.
+	var tmu sync.Mutex
 	var tbuf strings.Builder
 	var tkind string
 	flush := func() {
+		tmu.Lock()
 		if tbuf.Len() == 0 {
+			tmu.Unlock()
 			return
 		}
 		s := strings.TrimSpace(tbuf.String())
 		k := tkind
 		tbuf.Reset()
 		tkind = ""
+		tmu.Unlock()
+		if onDelta != nil {
+			onDelta(k, "") // the durable record supersedes the preview
+		}
 		if s != "" {
 			rec(db.Activity{Kind: k, Summary: firstLine(s, 200), Detail: s})
 		}
@@ -66,11 +92,39 @@ func captureRunSession(ctx context.Context, s *agentcore.Session, input string, 
 		if text == "" {
 			return
 		}
-		if tkind != "" && tkind != kind {
+		tmu.Lock()
+		needsFlush := tkind != "" && tkind != kind
+		tmu.Unlock()
+		if needsFlush {
 			flush()
 		}
+		tmu.Lock()
 		tkind = kind
 		tbuf.WriteString(text)
+		tmu.Unlock()
+	}
+	// Paint partial text ~8x/s. Cheap: the callback only updates an in-memory
+	// preview for the open session; the transcript is still written on flush.
+	if onDelta != nil {
+		pump := time.NewTicker(previewInterval)
+		defer pump.Stop()
+		done := make(chan struct{})
+		defer close(done)
+		go func() {
+			for {
+				select {
+				case <-done:
+					return
+				case <-pump.C:
+					tmu.Lock()
+					k, text := tkind, tbuf.String()
+					tmu.Unlock()
+					if text != "" {
+						onDelta(k, text)
+					}
+				}
+			}
+		}()
 	}
 	lastTool := &runTrace{startedAt: time.Now()}
 	var lastUsage *llm.Usage
@@ -135,9 +189,15 @@ func captureRunSession(ctx context.Context, s *agentcore.Session, input string, 
 				reason = ev.Terminal.Reason
 				// the buffered tail text usually equals Terminal.Text (final answer);
 				// drop it to avoid a duplicate record, the result row carries it.
-				if tkind == "text" && strings.TrimSpace(tbuf.String()) == strings.TrimSpace(ev.Terminal.Text) {
+				tmu.Lock()
+				isFinalText := tkind == "text" && strings.TrimSpace(tbuf.String()) == strings.TrimSpace(ev.Terminal.Text)
+				if isFinalText {
 					tbuf.Reset()
 					tkind = ""
+				}
+				tmu.Unlock()
+				if isFinalText && onDelta != nil {
+					onDelta("text", "") // the result row carries the final text
 				}
 				flush() // flush any trailing thinking / non-final text
 				sum, detail := ev.Terminal.Text, ev.Terminal.Text

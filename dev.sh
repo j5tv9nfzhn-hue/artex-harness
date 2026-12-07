@@ -1,20 +1,42 @@
 #!/usr/bin/env bash
-# 开发模式：后端(:8797) + 流量代理(:8798) 与 前端 next dev(:5173) 一起跑。
-# 前端 /api 反代到后端；Ctrl-C 一并退出。
-#
-# 单二进制（前端内嵌）方式见 README「单二进制」一节，不走这个脚本。
+# 开发模式：Go API(:8797) + 流量代理(:8798) + Vite(:3020/app/)。
 set -euo pipefail
-cd "$(dirname "$0")"
+cd "$(cd "$(dirname "$0")" && pwd)"
+source ./install.sh
+require_build_tools
+check_local_stopped
+[ -f web/node_modules/vite/bin/vite.js ] || die "请先运行：cd web && npm ci --no-audit --no-fund"
 
-# 退出时结束本进程组内的所有子进程（后端 + 前端）。
-cleanup() { kill 0 2>/dev/null || true; }
-trap cleanup EXIT INT TERM
+# 直接运行编译产物与 Vite，清理时能准确终止两个服务，避免 go run/npm 的中间进程。
+binary=artex-harness
+[ "$(GOTOOLCHAIN=local go env GOOS)" != windows ] || binary=artex-harness.exe
+mkdir -p dist/dev
+GOTOOLCHAIN=local go build -o "dist/dev/$binary" ./cmd/artex
+export HARNESS_CONFIG="${HARNESS_CONFIG:-$PWD/artex-harness.json}"
+export ARTEX_SKILL_DIR="${ARTEX_SKILL_DIR:-$PWD/skills}"
+# 默认保留登录门；显式设置 VITE_DEV_NO_AUTH / ARTEX_DEV_NO_AUTH 才跳过认证。
+export VITE_DEV_NO_AUTH="${VITE_DEV_NO_AUTH:-0}"
 
-# 后端（普通 go run，不内嵌前端）；并发 work agent 数在「系统设置」里配置。
-go run ./cmd/artex -addr :8797 -proxy 127.0.0.1:8798 &
+backend_pid=0
+frontend_pid=0
+cleanup(){
+  trap - EXIT INT TERM
+  [ "$backend_pid" -eq 0 ] || kill -TERM "$backend_pid" 2>/dev/null || true
+  [ "$frontend_pid" -eq 0 ] || kill -TERM "$frontend_pid" 2>/dev/null || true
+  [ "$backend_pid" -eq 0 ] || wait "$backend_pid" 2>/dev/null || true
+  [ "$frontend_pid" -eq 0 ] || wait "$frontend_pid" 2>/dev/null || true
+}
+trap cleanup EXIT
+trap 'exit 130' INT
+trap 'exit 143' TERM
 
-# 前端热更新（Vite/Next dev server，/api 反代到 :8797）。
-( cd web && npm run dev ) &
+"./dist/dev/$binary" -addr 127.0.0.1:8797 -proxy 127.0.0.1:8798 -data "$PWD/data-harness" -open-browser=false &
+backend_pid=$!
+(cd web && exec node node_modules/vite/bin/vite.js --host 127.0.0.1 --port 3020 --strictPort) &
+frontend_pid=$!
+info "启动中：前端 http://localhost:3020/app/；API http://127.0.0.1:8797；代理 127.0.0.1:8798（Ctrl-C 退出）"
 
-echo "[dev] 后端 :8797 / 代理 :8798 / 前端 http://localhost:5173  (Ctrl-C 退出)"
-wait
+# 兼容 macOS 自带 Bash 3.2；任一服务退出就收掉另一服务。
+while kill -0 "$backend_pid" 2>/dev/null && kill -0 "$frontend_pid" 2>/dev/null; do sleep 1; done
+if ! kill -0 "$backend_pid" 2>/dev/null; then wait "$backend_pid"; else wait "$frontend_pid"; fi
+die "开发服务已退出，请查看上方错误"

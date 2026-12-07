@@ -11,7 +11,7 @@ package server
 // AG-UI events used:
 //   RUN_STARTED / RUN_FINISHED       — one connection's replay+follow window
 //   RUN_RESUMED                      — 30-minute window rolled over; reconnect, task may still run
-//   TEXT_MESSAGE_START/CONTENT/END   — kind=text and kind=thinking
+//   TEXT_MESSAGE_START/CONTENT/END   — kind=user/text/thinking/result
 //   TOOL_CALL_START/ARGS/END/RESULT  — kind=tool_use paired with kind=tool_result
 //   STEP_STARTED/STEP_FINISHED       — turn boundaries (one step per turn)
 //
@@ -67,12 +67,10 @@ type aguiEvent struct {
 	Content string `json:"content,omitempty"`
 	Step    string `json:"stepName,omitempty"`
 	Err     string `json:"message,omitempty"`
-	// Status carries ok | error | compacted for tool results. It used to live in a
-	// non-serialized Raw map, so the client could never tell a failed tool call
-	// from a successful one.
+	// Status carries ok | error | compacted for tool results and error on
+	// TEXT_MESSAGE_START when an assistant result failed.
 	Status string `json:"status,omitempty"`
-	// Seq is the activity id this event was projected from — the client's resume
-	// cursor. 0 for synthetic frames (RUN_STARTED / STEP_* / heartbeat).
+	// Seq is the activity ID used as the resume cursor; synthetic step frames use 0.
 	Seq int64 `json:"seq,omitempty"`
 }
 
@@ -81,18 +79,23 @@ type aguiEvent struct {
 // the UI needs, so the endpoint invents nothing.
 func aguiFromActivity(a db.Activity, threadID, runID string, turnSeq int) []aguiEvent {
 	msgID := fmt.Sprintf("m%d", a.ID)
-	callID := fmt.Sprintf("t%d", a.ID)
-	// Summary 是 firstLine(s,200)，只够做索引；正文在 Detail。
-	body := func() string {
-		if strings.TrimSpace(a.Detail) != "" {
-			return a.Detail
-		}
-		return a.Summary
+	callID := a.ToolUseID
+	if callID == "" {
+		callID = fmt.Sprintf("t%d", a.ID) // legacy rows without a provider call ID
 	}
+	body := func() string { return aguiActivityBody(a) }
 	switch a.Kind {
-	case "text":
+	case "user", "text", "result":
+		role := "assistant"
+		if a.Kind == "user" {
+			role = "user"
+		}
+		status := ""
+		if a.IsError {
+			status = "error"
+		}
 		return []aguiEvent{
-			{Type: "TEXT_MESSAGE_START", ThreadD: threadID, RunID: runID, MsgID: msgID, Role: "assistant", Seq: a.ID},
+			{Type: "TEXT_MESSAGE_START", ThreadD: threadID, RunID: runID, MsgID: msgID, Role: role, Status: status, Seq: a.ID},
 			{Type: "TEXT_MESSAGE_CONTENT", ThreadD: threadID, RunID: runID, MsgID: msgID, Delta: body(), Seq: a.ID},
 			{Type: "TEXT_MESSAGE_END", ThreadD: threadID, RunID: runID, MsgID: msgID, Seq: a.ID},
 		}
@@ -117,7 +120,7 @@ func aguiFromActivity(a db.Activity, threadID, runID string, turnSeq int) []agui
 		}
 		return []aguiEvent{{
 			Type: "TOOL_CALL_RESULT", ThreadD: threadID, RunID: runID,
-			MsgID: msgID, CallID: callID, Content: a.Summary, Status: status, Seq: a.ID,
+			MsgID: msgID, CallID: callID, Content: body(), Status: status, Seq: a.ID,
 		}}
 	case "compact":
 		return []aguiEvent{{
@@ -133,10 +136,7 @@ func aguiFromActivity(a db.Activity, threadID, runID string, turnSeq int) []agui
 		// detail (it can be huge), so metadata is the copy that is always present;
 		// fall back to detail, then to summary, for rows written before that field
 		// existed.
-		content := strings.TrimSpace(string(a.Metadata))
-		if content == "" {
-			content = body()
-		}
+		content := aguiApprovalBody(a)
 		return []aguiEvent{{
 			Type: "INTERCEPT_REQUEST", ThreadD: threadID, RunID: runID,
 			MsgID: msgID, Content: content, Seq: a.ID,
@@ -144,10 +144,88 @@ func aguiFromActivity(a db.Activity, threadID, runID string, turnSeq int) []agui
 	case "permission_decision":
 		return []aguiEvent{{
 			Type: "PERMISSION_DECISION", ThreadD: threadID, RunID: runID,
-			MsgID: msgID, Content: body(), Seq: a.ID,
+			MsgID: msgID, Content: aguiApprovalBody(a), Seq: a.ID,
 		}}
 	}
 	return nil
+}
+
+func aguiActivityBody(a db.Activity) string {
+	if strings.TrimSpace(a.Detail) != "" {
+		return a.Detail
+	}
+	return a.Summary
+}
+
+func aguiApprovalBody(a db.Activity) string {
+	metadata := strings.TrimSpace(string(a.Metadata))
+	if metadata != "" && metadata != "null" {
+		return metadata
+	}
+	return aguiActivityBody(a)
+}
+
+// The same projection state spans history pages and live polls. In particular,
+// a result closes its turn only after emitting the final answer (or error).
+type aguiProjection struct {
+	threadID string
+	runID    string
+	turn     int
+	open     bool
+	lastText map[string]string
+}
+
+func (p *aguiProjection) activity(a db.Activity, detail func(int64) (string, error)) []aguiEvent {
+	switch a.Kind {
+	case "user", "text", "thinking", "result", "tool_use", "tool_result", "intercept_request", "permission_decision":
+		if strings.TrimSpace(a.Detail) == "" && detail != nil {
+			if body, err := detail(a.ID); err == nil {
+				a.Detail = body
+			}
+		}
+	}
+	key := a.Worker
+	if a.NodeID != nil {
+		key += fmt.Sprintf("/%d", *a.NodeID)
+	}
+	if p.lastText == nil || a.Kind == "user" {
+		p.lastText = make(map[string]string)
+	}
+	events := aguiFromActivity(a, p.threadID, p.runID, p.turn)
+	switch a.Kind {
+	case "text":
+		p.lastText[key] = strings.TrimSpace(aguiActivityBody(a))
+	case "tool_use", "tool_result":
+		delete(p.lastText, key)
+	case "result":
+		// Older captures can contain both the streamed text and an identical
+		// successful result. Keep the text once, even across a page/poll boundary.
+		if text, ok := p.lastText[key]; ok && !a.IsError && text == strings.TrimSpace(aguiActivityBody(a)) {
+			events = nil
+		}
+		delete(p.lastText, key)
+	}
+	var out []aguiEvent
+	if len(events) > 0 && !p.open {
+		p.turn++
+		p.open = true
+		out = append(out, aguiEvent{Type: "STEP_STARTED", ThreadD: p.threadID, RunID: p.runID,
+			Step: fmt.Sprintf("turn-%d", p.turn)})
+	}
+	out = append(out, events...)
+	if a.Kind == "result" {
+		out = append(out, p.closeStep()...)
+	}
+	return out
+}
+
+func (p *aguiProjection) closeStep() []aguiEvent {
+	if !p.open {
+		return nil
+	}
+	p.open = false
+	return []aguiEvent{{Type: "STEP_FINISHED", ThreadD: p.threadID, RunID: p.runID,
+		Step: fmt.Sprintf("turn-%d", p.turn)}}
 }
 
 // taskIsLive reports whether a task may still produce activities.
@@ -218,23 +296,12 @@ func (s *Server) aguiAgent(w http.ResponseWriter, r *http.Request) {
 
 	send(aguiEvent{Type: "RUN_STARTED", ThreadD: threadID, RunID: runID, Seq: since})
 
-	// One STEP per turn keeps the upstream UI's turn grouping intact. `open` is
-	// carried across polls so a step that straddles two reads stays one step.
-	rev := 0
-	open := false
-	openStep := func() {
-		rev++
-		open = true
-		send(aguiEvent{Type: "STEP_STARTED", ThreadD: threadID, RunID: runID,
-			Step: fmt.Sprintf("turn-%d", rev)})
-	}
+	// Keep turn grouping and text de-duplication across replay pages/live polls.
+	projection := aguiProjection{threadID: threadID, runID: runID}
 	closeStep := func() {
-		if !open {
-			return
+		for _, ev := range projection.closeStep() {
+			send(ev)
 		}
-		open = false
-		send(aguiEvent{Type: "STEP_FINISHED", ThreadD: threadID, RunID: runID,
-			Step: fmt.Sprintf("turn-%d", rev)})
 	}
 
 	// emitPage drains one page of activities starting after cursor.
@@ -246,25 +313,7 @@ func (s *Server) aguiAgent(w http.ResponseWriter, r *http.Request) {
 				return cursor, false
 			}
 			for _, a := range acts {
-				if a.Kind == "lifecycle" {
-					continue
-				}
-				if a.Kind == "result" {
-					closeStep()
-					continue
-				}
-				if !open {
-					openStep()
-				}
-				// ActivityList omits Detail (it is json:"-" and lazy-loaded), but the UI needs
-				// the FULL text: the recorded Summary is only the first line, capped at 200
-				// runes. Without this every assistant message arrives cut in half.
-				if (a.Kind == "tool_use" || a.Kind == "text" || a.Kind == "thinking") && strings.TrimSpace(a.Detail) == "" {
-					if d, derr := t.Store.ActivityDetail(a.ID); derr == nil {
-						a.Detail = d
-					}
-				}
-				for _, ev := range aguiFromActivity(a, threadID, runID, rev) {
+				for _, ev := range projection.activity(a, t.Store.ActivityDetail) {
 					if !send(ev) {
 						return next, false
 					}
@@ -282,9 +331,7 @@ func (s *Server) aguiAgent(w http.ResponseWriter, r *http.Request) {
 		return
 	}
 	if !follow {
-		if open {
-			closeStep()
-		}
+		closeStep()
 		send(aguiEvent{Type: "RUN_FINISHED", ThreadD: threadID, RunID: runID, Seq: cursor})
 		return
 	}
@@ -306,9 +353,7 @@ func (s *Server) aguiAgent(w http.ResponseWriter, r *http.Request) {
 			// Not a terminal task state: the client resumes with since=cursor on
 			// a fresh socket. Calling this RUN_FINISHED made long tasks silently
 			// stop updating in the console after 30 minutes.
-			if open {
-				closeStep()
-			}
+			closeStep()
 			send(aguiEvent{Type: aguiRunResumed, ThreadD: threadID, RunID: runID,
 				Seq: cursor, Err: "connection window rolled over; resume from since"})
 			return
@@ -329,9 +374,7 @@ func (s *Server) aguiAgent(w http.ResponseWriter, r *http.Request) {
 			}
 			idle++
 			if !s.taskIsLive(t) && idle >= 2 {
-				if open {
-					closeStep()
-				}
+				closeStep()
 				send(aguiEvent{Type: "RUN_FINISHED", ThreadD: threadID, RunID: runID, Seq: cursor})
 				return
 			}

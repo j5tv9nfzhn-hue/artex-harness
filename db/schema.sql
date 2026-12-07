@@ -511,7 +511,7 @@ CREATE TABLE IF NOT EXISTS tasks (
     exploration_id BIGINT NOT NULL UNIQUE
                      REFERENCES explorations(id) ON DELETE RESTRICT,
     status         TEXT NOT NULL DEFAULT 'created'
-                     CHECK (status IN ('created','running','paused','done','failed','timeout')),
+                     CHECK (status IN ('created','running','paused','done','failed','timeout','cancelled')),
     paused         BOOLEAN NOT NULL DEFAULT false,
     queued         BOOLEAN NOT NULL DEFAULT false,
     queued_at      TIMESTAMPTZ,
@@ -1432,6 +1432,18 @@ CREATE TABLE IF NOT EXISTS harness_turn_items (
 CREATE INDEX IF NOT EXISTS idx_harness_turn_items_rev ON harness_turn_items(task_id, revision);
 CREATE INDEX IF NOT EXISTS idx_harness_turn_items_act ON harness_turn_items(activity_id);
 
+-- Accepted conversation inputs survive admission queues and process restarts.
+-- Only inputs not yet handed to Prompt are restored; handed-off rows are audit.
+CREATE TABLE IF NOT EXISTS task_harness_messages (
+    id            BIGSERIAL PRIMARY KEY,
+    task_id       BIGINT NOT NULL REFERENCES tasks(id) ON DELETE CASCADE,
+    input         TEXT NOT NULL,
+    created_at    TIMESTAMPTZ NOT NULL DEFAULT now(),
+    handed_off_at TIMESTAMPTZ
+);
+CREATE INDEX IF NOT EXISTS idx_task_harness_messages_pending
+    ON task_harness_messages(task_id, id) WHERE handed_off_at IS NULL;
+
 -- harness 运行模式（HARNESS 侧）：true = 由单一的会话 agent 驱动（harness/runtime），
 -- false = 沿用 ARTEX 既有的 planner/worker 管线（仅为历史任务保留，HARNESS 不再新增）。
 -- 默认 false 是为了让既有任务在升级后**行为不变**；新任务由创建参数显式置 true。
@@ -1457,3 +1469,48 @@ CREATE INDEX IF NOT EXISTS idx_conversations_parent ON conversations(parent_id) 
 
 -- Optional provider label, independent of the model's display name.
 ALTER TABLE llm_profiles ADD COLUMN IF NOT EXISTS provider_name TEXT NOT NULL DEFAULT '';
+
+-- Findings can originate from a conversation's Agent (no task/exploration graph).
+-- Nullable, so historical task findings and the task filter are unchanged.
+ALTER TABLE findings ADD COLUMN IF NOT EXISTS conversation_id BIGINT REFERENCES conversations(id) ON DELETE SET NULL;
+CREATE INDEX IF NOT EXISTS idx_findings_conversation ON findings(conversation_id, created_at DESC);
+
+-- Conversation turns: "the conversation is the task", so a conversation gets the
+-- same revisioned-turn machinery HARNESS tasks have (revision = ordering key for
+-- trajectory/replay/checkpoints). Rows emitted outside a turn keep revision 0.
+ALTER TABLE conversations ADD COLUMN IF NOT EXISTS revision BIGINT NOT NULL DEFAULT 0;
+ALTER TABLE conversation_activities ADD COLUMN IF NOT EXISTS revision BIGINT NOT NULL DEFAULT 0;
+CREATE INDEX IF NOT EXISTS idx_conv_activities_rev ON conversation_activities(conversation_id, revision, id);
+
+CREATE TABLE IF NOT EXISTS conversation_revisions (
+    id             BIGSERIAL PRIMARY KEY,
+    conversation_id BIGINT NOT NULL REFERENCES conversations(id) ON DELETE CASCADE,
+    revision       BIGINT NOT NULL,
+    turn_kind      TEXT   NOT NULL DEFAULT 'chat',
+    turn_ref       TEXT   NOT NULL DEFAULT '',
+    summary        TEXT   NOT NULL DEFAULT '',
+    created_at     TIMESTAMPTZ NOT NULL DEFAULT now(),
+    UNIQUE (conversation_id, revision)
+);
+CREATE INDEX IF NOT EXISTS idx_conv_rev_conv ON conversation_revisions(conversation_id, revision DESC);
+
+-- Conversation-level thinking depth ("the conversation is the task"): the same
+-- model profile can run at different depths per thread, exactly like tasks.
+-- Empty = follow the selected model profile. Stored per conversation so chat no
+-- longer needs a task to expose reasoning depth.
+ALTER TABLE conversations ADD COLUMN IF NOT EXISTS thinking_type TEXT NOT NULL DEFAULT '';
+ALTER TABLE conversations ADD COLUMN IF NOT EXISTS reasoning_effort TEXT NOT NULL DEFAULT '';
+
+-- The force-stop terminal state is persisted on both fresh and existing installs.
+DO $$
+BEGIN
+    IF EXISTS (
+        SELECT 1 FROM pg_constraint
+        WHERE conrelid = 'tasks'::regclass AND conname = 'tasks_status_check'
+          AND position('cancelled' in pg_get_constraintdef(oid)) = 0
+    ) THEN
+        ALTER TABLE tasks DROP CONSTRAINT tasks_status_check;
+        ALTER TABLE tasks ADD CONSTRAINT tasks_status_check
+            CHECK (status IN ('created','running','paused','done','failed','timeout','cancelled'));
+    END IF;
+END $$;

@@ -15,7 +15,12 @@ async function api(path, init) {
   return r.json();
 }
 
-export default function Checkpoints({ taskId, onRestored }) {
+export default function Checkpoints({ taskId, convId, onRestored }) {
+  // Conversations share the checkpoint surface, keyed by conversation.
+  const basePath = convId
+    ? `/api/conversations/${encodeURIComponent(convId)}/checkpoints`
+    : `/api/harness/checkpoints/${encodeURIComponent(taskId)}`;
+  const scoped = !!(taskId || convId);
   const [cps, setCps] = useState([]);
   const [err, setErr] = useState("");
   const [busy, setBusy] = useState(false);
@@ -24,17 +29,17 @@ export default function Checkpoints({ taskId, onRestored }) {
   const [confirmCode, setConfirmCode] = useState(false);
 
   const load = useCallback(async () => {
-    if (!taskId) { setCps([]); return; }
+    if (!scoped) { setCps([]); return; }
     try {
-      const d = await api(`/api/harness/checkpoints/${encodeURIComponent(taskId)}`);
+      const d = await api(basePath);
       setCps(d.checkpoints || []); setErr("");
     } catch (e) { setErr(e.message); }
-  }, [taskId]);
+  }, [basePath, scoped]);
   useEffect(() => { load(); }, [load]);
 
   const preview = async (r) => {
     setRev(r); setPlan(null); setConfirmCode(false); setBusy(true);
-    try { const d = await api(`/api/harness/checkpoints/${encodeURIComponent(taskId)}/${r}`); setPlan(d.plan); }
+    try { const d = await api(`${basePath}/${r}`); setPlan(d.plan); }
     catch (e) { toast.error("预览失败：" + e.message); setRev(null); }
     finally { setBusy(false); }
   };
@@ -43,7 +48,7 @@ export default function Checkpoints({ taskId, onRestored }) {
     if (!plan || !rev) return;
     setBusy(true);
     try {
-      await api(`/api/harness/checkpoints/${encodeURIComponent(taskId)}/${rev}/restore`, { method: "POST" });
+      await api(`${basePath}/${rev}/restore`, { method: "POST" });
       toast.success(`已回滚到第 ${rev} 轮之前`);
       setPlan(null); setRev(null); setConfirmCode(false);
       load(); onRestored?.();
@@ -51,7 +56,7 @@ export default function Checkpoints({ taskId, onRestored }) {
     finally { setBusy(false); }
   };
 
-  if (!taskId) return <Box p="3"><Text size="2" color="gray">选择任务后显示还原点。</Text></Box>;
+  if (!scoped) return <Box p="3"><Text size="2" color="gray">选择一个对话后显示还原点。</Text></Box>;
 
   return (
     <Flex direction="column" height="100%" minHeight="0">

@@ -41,7 +41,7 @@
 | 目录 | 行数 / 文件（含测试） | 职责 | 不该出现在这里 |
 |---|---|---|---|
 | `cmd/artex/` | 0.2k / 1 | 进程入口：flag、信号、自更新引导、优雅关停 | 业务逻辑 |
-| `server/` | 41k / 136 文件 | HTTP 路由、JWT 鉴权、DTO、SSE 广播、引擎调度、HARNESS 观测面 | SQL 细节、提示词正文 |
+| `server/` | 41k / 136 文件 | HTTP 路由、JWT 鉴权、DTO、SSE 广播、引擎调度、HARNESS 观测面、对话轨迹/检查点、存储管理 | SQL 细节、提示词正文 |
 | `db/` | 32k / 103 文件 | `schema.sql` + 各领域 store（资产/探索图/活动/发现/审批/通知/委派） | HTTP 概念 |
 | `agent/` | 12k / 62 文件 | LLM 接入与运行编排：provider、提示词、压缩钩子、工具装配 | 路由、鉴权 |
 | `harness/` | 6.2k / 32 文件 | 运行期能力包（见下表） | 数据库 schema |
@@ -330,7 +330,9 @@ GET /api/harness/files/{id}
 | 暂停语义 | 收尾在跑的轮次再停（重启前不腰斩回复）；`BeginDelete`/`AbortDelete` 是删除屏障 |
 | 活动写入 | 重试 3 次；仍失败写**显式错误日志**（含丢弃计数、FK 诊断），不静默吞 |
 | 图读取 | `graph_overview` 单快照读（`REPEATABLE READ`），并用 `snapMu` 串行化——否则两个消费者会互相覆盖共享事务字段 |
-| 子代理预算 | `context.WithoutCancel(parent)` + 自有超时；父轮次取消只拒绝**新开**子代理 |
+| 子代理预算 | `context.WithoutCancel(parent)`；**默认不限时**（模型自主观察进度），`HARNESS_SUBAGENT_TIMEOUT` 可设上限；父轮次取消只拒绝**新开**子代理 |
+| 子代理实时 | `subagent.Config.OnEvent` 把子代理流式事件写入 `delegation.Registry`（临时预览，不写 journal）；worker/明细接口返回 `live/live_tool`，面板轮询显示 |
+| 子代理并发 | `delegation.Registry.TryStart` 按 `subagent_max_parallel` 限流，达上限时 Agent 工具回报"等待已有子代理完成" |
 | 工具并发 | 流式执行器按 `IsConcurrencySafe` 并行安全工具，非安全工具互为屏障 |
 
 ## 八、构建与产物

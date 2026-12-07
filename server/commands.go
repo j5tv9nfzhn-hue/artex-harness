@@ -71,6 +71,19 @@ func (s *Server) pgListLLMRecords(w http.ResponseWriter, r *http.Request) {
 	writeJSON(w, 200, map[string]any{"records": records, "total": total})
 }
 
+// pgListLLMUsage returns the always-on metering ledger (recent calls). The 会话日志
+// panel reads this instead of llm_records, which stays empty unless the heavy
+// request/response body recorder is enabled.
+func (s *Server) pgListLLMUsage(w http.ResponseWriter, r *http.Request) {
+	limit := atoiDefault(r.URL.Query().Get("limit"), 100)
+	rows, err := s.m.PG().ListLLMUsage(limit)
+	if err != nil {
+		writeErr(w, 500, err.Error())
+		return
+	}
+	writeJSON(w, 200, map[string]any{"records": rows, "total": len(rows)})
+}
+
 // pgTokenByModel returns a task's LLM token usage grouped by model, from the
 // always-on llm_usage metering ledger. Accurate even with per-agent model bindings,
 // pool rotation/failover, and interrupted runs (every call is metered on success or

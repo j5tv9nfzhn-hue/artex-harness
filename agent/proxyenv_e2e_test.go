@@ -58,7 +58,7 @@ func TestProxyEnvLoopbackIsRecorded(t *testing.T) {
 	}
 
 	runCurl := func(env ...string) (string, error) {
-		cmd := exec.Command(curl, "-s", "-o", "/dev/null", "-w", "%{http_code}", target.URL)
+		cmd := exec.Command(curl, "-s", "-o", os.DevNull, "-w", "%{http_code}", target.URL)
 		cmd.Env = append(os.Environ(), env...)
 		out, err := cmd.CombinedOutput()
 		return strings.TrimSpace(string(out)), err

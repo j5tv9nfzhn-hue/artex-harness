@@ -676,6 +676,7 @@ func (s *Server) agentsForTask(t *Task) *taskAgentBundle {
 		s.engine.Run(s.ctx, tt)
 		return true
 	})
+	hx.SetMaxSubagents(s.m.SubagentMax)
 	// 压缩事件直接落 activity（不新建表）：观测口径与回放同一份真值，且
 	// "压缩发生了" 变成被记录的事实，而不是从 token 回落推断出来的猜测。
 	hx.SetCompactHook(func(kind string, preTokens int) {

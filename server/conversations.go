@@ -170,21 +170,36 @@ func (s *Server) convByID(w http.ResponseWriter, r *http.Request) (*db.DB, *db.C
 	return pg, c, true
 }
 
+// validReasoningEffort accepts an empty value (follow the profile) plus the
+// effort strings the provider adapters understand. Rejecting junk here keeps a
+// bad PATCH from surfacing as a provider 400 on the next turn.
+func validReasoningEffort(v string) bool {
+	switch v {
+	case "", "minimal", "low", "medium", "high", "xhigh", "max":
+		return true
+	default:
+		return false
+	}
+}
+
 func (s *Server) pgRenameConversation(w http.ResponseWriter, r *http.Request) {
 	pg, c, ok := s.convByID(w, r)
 	if !ok {
 		return
 	}
 	var req struct {
-		Title    *string `json:"title"`
-		Pinned   *bool   `json:"pinned"`
-		Archived *bool   `json:"archived"`
+		Title           *string `json:"title"`
+		Pinned          *bool   `json:"pinned"`
+		Archived        *bool   `json:"archived"`
+		ThinkingType    *string `json:"thinking_type"`
+		ReasoningEffort *string `json:"reasoning_effort"`
 	}
 	if !decodeConversationRequest(w, r, &req) {
 		return
 	}
-	if req.Title == nil && req.Pinned == nil && req.Archived == nil {
-		writeErr(w, 400, "至少需要提供 title、pinned 或 archived")
+	if req.Title == nil && req.Pinned == nil && req.Archived == nil &&
+		req.ThinkingType == nil && req.ReasoningEffort == nil {
+		writeErr(w, 400, "至少需要提供 title、pinned、archived、thinking_type 或 reasoning_effort")
 		return
 	}
 	if req.Title != nil {
@@ -199,6 +214,18 @@ func (s *Server) pgRenameConversation(w http.ResponseWriter, r *http.Request) {
 		}
 		req.Title = &title
 	}
+	if req.ThinkingType != nil {
+		thinking := strings.TrimSpace(*req.ThinkingType)
+		req.ThinkingType = &thinking
+	}
+	if req.ReasoningEffort != nil {
+		effort := strings.TrimSpace(*req.ReasoningEffort)
+		if !validReasoningEffort(effort) {
+			writeErr(w, 400, "reasoning_effort 只能是空串、minimal、low、medium、high、xhigh 或 max")
+			return
+		}
+		req.ReasoningEffort = &effort
+	}
 	if req.Archived != nil {
 		if !s.reserveConversation(c.ID) {
 			writeErr(w, 409, "该会话正在运行或处理其他操作，请先停止并等待完成后再归档")
@@ -206,7 +233,10 @@ func (s *Server) pgRenameConversation(w http.ResponseWriter, r *http.Request) {
 		}
 		defer s.releaseConversation(c.ID)
 	}
-	updated, err := pg.UpdateConversation(c.ID, db.ConversationPatch{Title: req.Title, Pinned: req.Pinned, Archived: req.Archived})
+	updated, err := pg.UpdateConversation(c.ID, db.ConversationPatch{
+		Title: req.Title, Pinned: req.Pinned, Archived: req.Archived,
+		ThinkingType: req.ThinkingType, ReasoningEffort: req.ReasoningEffort,
+	})
 	if err != nil {
 		writeErr(w, 500, err.Error())
 		return
@@ -224,6 +254,7 @@ func (s *Server) pgDeleteConversation(w http.ResponseWriter, r *http.Request) {
 		return
 	}
 	s.cancelConversation(c.ID)
+	s.clearConversationNotes(c.ID)
 	s.cancelSideWhere(func(p sidequestion.Parent) bool { return p.ConversationID == c.ID })
 	if err := pg.DeleteConversation(c.ID); err != nil {
 		writeErr(w, 500, err.Error())
@@ -283,6 +314,7 @@ func (s *Server) pgDeleteConversationsBatch(w http.ResponseWriter, r *http.Reque
 	}
 	for _, id := range ids {
 		s.cancelConversation(id)
+		s.clearConversationNotes(id)
 		s.cancelSideWhere(func(p sidequestion.Parent) bool { return p.ConversationID == id })
 	}
 	deleted, err := pg.DeleteConversations(ids)
@@ -332,7 +364,7 @@ func (s *Server) pgConversationMessages(w http.ResponseWriter, r *http.Request) 
 			return
 		}
 		fillConvDetails(pg, c.ID, items)
-		writeJSON(w, 200, map[string]any{"items": activityDTOs(items), "cursor": cursor, "running": running, "hasMore": false})
+		writeJSON(w, 200, map[string]any{"items": activityDTOs(items), "cursor": cursor, "running": running, "hasMore": false, "draft": s.convDraftFor(c.ID)})
 		return
 	}
 
@@ -350,7 +382,11 @@ func (s *Server) pgConversationMessages(w http.ResponseWriter, r *http.Request) 
 	if n := len(items); n > 0 {
 		cursor = items[n-1].ID
 	}
-	writeJSON(w, 200, map[string]any{"items": activityDTOs(items), "cursor": cursor, "running": running, "hasMore": hasMore})
+	writeJSON(w, 200, map[string]any{"items": activityDTOs(items), "cursor": cursor, "running": running, "hasMore": hasMore, "draft": s.convDraftFor(c.ID)})
+}
+
+type conversationDetailReader interface {
+	ConvActivityDetail(convID, id int64) (string, error)
 }
 
 // fillConvDetails 给列表行补上正文。
@@ -358,10 +394,13 @@ func (s *Server) pgConversationMessages(w http.ResponseWriter, r *http.Request) 
 // 列表查询只返回 Summary，而 Summary 是 firstLine(s, 400/200)——只有第一行且被截断。
 // 聊天界面若只拿 Summary，每条回复都像是说了半句话；Detail 才是完整文本。
 // 单个会话一页最多 200 条，正文体量可接受；真超大时仍可用 /messages/{seq} 单独取。
-func fillConvDetails(pg *db.DB, convID int64, items []db.Activity) {
+func fillConvDetails(pg conversationDetailReader, convID int64, items []db.Activity) {
 	for i := range items {
 		switch items[i].Kind {
-		case "text", "thinking", "result":
+		case "user", "text", "thinking", "result", "tool_use", "tool_result", "intercept_request", "permission_decision":
+			if strings.TrimSpace(items[i].Detail) != "" {
+				continue
+			}
 			if d, err := pg.ConvActivityDetail(convID, items[i].ID); err == nil && strings.TrimSpace(d) != "" {
 				items[i].Detail = d
 			}
@@ -539,7 +578,10 @@ func (s *Server) runConversationTurn(ctx context.Context, cancel context.CancelC
 		s.chatMu.Lock()
 		delete(s.chatBusy, busyKey)
 		delete(s.chatCancel, busyKey)
+		delete(s.chatDraft, c.ID)
 		s.chatMu.Unlock()
+		// Deliver any background-subagent completions that arrived mid-turn.
+		s.drainConvNotifications(c.ID)
 	}()
 	// Only the first turn executes a historical retest. Follow-up conversation
 	// turns may explain the sealed result; the result tool refuses to overwrite it.
@@ -580,7 +622,8 @@ func (s *Server) runConversationTurn(ctx context.Context, cancel context.CancelC
 		return
 	}
 	// precedence: the conversation agent's own binding → this conversation's pin → global.
-	ca := s.resolveChatAgent(c)
+	// The conversation's own depth override is applied on top of that resolution.
+	ca := s.chatAgentForConversation(c)
 	if ca == nil {
 		finishReason = s.chatUnavailableReason()
 		return
@@ -593,17 +636,23 @@ func (s *Server) runConversationTurn(ctx context.Context, cancel context.CancelC
 		webSearch = a.WebSearch
 	}
 	sessionID := s.convBusyKey(c.ID) // "conv-<id>" transcript session
+	// Open a revisioned turn (same primitive HARNESS tasks use), snapshot the
+	// session workspace for checkpoints, and stamp every activity of this turn
+	// with its revision. This is what makes trajectory/replay/checkpoints work for
+	// conversations — "the conversation is the task".
+	turnRev := s.openConversationTurn(c, msg)
 	emit := func(rec db.Activity) {
-		if _, err := pg.AppendConvActivity(c.ID, rec); err != nil {
+		if _, err := pg.AppendConvActivityRev(c.ID, turnRev, rec); err != nil {
 			log.Printf("[conv %d] append activity failed: %v", c.ID, err)
 		}
 	}
 	// On a manual stop ctx is cancelled; Chat already emits a clean "已手动停止"
 	// step, so skip the raw-error entry — only surface genuine failures.
-	if _, err := ca.Chat(ctx, c.AgentKey, sessionID, msg, maxTurns, maxDuration, webSearch, emit); err != nil {
+	onDelta := func(kind, text string) { s.setConvDraft(c.ID, kind, text) }
+	if _, err := ca.ChatStream(ctx, c.AgentKey, sessionID, msg, maxTurns, maxDuration, webSearch, emit, onDelta); err != nil {
 		finishReason = err.Error()
 		if ctx.Err() == nil {
-			_, _ = pg.AppendConvActivity(c.ID, db.Activity{Worker: c.AgentKey, Kind: "text", IsError: true,
+			_, _ = pg.AppendConvActivityRev(c.ID, turnRev, db.Activity{Worker: c.AgentKey, Kind: "text", IsError: true,
 				Summary: "（出错：" + err.Error() + "）", Detail: err.Error()})
 		}
 	} else {

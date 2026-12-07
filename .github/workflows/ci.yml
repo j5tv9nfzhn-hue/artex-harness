@@ -1,12 +1,8 @@
 name: ci
 
-# 四段式流水线：gate → plan → job → release
-#   gate    准入：只判定"构建什么、要不要发布"，参数错在这里就失败
-#   plan    校验三端六包（清单/工具链/标签/签名）+ 产出构建矩阵
-#   job     前端产物 → 六包编译打包 → 汇总进 ACTION 目录
-#   release 仅当显式给出 tag 时执行；否则整条流水线正常结束
-#
-# 触发方式见 .github/CI.md；跨 workflow 缓存由 cache-warm.yml 预热、本文件只读消费。
+# gate → plan → frontend + backend（硬门槛）→ build → finalize → release。
+# 后端完整测试只在 Linux 执行；Windows 原生构建复用缓存，只补最小单元门槛。
+# 触发方式、测试库与缓存策略见 .github/CI.md。
 
 on:
   push:
@@ -53,6 +49,7 @@ jobs:
       platform: ${{ steps.decide.outputs.platform }}
       build_ref: ${{ steps.decide.outputs.build_ref }}
       signing: ${{ steps.decide.outputs.signing }}
+      build: ${{ steps.decide.outputs.build }}
     steps:
       - uses: actions/checkout@v4
         with:
@@ -68,6 +65,7 @@ jobs:
           INPUT_TAG: ${{ github.event.inputs.tag }}
           INPUT_REF: ${{ github.event.inputs.ref }}
           SIGNING_KEY: ${{ secrets.ARTEX_SIGNING_KEY }}
+          SKIP_BUILD: ${{ contains(github.event.head_commit.message, '[skip build]') }}
           SHA: ${{ github.sha }}
           RUN_NUMBER: ${{ github.run_number }}
           REPO: ${{ github.repository }}
@@ -108,14 +106,24 @@ jobs:
           path: ${{ env.ACTION_DIR }}/plan.json
           retention-days: 7
 
-  # ──────────────────── signals（非强制探针）────────────────────
-  # 只提供信号，不参与任何 needs 链：失败只标黄，不阻塞 job / release。
-  signals:
-    name: signals / 非强制探针
+  # ─────────────────── backend（强制测试门槛）────────────────────
+  backend:
+    name: check / 后端与隔离 PostgreSQL
     needs: [gate, plan]
-    if: always() && needs.plan.result == 'success'
-    continue-on-error: true
     runs-on: ubuntu-latest
+    timeout-minutes: 30
+    services:
+      postgres:
+        image: postgres:16-alpine
+        env:
+          POSTGRES_USER: artex_ci
+          POSTGRES_PASSWORD: "ci_only:@/#$& quote'\\value"
+          POSTGRES_DB: artex_ci
+        ports:
+          - 5432/tcp
+        options: >-
+          --health-cmd "pg_isready -U artex_ci -d artex_ci"
+          --health-interval 5s --health-timeout 3s --health-retries 12
     steps:
       - uses: actions/checkout@v4
         with:
@@ -126,21 +134,87 @@ jobs:
           go-version-file: go.mod
           cache: false
 
-      - name: go vet
-        continue-on-error: true
+      - name: 解析缓存路径与周期
+        id: paths
+        run: |
+          {
+            echo "gomod=$(go env GOMODCACHE)"
+            echo "gocache=$(go env GOCACHE)"
+            echo "week=$(date -u +%G%V)"
+          } >> "$GITHUB_OUTPUT"
+
+      - name: 恢复跨 workflow 缓存（Go）
+        id: go-cache
+        uses: actions/cache/restore@v4
+        with:
+          path: |
+            ${{ steps.paths.outputs.gomod }}
+            ${{ steps.paths.outputs.gocache }}
+          key: ${{ runner.os }}-${{ runner.arch }}-artex-go-${{ hashFiles('go.sum') }}-w${{ steps.paths.outputs.week }}
+          restore-keys: |
+            ${{ runner.os }}-${{ runner.arch }}-artex-go-${{ hashFiles('go.sum') }}-
+            ${{ runner.os }}-${{ runner.arch }}-artex-go-
+
+      - name: 安装脚本语法与 Compose 配置
+        env:
+          POSTGRES_PASSWORD: "ci_only:@/#$& quote'\\value"
+        run: |
+          for script in install.sh update.sh dev.sh build.sh; do bash -n "$script"; done
+          sh -n start.sh
+          docker compose config --quiet
+
+      - name: go vet（阻断）
         run: go vet ./...
 
-      - name: 单元探针（无需数据库）
-        continue-on-error: true
-        run: go test ./server -run 'TestLogSink' -count=1
+      - name: 基础后端测试（不提供数据库与真实模型）
+        run: go test ./... -count=1 -timeout=10m
 
-      - name: 二进制引信
-        continue-on-error: true
+      - name: PostgreSQL 集成测试（专用临时库，按包串行）
+        env:
+          HARNESS_TEST_DB: artex_ci
+          # 与 Compose 相同：凭据走 PG*，DSN 保留显式库名供破坏性测试守卫核对。
+          HARNESS_PG_DSN: host=127.0.0.1 port=${{ job.services.postgres.ports[5432] }} dbname=artex_ci sslmode=disable
+          PGUSER: artex_ci
+          PGDATABASE: artex_ci
+          PGPASSWORD: "ci_only:@/#$& quote'\\value"
         run: |
-          go build -o /tmp/artex-smoke ./cmd/artex
-          /tmp/artex-smoke -h > /tmp/artex-help.txt 2>&1 || true
-          cat /tmp/artex-help.txt
-          grep -q -- '-addr' /tmp/artex-help.txt
+          set -euo pipefail
+          docker exec "${{ job.services.postgres.id }}" psql -X -U artex_ci -d artex_ci -v ON_ERROR_STOP=1 -Atc 'SELECT current_database()' | grep -Fx "$HARNESS_TEST_DB"
+          results="$RUNNER_TEMP/postgres-tests.jsonl"
+          if ! go test -json -p 1 ./db ./server ./agent -count=1 -timeout=10m > "$results"; then
+            cat "$results"
+            exit 1
+          fi
+          # TestMain 和部分测试会跳过不可用的数据库；必须证明三个包确实执行了数据库用例。
+          python3 - <<'PY'
+          import json, os
+          from pathlib import Path
+          module = next(line.split()[1] for line in Path("go.mod").read_text().splitlines() if line.startswith("module "))
+          required = {
+              (module + "/db", "TestOpenSeed"),
+              (module + "/server", "TestCoreTaskLifecyclePG"),
+              (module + "/server", "TestConversationListRunningState"),
+              (module + "/agent", "TestCaptureApprovalLifecycle"),
+          }
+          passed = set()
+          for line in (Path(os.environ["RUNNER_TEMP"]) / "postgres-tests.jsonl").read_text().splitlines():
+              event = json.loads(line)
+              if event.get("Action") == "pass":
+                  passed.add((event.get("Package"), event.get("Test")))
+          missing = required - passed
+          if missing:
+              raise SystemExit("数据库门槛未执行或被跳过：" + ", ".join(test for _, test in sorted(missing)))
+          print("PostgreSQL 集成测试完成，建表、任务生命周期、对话状态与审批用例均未跳过")
+          PY
+
+      - name: 写入跨 workflow 缓存（Go）
+        if: steps.go-cache.outputs.cache-hit != 'true' && github.ref == 'refs/heads/main' && github.event_name != 'pull_request'
+        uses: actions/cache/save@v4
+        with:
+          path: |
+            ${{ steps.paths.outputs.gomod }}
+            ${{ steps.paths.outputs.gocache }}
+          key: ${{ steps.go-cache.outputs.cache-primary-key }}
 
   # ─────────────────────── job（1/3：控制台）───────────────────────
   # 控制台是 web/（React 19 + Vite），产物 server/console-app 用 go:embed 打进二进制，
@@ -186,7 +260,9 @@ jobs:
   # ─────────────────────── job（2/3：编译）───────────────────────
   build:
     name: job / 编译 ${{ matrix.target }}
-    needs: [gate, plan, frontend]
+    needs: [gate, plan, frontend, backend]
+    # 提交信息含 [skip build] 且非发布时跳过交叉编译（前后端门槛照常）。
+    if: needs.gate.outputs.build != 'false' 
     strategy:
       fail-fast: false
       matrix:
@@ -226,6 +302,10 @@ jobs:
           restore-keys: |
             ${{ runner.os }}-${{ runner.arch }}-artex-go-${{ hashFiles('go.sum') }}-
             ${{ runner.os }}-${{ runner.arch }}-artex-go-
+
+      - name: Windows 最小原生测试门槛（仅 amd64，不重复完整后端测试）
+        if: matrix.target == 'windows/amd64'
+        run: go test ./config ./guard ./harness/... -count=1 -timeout=2m
 
       - name: Windows 打包依赖 zip
         if: matrix.goos == 'windows'
@@ -296,6 +376,7 @@ jobs:
   finalize:
     name: job / 汇总到 ACTION
     needs: [gate, plan, build]
+    if: needs.gate.outputs.build != 'false' 
     runs-on: ubuntu-latest
     steps:
       - uses: actions/checkout@v4
@@ -336,7 +417,7 @@ jobs:
   # 只有 gate 判定"显式 tag"时才进入；否则本 job 被跳过，流水线正常结束。
   release:
     name: release / 发布
-    needs: [gate, finalize]
+    needs: [gate, frontend, backend, finalize]
     if: needs.gate.outputs.release == 'true'
     runs-on: ubuntu-latest
     permissions:

@@ -35,7 +35,25 @@ a { color: var(--c-link); }
   height: 100%;
   min-height: 0;
   isolation: isolate;
+  position: relative;
 }
+
+/* Draggable rail widths. The handles are thin, transparent until hover, and
+ * sit on the actual column edges; the values themselves are set inline by the
+ * app from persisted user widths. */
+.resize-handle {
+  position: absolute; top: 0; bottom: 0; width: 8px; z-index: 30;
+  cursor: col-resize; touch-action: none;
+}
+.resize-handle::after {
+  content: ""; position: absolute; top: 0; bottom: 0; left: 3.5px; width: 1px;
+  background: transparent; transition: background var(--d-feedback) var(--e-standard);
+}
+.resize-handle:hover::after, .resize-handle:active::after { background: var(--c-accent); }
+.resize-handle--rail { left: var(--w-sidebar); transform: translateX(-4px); }
+.resize-handle--panel { right: var(--w-panel); transform: translateX(4px); bottom: 24px; }
+.app:has(.rail.collapsed) .resize-handle--rail { display: none; }
+@media (max-width: 900px) { .resize-handle { display: none; } }
 /* 窄窗口把侧栏整个隐去（见下方 .rail 基础规则之后的同名媒体查询：
  * 这条规则必须写在 .rail 的定义之后，否则同优先级下"后者胜"，会被
  * 基础规则的 display:flex 压掉——侧栏在窄窗口里照样占满一整行，
@@ -132,7 +150,7 @@ a { color: var(--c-link); }
   display: flex;
   align-items: center;
   gap: 10px;
-  padding: 24px 12px 20px;
+  padding: 18px 12px 14px;
 }
 .rail-brand {
   display: inline-flex;
@@ -311,13 +329,13 @@ a { color: var(--c-link); }
 }
 
 /* ── top band ────────────────────────────────────────────────────────────── */
-/* Measured: 44px, one hairline under it, the title in the serif at 15px. */
+/* A compact band that lets controls reflow without clipping their actions. */
 .topband {
   display: flex;
   align-items: center;
-  gap: 10px;
-  padding: 12px 24px;
-  min-height: 64px;
+  gap: 8px !important;
+  padding: 5px 16px;
+  min-height: 40px;
   border-bottom: 1px solid var(--c-border-1);
   background: var(--c-canvas);
   flex-wrap: wrap;
@@ -328,10 +346,13 @@ a { color: var(--c-link); }
   font-size: var(--fs-title);
   letter-spacing: -0.005em;
   color: var(--c-ink);
-  flex: 0 1 auto;
+  flex: 1 1 120px;
   min-width: 0;
 }
-.topband-controls { flex-wrap: wrap; white-space: normal; }
+.topband > :has(> .topband-controls) { flex: 0 1 auto; min-width: 0; max-width: 100%; }
+.topband-controls { min-width: 0; max-width: 100%; flex-wrap: wrap; justify-content: flex-end; white-space: normal; }
+.topband-controls > * { flex: none; }
+.topband-controls > .view-seg { flex-shrink: 1; min-width: 0; max-width: 100%; }
 
 /* ── stream ──────────────────────────────────────────────────────────────── */
 .stream {
@@ -339,14 +360,14 @@ a { color: var(--c-link); }
   min-height: 0;
   min-width: 0;
   overflow: auto;
-  padding: 32px 32px 40px;
+  padding: 18px 24px;
   display: flex;
   flex-direction: column;
-  gap: 16px;
+  gap: 12px;
 }
 .stream-inner { width: 100%; max-width: var(--w-content); margin: 0 auto; }
 .stream > * { max-width: var(--w-content); width: 100%; min-width: 0; margin-inline: auto; }
-.stream [data-index] { min-width: 0; padding-bottom: 20px; }
+.stream [data-index] { min-width: 0; padding-bottom: 12px; }
 
 .mono {
   font-family: var(--font-mono);
@@ -740,11 +761,13 @@ a { color: var(--c-link); }
 .statusbar {
   grid-column: 1 / -1;
   grid-row: 2;
-  display: flex; align-items: center; gap: 10px;
-  padding: 4px 16px; min-height: 32px;
+  display: flex; align-items: center; gap: 8px !important;
+  min-width: 0; padding: 2px 12px; min-height: 24px;
+  overflow-x: auto; overscroll-behavior-x: contain;
   border-top: 1px solid var(--c-border-1);
-  font-family: var(--font-mono); font-size: 10.5px; color: var(--c-ink-3);
+  font-family: var(--font-sans); font-size: var(--fs-caption); line-height: 16px; color: var(--c-ink-3);
 }
+.statusbar > * { flex-shrink: 0; white-space: nowrap; }
 
 /* ── message actions ─────────────────────────────────────────────────────── */
 .msg-wrap { position: relative; }
@@ -880,7 +903,7 @@ a { color: var(--c-link); }
  * under it, and a seat band that is the card's own height so the transcript
  * never shows through. */
 .composer-seat {
-  padding: 8px 32px 12px;
+  padding: 6px 24px 10px;
   background: var(--c-canvas);
   flex: none;
   min-width: 0;
@@ -893,7 +916,7 @@ a { color: var(--c-link); }
   border: 1px solid var(--c-border-1);
   border-radius: var(--r-composer);
   box-shadow: var(--shadow-surface);
-  padding: 12px;
+  padding: 6px 10px;
   display: flex;
   flex-direction: column;
   gap: 2px;
@@ -907,7 +930,7 @@ a { color: var(--c-link); }
   box-shadow: var(--shadow-surface);
 }
 
-.composer-chips { display: flex; flex-wrap: wrap; align-items: center; gap: 8px; padding: 0 4px 4px; }
+.composer-chips { display: flex; flex-wrap: wrap; align-items: center; gap: 8px; padding: 0 4px; }
 .chip {
   display: inline-flex; align-items: center; gap: 5px;
   height: 24px; padding: 0 9px;
@@ -924,13 +947,14 @@ button.chip:hover:not(:disabled) { background: var(--c-hover-plate); color: var(
 .tool-chip:is(button) { font: inherit; border: 0; background: transparent; cursor: pointer; }
 
 .composer-input {
+  display: block;
   border: 0 !important;
   background: transparent !important;
-  padding: 8px 4px 12px !important;
-  min-height: 72px;
-  max-height: 200px;
+  padding: 2px 2px 4px !important;
+  min-height: 48px;
+  max-height: min(180px, 30dvh);
   font-size: var(--fs-body);
-  line-height: 1.7;
+  line-height: 1.5;
   resize: vertical;
   outline: none;
   box-shadow: none !important;
@@ -939,12 +963,14 @@ button.chip:hover:not(:disabled) { background: var(--c-hover-plate); color: var(
 .composer-input::placeholder { color: var(--c-ink-3); opacity: 1; }
 
 .composer-tools {
-  display: flex; flex-wrap: wrap; align-items: flex-end; gap: 8px;
-  padding: 8px 0 0;
+  display: flex; align-items: flex-end; gap: 8px;
+  padding: 4px 0 0;
   border-top: 1px solid var(--c-divider);
 }
-.composer-tools__left { display: flex; flex-wrap: wrap; align-items: center; gap: 4px; flex: 1 1 300px; min-width: 0; }
+.composer-tools__left { display: flex; flex-wrap: wrap; align-items: center; gap: 4px; flex: 1 1 0; min-width: 0; }
 .composer-tools__right { display: flex; align-items: center; gap: 6px; flex: none; }
+.composer-tools__left > .ui-hint { min-width: 0; max-width: 100%; }
+.composer-tools .tool-chip { padding-inline: 4px; }
 
 .tool-chip {
   display: inline-flex; align-items: center; gap: 5px;
@@ -973,6 +999,14 @@ button.chip:hover:not(:disabled) { background: var(--c-hover-plate); color: var(
   display: inline-block;
 }
 .ctx-bar > i { display: block; height: 100%; border-radius: var(--r-pill); }
+.ctx-meter { gap: 5px; font-size: 11px; }
+.ctx-tps { color: var(--c-ink-4); font-size: 10px; }
+/* Spinner used by refresh buttons across panels (was referenced but undefined). */
+.spin { animation: spin-rotate .9s linear infinite; }
+@keyframes spin-rotate { to { transform: rotate(360deg); } }
+/* Live (estimated) rate reads a touch quieter than the measured one. */
+.ctx-tps--live { color: var(--c-accent); }
+.ctx-tps--live::before { content: ""; }
 
 .composer-err { margin-top: 8px; padding: 8px 12px; border: 1px solid color-mix(in srgb, var(--c-status-bad) 30%, var(--c-border-1)); border-radius: var(--r-1); background: color-mix(in srgb, var(--c-status-bad) 6%, var(--c-surface-1)); font-size: 12px; color: var(--c-status-bad); overflow-wrap: anywhere; }
 
@@ -982,9 +1016,9 @@ button.chip:hover:not(:disabled) { background: var(--c-hover-plate); color: var(
  * The strip is chrome: a dot carries the run state, no words do. */
 .wtabs {
   display: flex; align-items: center;
-  padding: 8px 24px 0;
+  padding: 4px 16px 0;
   border-bottom: 1px solid var(--c-border-1);
-  min-height: 44px;
+  min-height: 36px;
   background: var(--c-surface-2);
 }
 .wtabs__scroll {
@@ -995,7 +1029,7 @@ button.chip:hover:not(:disabled) { background: var(--c-hover-plate); color: var(
 }
 .wtab {
   display: inline-flex; align-items: center; gap: 0;
-  height: 36px; padding: 0 4px 0 0; flex: none;
+  height: 29px; padding: 0 2px 0 0; flex: none;
   border: 1px solid transparent; border-bottom: 0;
   border-radius: var(--r-row) var(--r-row) 0 0;
   background: transparent; color: var(--c-ink-2);
@@ -1004,15 +1038,15 @@ button.chip:hover:not(:disabled) { background: var(--c-hover-plate); color: var(
 .wtab:hover { background: var(--c-hover-plate); color: var(--c-ink); }
 .wtab.active { background: var(--c-canvas); color: var(--c-ink); border-color: var(--c-border-1); box-shadow: inset 0 2px var(--c-accent); font-weight: 600; }
 .wtab-select {
-  display: inline-flex; align-items: center; gap: 8px; min-width: 0; height: 32px;
-  padding: 0 8px 0 12px; border: 0; background: transparent; color: inherit; cursor: pointer;
+  display: inline-flex; align-items: center; gap: 8px; min-width: 0; height: 27px;
+  padding: 0 6px 0 10px; border: 0; background: transparent; color: inherit; cursor: pointer;
   border-radius: var(--r-row);
 }
 .wtab-dot { width: 6px; height: 6px; border-radius: var(--r-pill); flex: none; }
 .wtab-title { overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
 .wtab-x {
   display: inline-flex; align-items: center; justify-content: center;
-  width: 24px; height: 24px; flex: none; border: 0; border-radius: var(--r-1);
+  width: 22px; height: 22px; flex: none; border: 0; border-radius: var(--r-1);
   background: transparent; color: var(--c-ink-3); cursor: pointer;
   opacity: .65; transition: opacity var(--d-feedback) var(--e-standard);
 }
@@ -1252,7 +1286,7 @@ button.chip:hover:not(:disabled) { background: var(--c-hover-plate); color: var(
 .composer-input:disabled { color: var(--c-ink-3); opacity: 1; resize: none; }
 .composer .composer-send { width: 36px; height: 36px; border-radius: var(--r-2); }
 .composer-tools__right { margin-left: auto; }
-.composer-hint { max-width: var(--w-content); margin: 8px auto 0; color: var(--c-ink-3); font-size: 11px; line-height: 16px; text-align: center; }
+.composer-hint { max-width: var(--w-content); margin: 4px auto 0; color: var(--c-ink-3); font-size: 11px; line-height: 16px; text-align: center; }
 .composer-input:focus-visible { outline: 0; }
 [data-theme="dark"] .composer:focus-within { box-shadow: 0 0 0 3px var(--c-accent-active), var(--shadow-surface); }
 .tool-chip { min-width: 0; max-width: 100%; height: auto; min-height: 28px; white-space: normal; overflow-wrap: anywhere; }
@@ -1260,7 +1294,7 @@ button.chip:hover:not(:disabled) { background: var(--c-hover-plate); color: var(
 .composer-send__busy { animation: sending-pulse 1s var(--e-standard) infinite alternate; }
 @keyframes sending-pulse { from { opacity: .4; } to { opacity: 1; } }
 .user-row { display: flex; justify-content: flex-end; padding-block: 8px; overflow-wrap: anywhere; }
-.user-row > .ui-card { border-color: transparent; border-radius: 14px 14px 5px 14px; padding: 12px 16px; }
+.user-row > .ui-card { border-color: transparent; border-radius: 12px 12px 4px 12px; padding: 9px 12px; }
 .msg-wrap { min-width: 0; }
 .msg-wrap > .ui-card { background: var(--c-surface-1); }
 .msg-wrap > .ui-card .ui-code { display: block; padding: 8px 12px; line-height: 1.65; white-space: pre-wrap; overflow-wrap: anywhere; }
@@ -1274,35 +1308,118 @@ button.chip:hover:not(:disabled) { background: var(--c-hover-plate); color: var(
 .toolgroup-head:hover { color: var(--c-accent); }
 .toolgroup-head > svg { flex: none; }
 .toolgroup-head + div .ui-code { padding: 8px 12px; line-height: 1.65; overflow-wrap: anywhere; }
+
+/* ── tool calls: folded by default ───────────────────────────────────────────
+ * Long runs emit dozens of steps. The closed bar stays at 28px; details open on
+ * demand. This is a fold, not a truncation — the full input/output is retained. */
+.tool-call-wrap { width: 100%; min-width: 0; }
+.tool-call {
+  border: 1px solid var(--c-border-1);
+  border-radius: var(--r-2);
+  background: var(--c-surface-1);
+  overflow: hidden;
+}
+.tool-call--error { border-color: color-mix(in srgb, var(--c-status-bad) 32%, var(--c-border-1)); }
+.tool-call__head {
+  display: flex; align-items: center; gap: 6px;
+  width: 100%; min-height: 28px; padding: 3px 8px;
+  border: 0; background: transparent; text-align: left; cursor: pointer;
+}
+.tool-call__head:hover { background: var(--c-hover-plate); }
+.tool-call__chev { flex: none; transition: transform .12s; }
+.tool-call__name { flex: none; }
+.tool-call__arg, .tool-call__err {
+  min-width: 0; overflow: hidden; text-overflow: ellipsis; white-space: nowrap;
+}
+.tool-call__err { color: var(--c-status-bad); }
+.tool-call__body {
+  display: flex; flex-direction: column; gap: 3px;
+  padding: 6px 8px 8px;
+  border-top: 1px solid var(--c-divider);
+}
+.tool-call__body .ui-code {
+  display: block; padding: 6px 8px; line-height: 1.55;
+  max-height: 160px; overflow: auto;
+  white-space: pre-wrap; overflow-wrap: anywhere;
+}
+.approval-card { padding: 10px 12px !important; }
+
+/* Permission rules: one compact card per rule; the regex is a folded line. */
+.rule-row {
+  border: 1px solid var(--c-border-1);
+  border-radius: var(--r-2);
+  background: var(--c-surface-1);
+  padding: 6px 9px 5px;
+  display: flex; flex-direction: column; gap: 3px;
+  min-width: 0;
+}
+.rule-row--off { opacity: .62; }
+.rule-row__head { display: flex; align-items: center; gap: 6px; min-width: 0; }
+.rule-row__name { flex: 1; min-width: 0; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; font-size: 12px; }
+.rule-row__pattern {
+  display: flex; align-items: center; gap: 5px; min-width: 0;
+  border: 0; background: transparent; padding: 0; cursor: pointer; text-align: left;
+}
+.rule-row__pattern .ui-code { min-width: 0; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
+.rule-row__full { display: block; padding: 5px 7px; white-space: pre-wrap; overflow-wrap: anywhere; }
+.rule-row__meta { font-size: 10.5px; }
+
+/* Background-subagent completion notice (rendered instead of raw XML). */
+.task-note {
+  border: 1px solid var(--c-border-1);
+  border-left: 2px solid var(--c-status-ok);
+  border-radius: var(--r-2);
+  background: var(--c-surface-1);
+  padding: 3px 8px;
+}
+.task-note__head {
+  display: flex; align-items: center; gap: 6px; width: 100%;
+  border: 0; background: transparent; cursor: pointer; text-align: left; min-height: 26px;
+}
+.task-note__summary { min-width: 0; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; flex: 1; }
+.task-note__body { display: block; padding: 6px 8px; white-space: pre-wrap; overflow-wrap: anywhere; }
+
+/* Thinking: a quiet folded block; expanded text keeps the old muted style. */
+.thinking-block { border-left: 2px solid var(--c-border-2); }
+.thinking-head {
+  display: flex; align-items: center; gap: 6px; width: 100%;
+  padding: 2px 6px; border: 0; background: transparent; cursor: pointer; text-align: left;
+}
+.thinking-head:hover { color: var(--c-ink-2); }
+.thinking-preview { min-width: 0; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
+.thinking-block .md.thinking { padding-top: 2px; }
 .ghost-btn { border: 1px solid var(--c-border-1); border-radius: var(--r-2); padding: 6px 12px; background: transparent; cursor: pointer; }
 .ghost-btn:hover { background: var(--c-hover-plate); }
 .empty-state {
-  margin-block: auto; padding: clamp(24px, 5vw, 64px) 0;
-  display: flex; flex-direction: column; align-items: flex-start; gap: 16px;
+  margin-block: auto; padding: clamp(16px, 4vw, 40px) 0;
+  display: flex; flex-direction: column; align-items: flex-start; gap: 12px;
   animation: workspace-enter var(--d-enter) var(--e-enter) both;
 }
 .empty-state__eyebrow { font-family: var(--font-mono); font-size: 11px; letter-spacing: .12em; text-transform: uppercase; color: var(--c-accent); }
-.empty-state__title { margin: 0; font-family: var(--font-serif); font-size: clamp(26px, 3vw, 36px); line-height: 1.35; font-weight: 500; letter-spacing: -.025em; text-wrap: balance; }
-.empty-state__description { max-width: 52ch; margin: 0; font-size: 14px; color: var(--c-ink-2); line-height: 1.85; overflow-wrap: anywhere; }
-.empty-state__actions { display: flex; flex-wrap: wrap; gap: 8px; margin-top: 8px; }
+.empty-state__title { margin: 0; font-family: var(--font-serif); font-size: clamp(20px, 2.2vw, 24px); line-height: 1.4; font-weight: 600; letter-spacing: -.01em; text-wrap: balance; }
+.empty-state__description { max-width: 52ch; margin: 0; font-size: 14px; color: var(--c-ink-2); line-height: 1.65; overflow-wrap: anywhere; }
+.empty-state__actions { display: flex; flex-wrap: wrap; gap: 8px; margin-top: 4px; }
+.empty-state__actions > .ui-btn { min-height: 36px; }
 .empty-state__actions > * { animation: workspace-enter var(--d-enter) var(--e-enter) both; }
 .empty-state__actions > :nth-child(2) { animation-delay: 40ms; }
 .empty-state__actions > :nth-child(3) { animation-delay: 80ms; }
 @keyframes workspace-enter { from { opacity: 0; transform: translateY(8px); } to { opacity: 1; transform: none; } }
 .connection-notice {
-  display: flex; align-items: flex-start; flex-wrap: wrap; gap: 12px;
-  padding: 16px; border: 1px solid color-mix(in srgb, var(--c-status-bad) 28%, var(--c-border-1));
+  display: grid; grid-template-columns: 17px minmax(0, 1fr) auto; align-items: start; gap: 8px;
+  padding: 12px; border: 1px solid color-mix(in srgb, var(--c-status-bad) 28%, var(--c-border-1));
   border-left: 3px solid var(--c-status-bad); border-radius: var(--r-2);
   background: var(--c-surface-1); color: var(--c-ink);
 }
-.connection-notice > svg { flex: none; margin-top: 2px; color: var(--c-status-bad); }
-.connection-notice__body { flex: 1 1 200px; min-width: 0; }
+.connection-notice > svg { margin-top: 6px; color: var(--c-status-bad); }
+.connection-notice > .ui-btn { min-height: 32px; }
+.connection-notice__body { min-width: 0; }
 .connection-notice__title { margin: 0; font-size: 13px; font-weight: 600; }
 .connection-notice__message { margin: 4px 0 0; color: var(--c-ink-2); font-size: 12px; line-height: 1.7; overflow-wrap: anywhere; white-space: pre-wrap; }
 .app-error-boundary { min-height: 100dvh; padding: clamp(24px, 8vw, 96px); background: var(--c-canvas); }
 .panel-error-boundary { min-width: 0; padding: 24px; background: var(--c-surface-1); border: 1px solid var(--c-border-1); border-radius: var(--r-2); overflow-wrap: anywhere; }
 .app-error-boundary h1, .panel-error-boundary h2 { font-family: var(--font-serif); font-weight: 500; }
-.statusbar { flex-wrap: wrap; background: var(--c-sidebar); }
+/* Long IDs and usage remain readable in a local metadata scroller. */
+.statusbar { flex-wrap: nowrap; background: var(--c-sidebar); }
 .md table { table-layout: fixed; }
 .md th, .md td { overflow-wrap: anywhere; }
 
@@ -1323,15 +1440,14 @@ button.chip:hover:not(:disabled) { background: var(--c-hover-plate); color: var(
   .rail--mobile-open .group-actions { opacity: 1; }
   .rail--mobile-open .rail-foot { padding-bottom: env(safe-area-inset-bottom); }
   .rail--mobile-open .ui-scroll { overscroll-behavior: contain; }
-  .topband { padding: 12px 16px; gap: 8px; }
-  .topband .title { max-width: calc(100% - 52px) !important; flex: 1 1 180px !important; }
-  .topband > div:last-child { flex: 1 1 100%; min-width: 0; }
-  .topband-controls { flex-wrap: wrap !important; justify-content: flex-start; }
-  .stream { padding: 24px 20px 32px; }
+  .topband { min-height: 48px; }
+  .topband .title { flex: 1 1 96px; }
+  .topband-controls { justify-content: flex-start; }
+  .stream { padding: 16px 20px 24px; }
   .wtabs { padding-inline: 16px; }
   .composer-seat { padding: 8px 20px 12px; }
   .subpanel { background: var(--c-surface-1); }
-  .statusbar { column-gap: 8px; row-gap: 4px; padding: 6px 12px; }
+  .statusbar { gap: 6px !important; padding: 4px 12px; }
 }
 @keyframes rail-enter { from { opacity: .8; transform: translateX(-24px); } to { opacity: 1; transform: none; } }
 @media (max-width: 600px) {
@@ -1350,11 +1466,12 @@ button.chip:hover:not(:disabled) { background: var(--c-hover-plate); color: var(
   .settings-main .ui-table__td, .settings-main .ui-table__th { padding-inline: 4px; font-size: 11px; white-space: normal; }
   .stream { padding-inline: 16px; }
   .composer-seat { padding-inline: 12px; padding-bottom: max(8px, env(safe-area-inset-bottom)); }
-  .composer { padding: 12px; }
-  .composer-tools__left { flex-basis: 220px; }
+  .composer { padding: 8px; }
   .composer-input { font-size: 16px; }
-  .empty-state { padding-block: 24px; }
+  .composer-tools .ctx-bar { width: 32px; }
+  .empty-state { padding-block: 16px; }
   .view-seg { flex-wrap: wrap; }
+  .topband-controls .view-seg-btn { min-height: 28px; padding-inline: 8px; }
   .user-row > .ui-card { max-width: 90% !important; }
 }
 @media (prefers-reduced-motion: reduce) {

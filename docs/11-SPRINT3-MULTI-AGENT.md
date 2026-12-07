@@ -12,7 +12,7 @@ agent 手里**；这里补的是"它派出去的子代理能安全、可审计�
 
 | 能力 | 实现 | 位置 |
 |---|---|---|
-| 后台委派 | `Agent` 工具新增 `run_in_background` 与 `description`；立即返回委派 id，不阻塞当前轮次 | `agent/harness.go` |
+| 后台委派 | `Agent` 工具新增 `run_in_background` 与 `description`；立即返回委派 id，不阻塞当前轮次。对话侧同样接入（`agent/conversation_delegation.go`） | `agent/harness.go`、`agent/conversation_delegation.go` |
 | 委派注册表 | 进程内权威状态：id / 类型 / 提示词 / 状态 / 起止 / 耗时 / 输出路径 / 隔离目录 | `harness/delegation/` |
 | 工具池三层过滤 | 子代理定义只拿到显式白名单（`recon`/`verify`），任何定义都不含 `Agent` → 无法递归 | `agent/harness.go` `agentDefinitions` |
 | 工作区隔离 | 后台委派在 `<delegations>/<taskID>/<did>/` 独立目录运行，不污染任务工作区 / DIFF / 检查点；空目录自动清理，写过文件则保留为证据 | `agent/harness.go` |

@@ -62,7 +62,7 @@ func TestCaptureListAndRestore(t *testing.T) {
 	if !contains(plan.Deleted, "new.txt") {
 		t.Fatalf("plan should delete live-only file: %+v", plan)
 	}
-	if !contains(plan.Added, "sub/b.txt") {
+	if !contains(plan.Added, filepath.Join("sub", "b.txt")) {
 		t.Fatalf("plan should recreate deleted checkpoint file: %+v", plan)
 	}
 	if plan.Note == "" || !strings.Contains(plan.Note, "Shell") {

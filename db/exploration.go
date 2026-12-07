@@ -107,6 +107,9 @@ type Activity struct {
 	// MainSeg is the main-agent conversation segment (nil for non-mainagent rows;
 	// nil/0 == the original session). Lets the UI route a mainagent row to its segment.
 	MainSeg *int `json:"main_seg,omitempty"`
+	// Revision is the conversation turn this row belongs to (0 = outside a turn /
+	// legacy). Populated only by the conversation trajectory loader.
+	Revision int64 `json:"revision,omitempty"`
 }
 
 // TokenUsage is a per-worker token aggregate (TokenStatsByWorker).

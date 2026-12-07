@@ -8,8 +8,8 @@ const statusColor = (s) =>
     : s === "done" || s === "achieved" ? "var(--c-status-ok)"
     : s === "failed" || s === "timeout" ? "var(--c-status-bad)"
     : "var(--c-ink-4)";
-const statusLabel = (s) => s === "running" ? "运行中"
-  : s === "done" || s === "achieved" ? "已完成"
+const statusLabel = (s) => s === "running" ? "生成中"
+  : s === "done" || s === "achieved" ? "就绪"
     : s === "failed" || s === "timeout" ? "失败" : "";
 
 export default function WorkspaceTabs({ open, active, onPick, onClose, onNew, pendingByTask = {} }) {
@@ -36,7 +36,7 @@ export default function WorkspaceTabs({ open, active, onPick, onClose, onNew, pe
           const id = String(tab.id);
           const isActive = String(active?.id) === id && active?.type === tab.type;
           const n = pendingByTask[id] || 0;
-          const title = tab.title || (tab.type === "conv" ? "对话 " : "运行 #") + id;
+          const title = tab.title || "对话 " + id;
           const state = n > 0 ? `${n} 个待审批` : statusLabel(tab.status);
           return (
             <div key={tab.type + ":" + id} className={"wtab" + (isActive ? " active" : "")}>
@@ -44,7 +44,7 @@ export default function WorkspaceTabs({ open, active, onPick, onClose, onNew, pe
                       aria-current={isActive ? "page" : undefined}
                       aria-label={title + (state ? `，${state}` : "")}
                       onClick={() => onPick(tab)} onKeyDown={(event) => navigate(event, index)}
-                      title={`${title} · ${tab.type === "conv" ? "对话" : "HARNESS 运行"}${state ? ` · ${state}` : ""}`}>
+                      title={`${title}${state ? ` · ${state}` : ""}`}>
                 <span aria-hidden="true" className="wtab-dot" style={{ background: n > 0 ? "var(--c-status-awaiting)" : statusColor(tab.status) }} />
                 <span className="wtab-title">{title}</span>
               </button>

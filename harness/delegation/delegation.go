@@ -56,6 +56,11 @@ type Record struct {
 	Error       string    `json:"error,omitempty"`
 	WorkDir     string    `json:"work_dir,omitempty"`
 	AgentID     string    `json:"agent_id,omitempty"` // sidechain transcript id
+	// Live is the running child's in-progress text and current tool. Empty for
+	// terminal records (the Result holds the final answer); never journaled.
+	Live     string `json:"live,omitempty"`
+	LiveTool string `json:"live_tool,omitempty"`
+	LiveKind string `json:"live_kind,omitempty"`
 	// Reclaimed marks a delegation whose isolated work directory was removed by
 	// the retention sweep (TTL). The record itself is kept — it is the audit
 	// trail and the console still lists it; only the scratch directory is gone.
@@ -72,6 +77,18 @@ type Record struct {
 type entry struct {
 	rec    Record
 	cancel context.CancelFunc
+	// live is the in-progress stream of a running child: text deltas and the
+	// current tool. It is deliberately NOT journaled — it is ephemeral UI state,
+	// and persisting token deltas would bloat the journal for no audit value.
+	live liveState
+}
+
+// liveState is the streaming preview of one running delegation.
+type liveState struct {
+	text  strings.Builder // assistant text of the current model turn
+	kind  string          // "text" | "thinking"
+	tool  string          // tool currently executing, if any
+	steps int
 }
 
 // Notification is what the parent conversation receives when a background
@@ -311,8 +328,42 @@ func (r *Registry) Sweep(now time.Time, olderThan time.Duration) SweepStats {
 // Start registers a delegation before its goroutine begins. The returned id is
 // what the Agent tool gives the model for a background run.
 func (r *Registry) Start(agentType, prompt, description, workDir string, background bool, started time.Time) string {
+	id, _ := r.tryStart(agentType, prompt, description, workDir, background, started, 0)
+	return id
+}
+
+// MaxParallelError is returned by TryStart when the per-task delegation cap is
+// reached. The Agent tool surfaces it to the model, which then waits for a
+// running child to finish instead of spawning more.
+type MaxParallelError struct{ Max int }
+
+func (e *MaxParallelError) Error() string {
+	return fmt.Sprintf("子代理并发已达上限 %d：请等已有子代理完成，不要继续派发新的子代理。", e.Max)
+}
+
+func (r *Registry) runningLocked() int {
+	n := 0
+	for _, e := range r.entries {
+		if !e.rec.Status.Terminal() {
+			n++
+		}
+	}
+	return n
+}
+
+// TryStart is Start with a concurrency cap (0 = unlimited). It returns
+// MaxParallelError when the cap is already reached, so the caller can tell the
+// model instead of silently queueing unbounded work.
+func (r *Registry) TryStart(agentType, prompt, description, workDir string, background bool, started time.Time, max int) (string, error) {
+	return r.tryStart(agentType, prompt, description, workDir, background, started, max)
+}
+
+func (r *Registry) tryStart(agentType, prompt, description, workDir string, background bool, started time.Time, max int) (string, error) {
 	r.mu.Lock()
 	defer r.mu.Unlock()
+	if max > 0 && r.runningLocked() >= max {
+		return "", &MaxParallelError{Max: max}
+	}
 	r.seq++
 	id := fmt.Sprintf("d%d", r.seq)
 	if started.IsZero() {
@@ -324,7 +375,7 @@ func (r *Registry) Start(agentType, prompt, description, workDir string, backgro
 	}}
 	r.order = append(r.order, id)
 	r.persistLocked(id)
-	return id
+	return id, nil
 }
 
 // AttachCancel stores the cancel func for a running delegation.
@@ -334,6 +385,57 @@ func (r *Registry) AttachCancel(id string, cancel context.CancelFunc) {
 	if e, ok := r.entries[id]; ok {
 		e.cancel = cancel
 	}
+}
+
+// LiveDelta appends a text/thinking delta to a running delegation's preview.
+// At the start of a new model turn the host calls ResetLive first.
+func (r *Registry) LiveDelta(id, kind, delta string) {
+	if delta == "" || kind == "" {
+		return
+	}
+	r.mu.Lock()
+	defer r.mu.Unlock()
+	e, ok := r.entries[id]
+	if !ok || e.rec.Status.Terminal() {
+		return
+	}
+	if e.live.kind != kind {
+		e.live.text.Reset()
+		e.live.kind = kind
+	}
+	// Cap the preview so a runaway child cannot exhaust memory; the durable
+	// transcript still keeps everything.
+	if e.live.text.Len() < 64<<10 {
+		e.live.text.WriteString(delta)
+	}
+}
+
+// LiveTool records the tool a running delegation is executing.
+func (r *Registry) LiveTool(id, tool string) {
+	r.mu.Lock()
+	defer r.mu.Unlock()
+	if e, ok := r.entries[id]; ok && !e.rec.Status.Terminal() {
+		e.live.tool = tool
+	}
+}
+
+// ResetLive clears the preview at a model-turn boundary.
+func (r *Registry) ResetLive(id string) {
+	r.mu.Lock()
+	defer r.mu.Unlock()
+	if e, ok := r.entries[id]; ok {
+		e.live.text.Reset()
+		e.live.kind = ""
+		e.live.tool = ""
+	}
+}
+
+// livePreview returns the current preview for a record (caller holds r.mu).
+func livePreview(e *entry) string {
+	if e.live.text.Len() == 0 {
+		return ""
+	}
+	return e.live.text.String()
 }
 
 // Finish records a terminal state. It is idempotent: a delegation finished
@@ -484,6 +586,9 @@ func (r *Registry) List() []Record {
 		rec := e.rec
 		if !rec.Status.Terminal() {
 			rec.DurationMS = now.Sub(rec.StartedAt).Milliseconds()
+			rec.Live = livePreview(e)
+			rec.LiveTool = e.live.tool
+			rec.LiveKind = e.live.kind
 		}
 		out = append(out, rec)
 	}
@@ -498,7 +603,13 @@ func (r *Registry) Get(id string) (Record, bool) {
 	if !ok {
 		return Record{}, false
 	}
-	return e.rec, true
+	rec := e.rec
+	if !rec.Status.Terminal() {
+		rec.Live = livePreview(e)
+		rec.LiveTool = e.live.tool
+		rec.LiveKind = e.live.kind
+	}
+	return rec, true
 }
 
 // Summary counts delegations by status.
@@ -518,13 +629,7 @@ func (r *Registry) Summary() map[Status]int {
 func (r *Registry) RunningCount() int {
 	r.mu.Lock()
 	defer r.mu.Unlock()
-	n := 0
-	for _, e := range r.entries {
-		if !e.rec.Status.Terminal() {
-			n++
-		}
-	}
-	return n
+	return r.runningLocked()
 }
 
 // KillAll cancels every live delegation in this registry. Called after the

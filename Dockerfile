@@ -1,12 +1,13 @@
 # syntax=docker/dockerfile:1
 #
 # 运行镜像（不在镜像里编译）：只装常用工具，放入**预编译好的 Linux 单二进制**。
-# 二进制由 build.sh 交叉编译，默认输出 dist/artex-<os>-<arch>/artex；这里按 TARGETARCH
-# 取对应架构的那一份。这样多架构构建时 arm64 只需模拟 apt 层，不模拟 Go 编译。
-#
-# 本地手动构建镜像时，先自行准备二进制：
-#   ./build.sh --target linux/amd64        # → dist/artex-linux-amd64/artex
-#   docker build -t artex:local .
+# install.sh/update.sh 在宿主机用 Go（以 go.mod 为准）与 Node 20.19+/22.12+
+# 构建控制台，再交叉编译 Linux 二进制；镜像里不安装 Go/Vite 构建工具链。
+# 默认入口：bash install.sh docker（后续更新：bash update.sh docker）。
+# 手动构建示例（Linux amd64；arm64 请同时替换两个目标架构）：
+#   bash build.sh --target linux/amd64
+#   docker build --platform linux/amd64 -t artex-harness:latest .
+# TARGETARCH 由 BuildKit 按 --platform 自动提供，必须与宿主机预编译产物匹配。
 FROM python:3.12-slim-bookworm
 ARG TARGETARCH
 # 常用工具：ripgrep / curl / vim，加一批 recon 常备件（按需增删）。
@@ -33,7 +34,8 @@ COPY dist/artex-harness-linux-${TARGETARCH}/artex-harness /app/artex-harness
 # 它同时负责把 SIGTERM 转发给 artex —— docker stop 只把信号发给 PID 1，
 # 不转发的话 artex 收不到、做不了优雅关闭，10 秒后被 SIGKILL 硬杀。
 COPY start.sh /app/start.sh
-RUN chmod +x /app/artex-harness /app/start.sh
+# Windows checkout 可能把脚本转为 CRLF，容器入口必须保持 LF。
+RUN sed -i 's/\r$//' /app/start.sh && chmod +x /app/artex-harness /app/start.sh
 COPY skills/ /app/skills/
 # data-harness/ 持久化点
 VOLUME ["/app/data-harness"]

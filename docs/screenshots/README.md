@@ -1,9 +1,12 @@
-# 界面截图
+# 历史界面截图（待重拍）
 
-本目录是**我们自己控制台**的真实截图，路径 `harness/`。参考产品的截图**不随本仓库分发**
-（第三方品牌物料），只在本机 `refs/` 下用于取色与对照——见本文末「参考图」一节。
+**这些图片不是当前首发界面的操作依据，也不是本次端到端验收通过的证据。** `harness/` 保留历史控制台的真实渲染截图；内容主要来自演示种子数据，未连接真实模型。
 
-## 文件清单
+已知过期元素包括侧栏「工作区」分组、composer 目录芯片、工作台「项目」页签、旧版任务/对话控制和模型设置布局，以及早期「新建任务」入口。当前界面为**对话即任务**：无目录选择/改绑、无任务入口，顶栏有轨迹/检查点，设置含运行环境（执行器/全局出口代理）与存储管理。这些图尚未按当前界面重拍。请按根目录 [README](../../README.md) 操作，首发六条路径和执行状态见 [RELEASE-ACCEPTANCE.md](../RELEASE-ACCEPTANCE.md)。
+
+参考产品截图不随本仓库分发，仅用于设计对照，见本文末尾。
+
+## 历史文件清单
 
 全部 1440×900（`harness-17` 为 900×900，专门展示窄窗口布局），浅色为主，含一张深色。
 
@@ -27,45 +30,18 @@
 | `harness-16-chat-light.png` | 对话这条产品线：侧栏「对话」分组、用户消息 + Markdown 三段结论 |
 | `harness-17-narrow-900.png` | 窄窗口 900px：侧栏隐藏、右栏转为底部横条（工作台页签仍在） |
 
-> **时效提示（2026-11-22）**：这批截图仍带着已被移除的界面元素——侧栏「工作区」分组、composer 的目录芯片、
-> 工作台的「项目」页签（见 `PROVENANCE.md` §3.32）。文案已按当前界面对齐，图片本身尚未重拍；
-> 重拍需要 `seed-demo.sh` 灌一个独立测试库后再跑 `capture.mjs`，不要把脚本指向在用的 `artex_harness`。
+## 重拍要求与旧脚本边界
 
-## 这些图是怎么来的（可复算）
+`seed-demo.sh` 与 `capture.mjs` 是生成这批历史图片的辅助脚本，DOM 选择器与演示状态尚未随当前界面重新验收，**不能保证直接复跑成功**。旧脚本曾通过 CDP 打开面板并截图；它们不运行真实模型，也不能替代首发验收。
 
-两个脚本，都在本目录：
+重拍时使用独立 PostgreSQL 数据库与数据目录，先核对种子脚本会删除哪些数据，严禁指向在用的 `artex_harness` 数据库。构建当前 `server/console-app/` 并启动当前二进制，保留正常登录门；临时 token、截图、浏览器配置与验收日志只放会话 scratch。不要沿用旧流程的项目目录绑定调用。
 
-1. `seed-demo.sh` —— 把「一次已完成的 HARNESS 运行」写进一个**独立测试库**：
-   task + activity（thinking / text / tool_use / tool_result / intercept_request / usage）
-   + `harness_revisions`（轮次边界）+ 项目目录与基线 + 委派 journal + 一条对话。
-2. `capture.mjs` —— 用 CDP（headless Chrome）登录、逐个打开面板、**断言到达预期状态**后截图。
-
-```bash
-# 1) 起一个独立库与数据目录（不要指向开发库）
-createdb artex_shots
-HARNESS_PG_DSN="postgres:///artex_shots?sslmode=disable" ./artex -addr 127.0.0.1:8796 -data /tmp/shotdata &
-TOK=$(curl -s -X POST localhost:8796/api/auth/init -H 'Content-Type: application/json' \
-      -d '{"password":"…"}' | jq -r .token)
-
-# 2) 灌演示数据（脚本会删掉上一次的演示任务，可重复执行）
-./docs/screenshots/seed-demo.sh "postgres:///artex_shots?sslmode=disable" /tmp/shotdata
-
-# 3) 重启服务：任务列表在内存里，直接写库不会进管理器
-# 4) 绑定项目目录 + 真实拉起浏览器会话（截图里那两个 live 是真的 MCP 进程）
-curl -X PUT localhost:8796/api/tasks/1/project -H "Authorization: Bearer $TOK" \
-     -H 'Content-Type: application/json' -d '{"project_dir":"/tmp/shotdata/projects/acme-demo"}'
-curl -X POST localhost:8796/api/harness/browser/restart -H "Authorization: Bearer $TOK" \
-     -H 'Content-Type: application/json' -d '{"task":"1"}'
-
-# 5) 抓图（写到自己指定的目录）
-TOKEN_FILE=/tmp/tok OUT=/tmp/shots-out node docs/screenshots/capture.mjs
-```
+图片至少覆盖：首次登录、新建任务目标、首次模型默认标记、HARNESS 连续两轮、暂停/恢复、普通对话停止与草稿、审批允许/拒绝、亮暗主题与窄屏。每张记录源码版本、主题、分辨率、真实/种子数据来源，以及是否使用真实模型。重拍并核对后再更新清单；本次没有改写或重新生成图片。
 
 ### 诚实边界
 
 - **内容是构造的**：命令、输出、结论都是演示数据，不是对任何真实目标的扫描结果。
-- **界面是真实的**：同一份二进制、同一套接口、同一份 `tokens.css`；`capture.mjs` 每个状态
-  都有断言（找不到元素就报 `MISSING`，不静默跳过），所以图能反映真实渲染。
+- **渲染属于当时版本**：图片来自当时二进制与接口的真实页面，抓图脚本曾断言相应元素；当前 DOM 与样式已变化，旧图不能证明当前渲染或按钮行为。
 - 构建这套图的机器**没有 LLM 端点**（`llm_profiles = 0`，引擎 idle），因此跑不出一轮真实
   agent 对话——这是为什么要用种子数据。真实长跑的截图需要在配好端点的环境里重抓。
 - 子代理明细（点进去看每一步）需要磁盘 sidechain，种子数据没有，所以那两行显示

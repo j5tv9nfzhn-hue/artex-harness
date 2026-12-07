@@ -18,6 +18,7 @@ import (
 	"net/http"
 	"os"
 	"path/filepath"
+	"strconv"
 	"strings"
 	"time"
 
@@ -57,8 +58,13 @@ type subagentMeta struct {
 // subagentIndex 扫一次 sidechain 目录，返回 agentID → 识别信息。
 // 只有子代理真正跑过（写过 transcript）才会出现。
 func (s *Server) subagentIndex(expID int64) map[string]subagentMeta {
+	return s.subagentIndexSession(subagentSessionID(expID))
+}
+
+// subagentIndexSession indexes one transcript session's sidechains. Task sessions
+// are "exp<id>-..."; conversation sessions are "conv-<id>".
+func (s *Server) subagentIndexSession(session string) map[string]subagentMeta {
 	out := map[string]subagentMeta{}
-	session := subagentSessionID(expID)
 	dir := filepath.Join(s.m.dir, "transcripts", session, "subagents")
 	entries, err := os.ReadDir(dir)
 	if err != nil {
@@ -153,17 +159,29 @@ func matchSubagent(idx map[string]subagentMeta, prompt string, startedAt time.Ti
 
 // harnessSubagentDetail 服务 GET /api/harness/subagent/{agent}?task=N
 func (s *Server) harnessSubagentDetail(w http.ResponseWriter, r *http.Request) {
-	t := s.m.ResolveTask(r.URL.Query().Get("task"))
-	if t == nil {
-		writeErr(w, http.StatusNotFound, "task not found")
-		return
-	}
+	scope := r.URL.Query().Get("task")
 	agentID := strings.TrimSpace(r.PathValue("agent"))
 	if agentID == "" || strings.ContainsAny(agentID, "/\\") {
 		writeErr(w, http.StatusBadRequest, "agent is required")
 		return
 	}
-	session := subagentSessionID(t.ExpID)
+	// Task sessions are named "exp<id>-..."; conversations use their chat
+	// session id ("conv-<id>"), which is also the sidechain directory.
+	session := ""
+	label := scope
+	if t := s.m.ResolveTask(scope); t != nil {
+		session = subagentSessionID(t.ExpID)
+		label = t.ID
+	} else if id, err := strconv.ParseInt(scope, 10, 64); err == nil {
+		if c, _ := s.m.pg.GetConversation(id); c != nil {
+			session = s.convBusyKey(id)
+			label = strconv.FormatInt(id, 10)
+		}
+	}
+	if session == "" {
+		writeErr(w, http.StatusNotFound, "task or conversation not found")
+		return
+	}
 	path := s.subagentStore().AgentPath(session, agentID)
 	recs, err := s.subagentStore().Load(path)
 	if err != nil {
@@ -172,17 +190,32 @@ func (s *Server) harnessSubagentDetail(w http.ResponseWriter, r *http.Request) {
 	}
 	if len(recs) == 0 {
 		writeJSON(w, http.StatusOK, map[string]any{
-			"task": t.ID, "agent_id": agentID, "session": session,
+			"task": label, "agent_id": agentID, "session": session,
 			"steps": []subagentStep{},
 			"note":  "这个子代理还没有落盘的会话记录（可能刚派发，或运行在旧版本上）。",
 		})
 		return
 	}
 	steps := stepsFromRecords(recs)
-	writeJSON(w, http.StatusOK, map[string]any{
-		"task": t.ID, "agent_id": agentID, "session": session,
+	out := map[string]any{
+		"task": label, "agent_id": agentID, "session": session,
 		"steps": steps,
-	})
+	}
+	// While the child is still running, the sidechain only holds completed
+	// turns. Merge the registry's live preview so the detail pane streams the
+	// current turn without a page refresh.
+	if did := strings.TrimSpace(r.URL.Query().Get("delegation")); did != "" {
+		reg, ok := s.registryForScope(scope)
+		if ok {
+			if rec, found := reg.Get(did); found {
+				out["state"] = string(rec.Status)
+				out["live"] = rec.Live
+				out["live_tool"] = rec.LiveTool
+				out["live_kind"] = rec.LiveKind
+			}
+		}
+	}
+	writeJSON(w, http.StatusOK, out)
 }
 
 // stepsFromRecords 把 transcript 记录摊平成前端能直接渲染的一串步骤，并把

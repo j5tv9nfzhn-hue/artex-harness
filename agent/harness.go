@@ -28,6 +28,7 @@ import (
 	"github.com/Autumn-27/artex/db"
 	"github.com/Autumn-27/artex/harness/delegation"
 	"github.com/Autumn-27/artex/llmpool"
+	"github.com/Autumn-27/artex/llmrec"
 	"github.com/Autumn-27/norma/agentcore"
 	"github.com/Autumn-27/norma/harness"
 	"github.com/Autumn-27/norma/llm"
@@ -66,6 +67,9 @@ type HarnessAgent struct {
 	// parent; only then is it drained from the registry, so a paused or deleted
 	// task keeps the completion until it can be delivered.
 	delegationNotify func(taskID int64, text string) bool
+	// maxSubagents caps simultaneously running delegations (0 = unlimited). Read
+	// at dispatch time so a settings change applies to the next dispatch.
+	maxSubagents func() int
 	// runBudget, when > 0, overrides the wall-clock budget for this task's
 	// runs (set from the task's run_budget_minutes at creation). Zero means
 	// "not set": fall back to runBudget() (HARNESS_RUN_BUDGET or 20m default).
@@ -88,6 +92,16 @@ func (h *HarnessAgent) SetNoaEnabled(fn func() bool)   { h.noaEnabledFn = fn }
 func (h *HarnessAgent) SetMaxTokens(fn func() int)     { h.maxTokensFn = fn }
 func (h *HarnessAgent) SetDelegationNotifier(fn func(taskID int64, text string) bool) {
 	h.delegationNotify = fn
+}
+
+// SetMaxSubagents wires the per-task subagent concurrency cap (nil/0 = unlimited).
+func (h *HarnessAgent) SetMaxSubagents(fn func() int) { h.maxSubagents = fn }
+
+func (h *HarnessAgent) subagentCap() int {
+	if h.maxSubagents == nil {
+		return 0
+	}
+	return h.maxSubagents()
 }
 func (h *HarnessAgent) SetCompactionWindowResolver(fn func() int) { h.windowFn = fn }
 func (h *HarnessAgent) SetFindingRecorder(f FindingRecorder)      { h.findingRecorder = f }
@@ -164,6 +178,9 @@ type HarnessRunRequest struct {
 	Assets *db.AssetStore
 	Store  *db.ExplorationStore
 	Emit   func(db.Activity)
+	// InputHandoff runs after transcript restoration and immediately before
+	// Prompt. An error prevents provider/tool execution and permits input retry.
+	InputHandoff func() error
 }
 
 // harnessExcludedTools are the ARTEX tools that only make sense inside the
@@ -256,6 +273,7 @@ func (h *HarnessAgent) Run(ctx context.Context, req HarnessRunRequest) (string, 
 		opts.Settlement = settle
 	}
 	runCfg.ApplyModelDefaults(&opts)
+	TuneHarnessCompaction(opts.Compaction)
 	runCfg.WithTodos(&opts)
 	if h.compactHook != nil && opts.Compaction != nil {
 		cfg := *opts.Compaction
@@ -273,7 +291,37 @@ func (h *HarnessAgent) Run(ctx context.Context, req HarnessRunRequest) (string, 
 	enableNoa(&opts, h.noaEnabledFn, h.workDir, noaSession, noaWarn(noaSession))
 
 	input := fmt.Sprintf(harnessRoundIntro, req.Goal, orNoDescription(req.Description), req.Input)
-	return captureRun(ctx, opts, input, emit)
+	return captureHarnessRun(ctx, opts, input, def.UnlockSkill, emit, req.InputHandoff)
+}
+
+// Each harness turn creates a fresh session but continues the same transcript.
+// Keep this restore policy local to HARNESS; other runners may start fresh runs.
+func captureHarnessRun(ctx context.Context, opts agentcore.Options, input string, unlockSkill func(string), emit func(db.Activity), handoff ...func() error) (string, harness.TerminalReason, error) {
+	s := agentcore.NewSession(opts)
+	defer s.Close()
+	fail := func(err error) (string, harness.TerminalReason, error) {
+		if emit != nil {
+			emit(db.Activity{Kind: "result", IsError: true, Summary: err.Error(), Detail: err.Error()})
+		}
+		return "", "", err
+	}
+	if opts.Transcript != nil {
+		// Resume treats a missing transcript as the first turn. Other read errors,
+		// including corrupt JSONL, must stop before appending or calling the model.
+		if err := s.Resume(opts.SessionID); err != nil {
+			return fail(fmt.Errorf("resume harness session %q: %w", opts.SessionID, err))
+		}
+	}
+	seedUnlockFromHistory(s.Messages(), unlockSkill)
+	if err := ctx.Err(); err != nil {
+		return "", "", err
+	}
+	if len(handoff) > 0 && handoff[0] != nil {
+		if err := handoff[0](); err != nil {
+			return fail(fmt.Errorf("handoff harness input: %w", err))
+		}
+	}
+	return captureRunSession(ctx, s, input, emit)
 }
 
 func orNoDescription(s string) string {
@@ -330,11 +378,12 @@ func harnessSituationBlock(tsx *ToolSet) string {
 	return b.String()
 }
 
-// defaultSubagentTimeout bounds one subagent run.
-//
-// Why a separate budget at all: a subagent is a *delegated* unit of work with its own
-// tool loop, so it must not inherit the parent run's turn budget (that is the bug this
-// constant exists next to — see subagentContext).
+// defaultSubagentTimeout is the fallback ONLY when the operator explicitly sets a
+// malformed HARNESS_SUBAGENT_TIMEOUT. By default a subagent is UNBOUNDED (0): the
+// model observes its own progress and decides when it is done. The old 10-minute
+// wall clock silently killed long children mid-work with no result — the model
+// was never told why and the work was lost. Use HARNESS_SUBAGENT_TIMEOUT to impose
+// an optional operator-side ceiling (e.g. "30m"); 0 / unset = no timeout.
 const defaultSubagentTimeout = 10 * time.Minute
 
 // runBudgetEnv / defaultRunBudget bound ONE harness run (wall clock).
@@ -372,11 +421,17 @@ func SubagentBudget() time.Duration { return subagentTimeout() }
 // subagentTimeoutEnv lets an operator raise/lower the cap without a rebuild.
 const subagentTimeoutEnv = "HARNESS_SUBAGENT_TIMEOUT"
 
-// subagentTimeout resolves the bound for one subagent run.
+// subagentTimeout resolves the optional bound for one subagent run. 0 means
+// "unbounded": the child runs until it finishes or is stopped. A malformed value
+// falls back to the default so a typo can never silently disable the operator's
+// intended ceiling.
 func subagentTimeout() time.Duration {
 	raw := strings.TrimSpace(os.Getenv(subagentTimeoutEnv))
 	if raw == "" {
-		return defaultSubagentTimeout
+		return 0 // unbounded by default: the model self-observes
+	}
+	if raw == "0" || strings.EqualFold(raw, "off") || strings.EqualFold(raw, "none") {
+		return 0
 	}
 	// Accept "90s", "10m", or a bare number of seconds.
 	if d, err := time.ParseDuration(raw); err == nil && d > 0 {
@@ -407,13 +462,48 @@ func subagentTimeout() time.Duration {
 // state than one that finishes and reports — and it is bounded, since nothing else
 // keeps the goroutine alive.
 func subagentContext(parent context.Context) (context.Context, context.CancelFunc) {
-	return context.WithTimeout(context.WithoutCancel(parent), subagentTimeout())
+	base := context.WithoutCancel(parent)
+	if d := subagentTimeout(); d > 0 {
+		return context.WithTimeout(base, d)
+	}
+	// Unbounded: only an explicit cancel (operator stop / shutdown) ends it.
+	return context.WithCancel(base)
 }
 
 // shouldStartSubagent reports whether a delegation may begin now. A run that is
 // already canceled must not START new work (that would just burn tokens after a stop),
 // but an already-started subagent is allowed to finish (see subagentContext).
 func shouldStartSubagent(ctx context.Context) bool { return ctx.Err() == nil }
+
+// subagentWrapContext labels a child's LLM calls as a separate usage lane
+// (`worker="subagent"`). A subagent is an INDEPENDENT context — it does not share
+// the parent window — so its token spend must not be folded into the parent
+// conversation's meter; the session日志 ledger still records it, tagged apart.
+func subagentWrapContext(ctx context.Context) context.Context {
+	return llmrec.WithWorker(ctx, "subagent")
+}
+
+// liveAgentEvent returns the OnEvent tap that mirrors a child's stream into the
+// delegation registry, so the console can poll live text/tool progress without
+// waiting for the run to finish or refreshing the page.
+func liveAgentEvent(reg *delegation.Registry, id string) func(harness.Event) {
+	return func(ev harness.Event) {
+		switch ev.Kind {
+		case harness.KindText:
+			reg.LiveDelta(id, "text", ev.Text)
+		case harness.KindThinking:
+			reg.LiveDelta(id, "thinking", ev.Text)
+		case harness.KindToolUse:
+			if ev.ToolUse != nil {
+				// A tool call ends the current text run: keep only the live tool.
+				reg.ResetLive(id)
+				reg.LiveTool(id, ev.ToolUse.Name)
+			}
+		case harness.KindToolResult:
+			reg.LiveTool(id, "")
+		}
+	}
+}
 
 // agentTool wraps norma's Agent tool so a delegation is visible in the harness
 // event stream: the parent's transcript shows who was dispatched and what came
@@ -468,7 +558,10 @@ func (h *HarnessAgent) agentTool(base []actool.CoreTool, emit func(db.Activity),
 				return actool.Errorf("Error: unknown agent_type " + agentType), nil
 			}
 			reg := delegation.Global.For(fmt.Sprint(taskID), h.delegationOutputDir(taskID))
-			id := reg.Start(agentType, prompt, description, tc.WorkingDir, background, time.Now())
+			id, err := reg.TryStart(agentType, prompt, description, tc.WorkingDir, background, time.Now(), h.subagentCap())
+			if err != nil {
+				return actool.Errorf("Error: " + err.Error()), nil
+			}
 			if emit != nil {
 				label := "派发子代理"
 				if background {
@@ -490,7 +583,12 @@ func (h *HarnessAgent) agentTool(base []actool.CoreTool, emit func(db.Activity),
 						"现在可以继续做别的事。用 /api/harness/delegations/%d 查看状态。",
 					id, agentType, taskID)), nil
 			}
-			res, err := h.callDelegation(ctx, inner, in, tc, agentType)
+			// Foreground: attach the same live tap so the panel streams too.
+			cfg.OnEvent = liveAgentEvent(reg, id)
+			cfg.OnAgentID = func(aid string) { reg.SetAgentID(id, aid) }
+	cfg.WrapContext = subagentWrapContext
+			live := subagent.NewTool(cfg)
+			res, err := h.callDelegation(ctx, live, in, tc, agentType)
 			h.finishDelegation(reg, id, res, err, emit, false, taskID)
 			return res, err
 		},
@@ -552,7 +650,7 @@ func (h *HarnessAgent) agentDefinitions(base []actool.CoreTool) map[string]subag
 }
 
 // callDelegation runs one (foreground) subagent, detached from the parent's
-// cancellation but bounded by its own timeout (docs/08 §1).
+// cancellation. It is unbounded unless the operator set HARNESS_SUBAGENT_TIMEOUT.
 func (h *HarnessAgent) callDelegation(ctx context.Context, inner actool.CoreTool, in json.RawMessage,
 	tc *actool.ToolContext, agentType string) (actool.Result, error) {
 	subCtx, cancelSub := subagentContext(ctx)
@@ -566,12 +664,20 @@ func (h *HarnessAgent) callDelegation(ctx context.Context, inner actool.CoreTool
 
 // startBackgroundDelegation runs a delegation in its own goroutine. The child
 // context is detached from the parent's turn cancellation (so a finished parent
-// turn does not kill it) but keeps its own timeout AND an explicit cancel func
-// the operator can trigger through the registry.
+// turn does not kill it); it is unbounded unless the operator set a timeout.
 func (h *HarnessAgent) startBackgroundDelegation(reg *delegation.Registry, id string, cfg subagent.Config,
 	agentType string, in json.RawMessage, tc *actool.ToolContext, emit func(db.Activity), taskID int64) {
-	bgCtx, cancel := context.WithTimeout(context.Background(), subagentTimeout())
+	var bgCtx context.Context
+	var cancel context.CancelFunc
+	if d := subagentTimeout(); d > 0 {
+		bgCtx, cancel = context.WithTimeout(context.Background(), d)
+	} else {
+		bgCtx, cancel = context.WithCancel(context.Background())
+	}
 	reg.AttachCancel(id, cancel)
+	cfg.OnEvent = liveAgentEvent(reg, id)
+	cfg.OnAgentID = func(aid string) { reg.SetAgentID(id, aid) }
+	cfg.WrapContext = subagentWrapContext
 	_, prompt, _, _ := peekAgentInput(in)
 	// Isolate the background run in its own directory under the delegation store,
 	// NOT the parent workspace. Concurrent delegations (and their file writes)
