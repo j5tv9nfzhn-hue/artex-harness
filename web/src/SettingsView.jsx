@@ -989,6 +989,7 @@ const RUN_TOGGLES = [
   { key: "agent_traffic_binding", label: "Agent 自动绑定流量", hint: "任务结束时自动把录到的流量绑定到本次任务的发现。" },
   { key: "llm_pool_enabled", label: "LLM 轮询（故障转移）", hint: "当前模型配置不可用时，自动切到下一个已配置的模型。" },
   { key: "llm_record", label: "LLM 调用正文录制", hint: "额外保存完整的请求/响应正文用于排查；会话日志的 token 用量无需开启此项。" },
+  { key: "conversation_ai_title", label: "AI 自动命名标题", hint: "新会话首条消息后由模型生成简短标题并替换到侧栏与页签；关闭时沿用截取首行 40 字的标题。" },
 ];
 
 /* 自更新 SSE 的 phase 取值（见 selfupdate/stage.go）。 */

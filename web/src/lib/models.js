@@ -51,3 +51,24 @@ export function firstNewDefaultId(profiles, createdIds) {
   if (defaultProfileId(profiles)) return null;
   return createdIds.map(profileNumber).find(Boolean) || null;
 }
+
+/**
+ * Reasoning-effort options for a profile, from the model's known catalog.
+ * The backend DTO carries `reasoning_efforts` (catalog-derived); for models
+ * without a catalog entry we only offer the profile's single configured
+ * effort (if any) — never invent a low/medium/high ladder the endpoint may
+ * reject. Unknown + unconfigured ⇒ [] (inherit-only in the UI).
+ */
+export function reasoningOptionsForProfile(profile) {
+  if (!profile) return [];
+  if (Array.isArray(profile.reasoning_efforts) && profile.reasoning_efforts.length) {
+    return profile.reasoning_efforts.filter(v => typeof v === "string" && v !== "");
+  }
+  return profile.reasoning_effort ? [profile.reasoning_effort] : [];
+}
+
+/** Whether a conversation's explicit effort is still valid for a profile. */
+export function effortValidForProfile(effort, profile) {
+  if (!effort) return true; // inherit is always valid
+  return reasoningOptionsForProfile(profile).includes(effort);
+}

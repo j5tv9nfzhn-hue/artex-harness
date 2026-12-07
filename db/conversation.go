@@ -222,6 +222,20 @@ func (d *DB) RenameConversation(id int64, title string) error {
 	return err
 }
 
+// RenameConversationIfTitle replaces the title only while it still equals
+// expected (the auto-generated placeholder captured at send time). It reports
+// whether the row was updated — a manual rename during the AI-title window
+// (≤25s) changes the title, so the conditional update loses the race and the
+// user's choice stands. This mirrors SetTaskName's `name=”` guard for tasks.
+func (d *DB) RenameConversationIfTitle(id int64, expected, title string) (bool, error) {
+	res, err := d.Exec(`UPDATE conversations SET title=$1 WHERE id=$2 AND title=$3`, title, id, expected)
+	if err != nil {
+		return false, err
+	}
+	n, err := res.RowsAffected()
+	return err == nil && n == 1, err
+}
+
 // TouchConversation bumps updated_at so the thread floats to the top of the list.
 func (d *DB) TouchConversation(id int64) error {
 	_, err := d.Exec(`UPDATE conversations SET updated_at=now() WHERE id=$1`, id)

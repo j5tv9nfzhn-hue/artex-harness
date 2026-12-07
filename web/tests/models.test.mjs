@@ -1,6 +1,6 @@
 import assert from "node:assert/strict";
 import test from "node:test";
-import { conversationProfileId, defaultProfileId, firstNewDefaultId, profileList, taskModelChange, taskProfileId } from "../src/lib/models.js";
+import { conversationProfileId, defaultProfileId, effortValidForProfile, firstNewDefaultId, profileList, reasoningOptionsForProfile, taskModelChange, taskProfileId } from "../src/lib/models.js";
 
 const profiles = [{ id: "1", is_default: true }, { id: "2" }, { id: 3 }];
 
@@ -55,4 +55,17 @@ test("model list accepts supported response shapes and rejects malformed data fo
   assert.equal(profileList({ profiles }), profiles);
   assert.equal(profileList({ items: profiles }), profiles);
   for (const data of [null, {}, { profiles: "bad" }]) assert.throws(() => profileList(data));
+});
+
+test("reasoning options follow the selected model's catalog, never a hardcoded ladder", () => {
+  assert.deepEqual(reasoningOptionsForProfile({ reasoning_efforts: ["low", "medium", "high", "max"] }), ["low", "medium", "high", "max"]);
+  assert.deepEqual(reasoningOptionsForProfile({ reasoning_efforts: ["minimal", "low", "medium", "high"] }), ["minimal", "low", "medium", "high"]);
+  // Unknown model: only its single configured effort (if any) — no invented ladder.
+  assert.deepEqual(reasoningOptionsForProfile({ reasoning_effort: "high" }), ["high"]);
+  assert.deepEqual(reasoningOptionsForProfile({}), []);
+  assert.deepEqual(reasoningOptionsForProfile(null), []);
+  // A stale effort from another model is invalid for the new one; inherit always valid.
+  assert.equal(effortValidForProfile("high", { reasoning_efforts: ["low"] }), false);
+  assert.equal(effortValidForProfile("low", { reasoning_efforts: ["low"] }), true);
+  assert.equal(effortValidForProfile("", { reasoning_efforts: ["low"] }), true);
 });

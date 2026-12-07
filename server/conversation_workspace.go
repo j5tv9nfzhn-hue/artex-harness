@@ -229,9 +229,15 @@ func (s *Server) conversationBudget(w http.ResponseWriter, r *http.Request) {
 		if cfg, ok := s.loadProfileConfig(*eff); ok {
 			window = cfg.CompactionWindow()
 		}
-	} else if active, err := s.m.pg.ActiveProfile(); err == nil && active != nil {
-		if cfg, ok := s.loadProfileConfig(active.ID); ok {
-			window = cfg.CompactionWindow()
+	}
+	if window <= 0 {
+		// Fall through to the globally active profile exactly like the runner
+		// (resolveChatAgent): an unloadable pin must not silently shrink the
+		// meter to the 200K default underneath a 1M model.
+		if active, err := s.m.pg.ActiveProfile(); err == nil && active != nil {
+			if cfg, ok := s.loadProfileConfig(active.ID); ok {
+				window = cfg.CompactionWindow()
+			}
 		}
 	}
 	if window <= 0 {
@@ -258,7 +264,9 @@ func (s *Server) conversationBudget(w http.ResponseWriter, r *http.Request) {
 		if pct > 100 {
 			pct = 100
 		}
-		if u.PrevAt.Valid && u.OutputTokens >= u.PrevOutput {
+		// Gap sample: pct/input describe the previous run's last turn (last
+		// known context size) — never present its stale delta rate as live.
+		if !u.Gap && u.PrevAt.Valid && u.OutputTokens >= u.PrevOutput {
 			if secs := u.LastAt.Sub(u.PrevAt.Time).Seconds(); secs > 0.2 {
 				tps = float64(u.OutputTokens-u.PrevOutput) / secs
 			}
@@ -266,7 +274,7 @@ func (s *Server) conversationBudget(w http.ResponseWriter, r *http.Request) {
 	}
 	writeJSON(w, http.StatusOK, map[string]any{
 		"window": window, "last_input": input, "last_output": output,
-		"pct": pct, "tps": tps, "measured": has,
+		"pct": pct, "tps": tps, "measured": has, "gap": u.Gap,
 	})
 }
 

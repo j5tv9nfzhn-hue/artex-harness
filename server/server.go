@@ -3092,7 +3092,9 @@ func (s *Server) settingsPayload() map[string]any {
 		"noa_compaction": s.m.NoaCompactionEnabled(),
 		// 漏洞 IM 推送的全局项。渠道本身是独立资源，走 /api/notify/* 管理；
 		// 这里只放「作用于全部渠道」的三项。
-		"notify_enabled":             s.m.pg.GetBool(settingNotifyEnabled, true),
+		"notify_enabled": s.m.pg.GetBool(settingNotifyEnabled, true),
+		// 新会话 AI 自动命名（默认开）：首条消息后由模型生成短标题替换占位标题。
+		"conversation_ai_title":      s.m.pg.GetBool(settingConversationAITitle, true),
 		"notify_public_base_url":     notifyPublicBaseURL(s.m.pg),
 		"notify_digest_interval_min": notifyDigestIntervalMin(s.m.pg),
 	}
@@ -3168,9 +3170,10 @@ func (s *Server) putSettings(w http.ResponseWriter, r *http.Request) {
 		NoaCompaction *bool `json:"noa_compaction"`
 		// 漏洞 IM 推送的全局项。三者都由投递引擎每轮读一次，改完即时生效，
 		// 不需要重建 agent 或重启。
-		NotifyEnabled    *bool   `json:"notify_enabled"`
-		NotifyBaseURL    *string `json:"notify_public_base_url"`
-		NotifyDigestMins *int    `json:"notify_digest_interval_min"`
+		NotifyEnabled       *bool   `json:"notify_enabled"`
+		ConversationAITitle *bool   `json:"conversation_ai_title"`
+		NotifyBaseURL       *string `json:"notify_public_base_url"`
+		NotifyDigestMins    *int    `json:"notify_digest_interval_min"`
 	}
 	if err := json.NewDecoder(r.Body).Decode(&req); err != nil {
 		writeErr(w, 400, err.Error())
@@ -3198,6 +3201,13 @@ func (s *Server) putSettings(w http.ResponseWriter, r *http.Request) {
 	// 推送全局项:投递引擎每轮重新读取,所以即时生效、无需重启。
 	if req.NotifyEnabled != nil {
 		if err := s.m.pg.SetBool(settingNotifyEnabled, *req.NotifyEnabled); err != nil {
+			writeErr(w, 500, err.Error())
+			return
+		}
+	}
+	// AI 自动命名标题：发送时每程现读，即时生效（含进行中的 25s 生成窗口外的新会话）。
+	if req.ConversationAITitle != nil {
+		if err := s.m.pg.SetBool(settingConversationAITitle, *req.ConversationAITitle); err != nil {
 			writeErr(w, 500, err.Error())
 			return
 		}

@@ -3,11 +3,10 @@ import { useEffect, useId, useRef, useState } from "react";
 import { IconButton, Select, TextArea, Tooltip } from "./ui.jsx";
 import { ArrowUp, LoaderCircle, Plus, ShieldCheck, SlidersHorizontal, Square, Zap } from "lucide-react";
 import { modelLabel } from "./lib/providers.js";
-import { conversationProfileId } from "./lib/models.js";
+import { conversationProfileId, effortValidForProfile, reasoningOptionsForProfile } from "./lib/models.js";
 import { conversationControls, draftAfterSend } from "./lib/conversations.js";
 
-const EFFORT_LABEL = { low: "低", medium: "中", high: "高", minimal: "极低", xhigh: "极高" };
-const EFFORTS = ["low", "medium", "high"];
+const EFFORT_LABEL = { low: "低", medium: "中", high: "高", minimal: "极低", xhigh: "极高", max: "最高" };
 
 export default function Composer({
   convId, conversation, profiles = [], profilesLoading = false, profilesError = "", onReloadModels,
@@ -86,18 +85,26 @@ export default function Composer({
   const profileId = optimisticProfile ?? inheritedProfile;
   const effort = optimisticEffort ?? conversation?.reasoning_effort ?? "";
   const current = profiles.find(p => String(p.id) === profileId);
+  const effortOptions = reasoningOptionsForProfile(current);
   const generating = !!convId && (conversationRunning || runPending);
   const controls = conversationControls({ selected: convId, archived, running: generating, sending: busy, stopping: !!stopPhase });
   const active = controls.canEdit;
 
   // Live meter: real usage rows only. Poll faster while a turn streams.
+  // Switching conversations must not keep showing the previous one's meter
+  // until the first fetch lands (that stale value rode along with the 100%
+  // flash), and overlapping polls are sequence-guarded so a slow response
+  // issued during the inter-run gap cannot overwrite a newer normal one.
+  useEffect(() => { setUsage(null); }, [convId]);
   useEffect(() => {
     if (!convId) { setUsage(null); return; }
     let dead = false;
+    let seq = 0;
     const load = async () => {
+      const mine = ++seq;
       try {
         const d = await requestJSON(`/api/conversations/${encodeURIComponent(convId)}/budget`);
-        if (!dead) setUsage(d);
+        if (!dead && mine === seq) setUsage(d);
       } catch { /* meter is supplemental */ }
     };
     load();
@@ -227,12 +234,17 @@ export default function Composer({
     }
   }
 
-  function changeModel(id) {
+  async function changeModel(id) {
     if (!convId || tuningRequest.current) return;
     const profile = profiles.find(p => String(p.id) === String(id));
     if (!profile) { setErr("所选模型已不可用，请刷新模型列表"); return; }
     setOptimisticProfile(String(id));
-    void tuneProfile(profile);
+    await tuneProfile(profile);
+    // 新模型不支持当前显式档位时回落「跟随模型」，避免把上个模型的档位发给新端点。
+    if (effort && !effortValidForProfile(effort, profile)) {
+      setOptimisticEffort("");
+      await tuneEffort("");
+    }
   }
 
   function changeEffort(value) {
@@ -288,6 +300,10 @@ export default function Composer({
         </div>
         <div className="composer-tools">
           <div className="composer-tools__left">
+            <Tooltip content="插入文件引用（@）">
+              <button type="button" className="tool-icon" aria-label="插入文件引用" disabled={!convId || !active}
+                onClick={() => { setText(value => value + "@"); taRef.current?.focus(); }}><Plus size={13} /></button>
+            </Tooltip>
             <Tooltip content="选择本对话使用的模型，后续调用生效">
               <span className="tool-chip">
                 <Zap size={12} />
@@ -304,24 +320,20 @@ export default function Composer({
             <Tooltip content="思考等级只作用于当前对话">
               <span className="tool-chip">
                 <SlidersHorizontal size={12} />
-                <Select.Root value={effort || "inherit"} onValueChange={changeEffort} aria-label="对话思考强度" disabled={!convId || busy || !!tuning}>
+                <Select.Root value={effort || "inherit"} onValueChange={changeEffort} aria-label="对话思考强度" disabled={!convId || busy || !!tuning || (!effortOptions.length && !effort)}>
                   <Select.Trigger>
                     {effort ? (EFFORT_LABEL[effort] || effort)
                       : ("跟随模型" + (current?.reasoning_effort ? `（${EFFORT_LABEL[current.reasoning_effort] || current.reasoning_effort}）` : ""))}
                   </Select.Trigger>
                   <Select.Content>
                     <Select.Item value="inherit">跟随模型{current?.reasoning_effort ? `（${EFFORT_LABEL[current.reasoning_effort] || current.reasoning_effort}）` : ""}</Select.Item>
-                    {EFFORTS.map(value => <Select.Item key={value} value={value}>{EFFORT_LABEL[value] || value}</Select.Item>)}
+                    {effortOptions.map(value => <Select.Item key={value} value={value}>{EFFORT_LABEL[value] || value}</Select.Item>)}
                   </Select.Content>
                 </Select.Root>
               </span>
             </Tooltip>
             <Tooltip content="查看平台拦截规则与审批配置">
               <button type="button" className="tool-chip" onClick={() => onOpenPermissions?.()}><ShieldCheck size={12} />平台管控</button>
-            </Tooltip>
-            <Tooltip content="插入文件引用（@）">
-              <button type="button" className="tool-icon" aria-label="插入文件引用" disabled={!convId || !active}
-                onClick={() => { setText(value => value + "@"); taRef.current?.focus(); }}><Plus size={13} /></button>
             </Tooltip>
           </div>
           <div className="composer-tools__right">

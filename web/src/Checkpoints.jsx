@@ -100,7 +100,7 @@ export default function Checkpoints({ taskId, convId, onRestored }) {
               <PlanList title="将重新创建（快照有、现在没有）" items={plan.added} color="blue" />
               <PlanList title="将删除（现在有、快照没有）" items={plan.deleted} color="red" />
               <PlanList title="不会回滚（保持现状）" items={[...(plan.skip || []), ...(plan.untracked || [])]} color="amber" />
-              <Card size="1" style={{ borderColor: "var(--amber-7)" }}>
+              <Card size="1" style={{ borderColor: "var(--c-status-awaiting)" }}>
                 <Flex gap="2">
                   <ShieldAlert size={14} color="var(--c-status-awaiting)" />
                   <Text size="2" style={{ flex: 1 }}>{plan.note}</Text>

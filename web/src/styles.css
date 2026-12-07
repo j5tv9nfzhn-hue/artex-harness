@@ -514,6 +514,9 @@ a { color: var(--c-link); }
 .ui-badge--red { background: color-mix(in srgb, var(--c-status-bad) 14%, transparent); color: var(--c-status-bad); }
 .ui-badge--amber { background: color-mix(in srgb, var(--c-status-awaiting) 13%, transparent); color: var(--c-status-awaiting); }
 .ui-badge--gray { background: var(--c-chip); color: var(--c-ink-3); }
+.ui-badge--violet { background: color-mix(in srgb, var(--c-data-3) 16%, transparent); color: var(--c-data-3); }
+.ui-badge--blue { background: color-mix(in srgb, var(--c-data-0) 16%, transparent); color: var(--c-data-0); }
+.ui-badge--orange { background: color-mix(in srgb, var(--c-data-1) 16%, transparent); color: var(--c-data-1); }
 
 /* ── primitives: card ────────────────────────────────────────────────────── */
 .ui-card {
@@ -817,9 +820,49 @@ a { color: var(--c-link); }
 .set-nav:hover { background: var(--c-hover-plate); }
 .set-nav.active { background: var(--c-selected); color: var(--c-ink); font-weight: 600; box-shadow: inset 2px 0 var(--c-accent); }
 
-/* ── trajectory / workbench rows ─────────────────────────────────────────── */
-.traj-row { border-bottom: 0.5px solid var(--c-divider); }
+/* ── trajectory / workbench rows ───────────────────────────────────────────
+ * 轨迹面板全套类名（此前只有 .traj-row 两行、其余从未编写：深色下原生 button
+ * 灰底逐行成块、虚拟列表无高度链——2026-12-08 修复）。行高必须与
+ * Trajectory.jsx 的虚拟估算一致（head 34 / row 30），单行省略号封顶。 */
+.traj { display: flex; flex-direction: column; flex: 1; min-height: 0; background: var(--c-canvas); color: var(--c-ink); overflow: hidden; }
+.traj-head { flex: none; border-bottom: 1px solid var(--c-border-1); }
+.traj-minimap { flex: none; backdrop-filter: none; }
+.lane { flex: 1 1 0; min-width: 3px; height: 8px; border: 0; padding: 0; border-radius: 2px; background: var(--c-data-ink); opacity: .75; cursor: pointer; }
+.lane:hover { opacity: 1; }
+.traj-body { display: flex; flex: 1; min-height: 0; }
+.traj-list { flex: 1; min-width: 0; min-height: 0; overflow-y: auto; overscroll-behavior: contain; }
+.traj-turn { height: 34px; padding: 0 8px; background: var(--c-surface-2); border-bottom: 0.5px solid var(--c-divider); }
+.traj-turn > span { min-width: 0; }
+.traj-row {
+  display: flex; align-items: center; gap: 8px;
+  width: 100%; height: 30px; padding: 0 12px;
+  border: 0; border-bottom: 0.5px solid var(--c-divider);
+  background: transparent; color: var(--c-ink);
+  font-size: 12px; text-align: left; cursor: pointer;
+}
+.traj-row:hover { background: var(--c-hover-plate); }
 .traj-row.active { background: var(--c-selected); }
+.traj-kind {
+  --kind: var(--c-ink-3);
+  flex: none; min-width: 44px; text-align: center;
+  padding: 1px 6px; border-radius: var(--r-pill);
+  font-size: 11px; line-height: 16px;
+  background: color-mix(in srgb, var(--kind) 16%, transparent);
+  color: var(--kind);
+}
+.traj-kind--system { --kind: var(--c-data-3); }
+.traj-kind--user { --kind: var(--c-data-0); }
+.traj-kind--assistant { --kind: var(--c-data-2); }
+.traj-kind--tool { --kind: var(--c-data-1); }
+.traj-kind--context { --kind: var(--c-data-9); }
+.traj-label { flex: none; font-weight: 500; color: var(--c-ink); white-space: nowrap; }
+.traj-preview { flex: 1; min-width: 0; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; color: var(--c-ink-3); }
+.traj-detail {
+  flex: none; width: var(--w-panel); min-height: 0;
+  display: flex; flex-direction: column; overflow: hidden;
+  border-left: 1px solid var(--c-border-1); background: var(--c-surface-1);
+}
+.traj-foot { flex: none; border-top: 1px solid var(--c-border-1); }
 .bench-tab {
   border: 0; background: transparent; cursor: pointer;
   height: 24px; padding: 0 9px; border-radius: var(--r-row);
@@ -903,7 +946,7 @@ a { color: var(--c-link); }
  * under it, and a seat band that is the card's own height so the transcript
  * never shows through. */
 .composer-seat {
-  padding: 6px 24px 10px;
+  padding: 4px 24px 6px;
   background: var(--c-canvas);
   flex: none;
   min-width: 0;
@@ -916,7 +959,7 @@ a { color: var(--c-link); }
   border: 1px solid var(--c-border-1);
   border-radius: var(--r-composer);
   box-shadow: var(--shadow-surface);
-  padding: 6px 10px;
+  padding: 4px 8px;
   display: flex;
   flex-direction: column;
   gap: 2px;
@@ -951,7 +994,7 @@ button.chip:hover:not(:disabled) { background: var(--c-hover-plate); color: var(
   border: 0 !important;
   background: transparent !important;
   padding: 2px 2px 4px !important;
-  min-height: 48px;
+  min-height: 38px;
   max-height: min(180px, 30dvh);
   font-size: var(--fs-body);
   line-height: 1.5;
@@ -963,8 +1006,8 @@ button.chip:hover:not(:disabled) { background: var(--c-hover-plate); color: var(
 .composer-input::placeholder { color: var(--c-ink-3); opacity: 1; }
 
 .composer-tools {
-  display: flex; align-items: flex-end; gap: 8px;
-  padding: 4px 0 0;
+  display: flex; align-items: center; gap: 8px;
+  padding: 3px 0 1px;
   border-top: 1px solid var(--c-divider);
 }
 .composer-tools__left { display: flex; flex-wrap: wrap; align-items: center; gap: 4px; flex: 1 1 0; min-width: 0; }
@@ -980,6 +1023,10 @@ button.chip:hover:not(:disabled) { background: var(--c-hover-plate); color: var(
   white-space: nowrap;
 }
 .tool-chip:hover { background: var(--c-hover-plate); color: var(--c-ink); }
+/* 选择器焦点环必须包住整个芯片（图标+文本），而不是只描内层 button——
+ * 2026-12-08: 2px 描边按 chip 自身盒子画，内层 outline 关闭避免双圈。 */
+.tool-chip:focus-within { outline: 2px solid var(--c-focus); outline-offset: 0; }
+.tool-chip .theme-select:focus-visible, .tool-chip .theme-select[data-state="open"] { outline: 0; }
 .tool-chip--static:hover { background: transparent; color: var(--c-ink-2); }
 .tool-icon {
   display: inline-flex; align-items: center; justify-content: center;
@@ -1289,7 +1336,7 @@ button.chip:hover:not(:disabled) { background: var(--c-hover-plate); color: var(
 .composer-hint { max-width: var(--w-content); margin: 4px auto 0; color: var(--c-ink-3); font-size: 11px; line-height: 16px; text-align: center; }
 .composer-input:focus-visible { outline: 0; }
 [data-theme="dark"] .composer:focus-within { box-shadow: 0 0 0 3px var(--c-accent-active), var(--shadow-surface); }
-.tool-chip { min-width: 0; max-width: 100%; height: auto; min-height: 28px; white-space: normal; overflow-wrap: anywhere; }
+.tool-chip { min-width: 0; max-width: 100%; height: 26px; white-space: nowrap; }
 .tool-chip .ui-select { min-width: 0; max-width: 100%; }
 .composer-send__busy { animation: sending-pulse 1s var(--e-standard) infinite alternate; }
 @keyframes sending-pulse { from { opacity: .4; } to { opacity: 1; } }
@@ -1680,8 +1727,8 @@ button.chip:hover:not(:disabled) { background: var(--c-hover-plate); color: var(
 .theme-select-option__label { min-width: 0; overflow-wrap: anywhere; }
 .provider-control.theme-select { width: 100%; min-height: 42px; height: auto; padding: 9px 12px; }
 .settings-main .ui-select { width: 100%; }
-.tool-chip .theme-select { min-height: 28px; padding: 2px 0; border: 0; background: transparent; font-size: 12px; }
-.tool-chip .theme-select__value { white-space: normal; overflow-wrap: anywhere; }
+.tool-chip .theme-select { min-height: 24px; padding: 0; border: 0; background: transparent; font-size: 12px; }
+.tool-chip .theme-select__value { white-space: nowrap; overflow: hidden; text-overflow: ellipsis; }
 .provider-card__heading .provider-protocol { color: var(--c-ink-3); font-size: 12px; }
 .provider-model-subtitle { display: block; color: var(--c-ink-3); font-size: 11px; margin-top: 3px; }
 @media (max-width: 600px) { .theme-select-option { min-height: 40px; } }

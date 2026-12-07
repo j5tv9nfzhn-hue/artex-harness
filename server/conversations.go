@@ -146,6 +146,25 @@ func (s *Server) pgUpdateConversation(w http.ResponseWriter, r *http.Request) {
 		writeErr(w, 500, err.Error())
 		return
 	}
+	// 换模型时清掉其不支持的残留思考档位（否则 tunedProvider 会把上个模型的
+	// 档位发给新端点）。目录未知或档位在列则保留。
+	if req.LLMProfileID != nil && c.ReasoningEffort != "" {
+		if p, perr := pg.ProfileByID(*req.LLMProfileID); perr == nil && p != nil {
+			if entry, _, known := lookupModelCatalog(p.Model); known && len(entry.ReasoningEfforts) > 0 {
+				supported := false
+				for _, o := range entry.ReasoningEfforts {
+					if o == c.ReasoningEffort {
+						supported = true
+						break
+					}
+				}
+				if !supported {
+					empty := ""
+					_, _ = pg.UpdateConversation(c.ID, db.ConversationPatch{ReasoningEffort: &empty})
+				}
+			}
+		}
+	}
 	writeJSON(w, 200, map[string]any{"ok": true})
 }
 
@@ -227,6 +246,26 @@ func (s *Server) pgRenameConversation(w http.ResponseWriter, r *http.Request) {
 			return
 		}
 		req.ReasoningEffort = &effort
+		// 档位必须为当前生效模型所支持（目录确知时校验；未知模型不拦，仅枚举校验）。
+		if effort != "" {
+			if eff := s.effectiveProfileForAgent(c.AgentKey, c.LLMProfileID); eff != nil {
+				if p, perr := pg.ProfileByID(*eff); perr == nil && p != nil {
+					if entry, _, known := lookupModelCatalog(p.Model); known && len(entry.ReasoningEfforts) > 0 {
+						supported := false
+						for _, o := range entry.ReasoningEfforts {
+							if o == effort {
+								supported = true
+								break
+							}
+						}
+						if !supported {
+							writeErr(w, 400, fmt.Sprintf("模型 %s 不支持思考等级 %q（可选：%s，或留空跟随模型）", p.Model, effort, strings.Join(entry.ReasoningEfforts, "/")))
+							return
+						}
+					}
+				}
+			}
+		}
 	}
 	if req.Archived != nil {
 		if !s.reserveConversation(c.ID) {
@@ -526,6 +565,9 @@ func (s *Server) pgSendConversationMessage(w http.ResponseWriter, r *http.Reques
 			title = "附件消息"
 		}
 		_ = pg.RenameConversation(c.ID, title)
+		// 占位标题立刻可见（侧栏/页签不等 AI）；AI 标题异步生成后仅在标题
+		// 仍为占位时替换，不覆盖期间的手动改名。开关见设置→运行开关。
+		go s.ensureConversationTitle(context.WithoutCancel(r.Context()), c, msg, title)
 	}
 	_ = pg.TouchConversation(c.ID)
 

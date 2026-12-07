@@ -1,4 +1,4 @@
-import { useCallback, useEffect, useMemo, useState } from "react";
+import { useCallback, useEffect, useMemo, useRef, useState } from "react";
 import { Badge, Box, Button, Card, Code, Flex, IconButton, ScrollArea, Select, Separator, Text, TextField } from "./ui.jsx";
 import { useVirtualizer } from "@tanstack/react-virtual";
 import { ArrowLeft, ChevronRight, Clock, Coins, Copy, Search, Wrench, X } from "lucide-react";
@@ -31,8 +31,7 @@ export default function Trajectory({ taskId, convId, onClose, onLocate }) {
   const [hideTools, setHideTools] = useState(false);
   const [folded, setFolded] = useState({});
   const [loading, setLoading] = useState(false);
-  const scroller = { current: null };
-  const scrollerRef = (el) => { scroller.current = el; };
+  const scroller = useRef(null);
 
   const load = useCallback(async () => {
     if (!taskId && !convId) { setData(null); return; }
@@ -67,6 +66,8 @@ export default function Trajectory({ taskId, convId, onClose, onLocate }) {
   const virt = useVirtualizer({
     count: flat.length,
     getScrollElement: () => scroller.current,
+    // 稳定行键：flat 随折叠/隐藏工具/搜索变化，按索引缓存的身高会错位到别的行
+    getItemKey: (i) => flat[i]?.key ?? i,
     estimateSize: (i) => flat[i].kind === "head" ? 34 : 30,
     overscan: 16,
   });
@@ -115,7 +116,7 @@ export default function Trajectory({ taskId, convId, onClose, onLocate }) {
       {loading ? <Box px="3" py="2"><Text size="2" color="gray">加载中…</Text></Box> : null}
 
       <div className="traj-body">
-        <div className="traj-list" ref={scrollerRef}>
+        <div className="traj-list" ref={scroller}>
           <div style={{ height: virt.getTotalSize(), position: "relative" }}>
             {virt.getVirtualItems().map((vi) => {
               const item = flat[vi.index];
@@ -139,7 +140,7 @@ export default function Trajectory({ taskId, convId, onClose, onLocate }) {
                   ) : (
                     <button className={"traj-row" + (sel?.id === item.row.id ? " active" : "")}
                             onClick={() => setSel(item.row)}>
-                      <span className="traj-kind" style={{ background: `var(--${kindColor(item.row.kind)}-a4)` }}>{kindLabel(item.row.kind)}</span>
+                      <span className={`traj-kind traj-kind--${item.row.kind}`}>{kindLabel(item.row.kind)}</span>
                       <span className="traj-label">{item.row.label}</span>
                       <span className="traj-preview">{item.row.preview}</span>
                       {item.row.is_error ? <Badge size="1" color="red">err</Badge> : null}
@@ -165,7 +166,7 @@ export default function Trajectory({ taskId, convId, onClose, onLocate }) {
               <IconButton size="1" variant="ghost" aria-label="关闭详情" onClick={() => setSel(null)}><X size={12} /></IconButton>
             </Flex>
             <Separator size="4" />
-            <ScrollArea style={{ height: "100%" }}>
+            <ScrollArea style={{ flex: 1, minHeight: 0 }}>
               <Box px="3" py="2">
                 <Text size="1" color="gray" as="div" mb="1">概述</Text>
                 <Text size="2" as="div" mb="3" style={{ whiteSpace: "pre-wrap" }}>{sel.preview || "—"}</Text>

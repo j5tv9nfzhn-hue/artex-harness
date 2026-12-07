@@ -699,7 +699,7 @@ function Row({ row, thinkingOpen = true }) {
   if (row.role === "user")
     return (
       <div className="user-row">
-        <Card size="1" style={{ background: "var(--accent-a3)", maxWidth: "78%" }}>
+        <Card size="1" style={{ background: "var(--c-selected)", maxWidth: "78%" }}>
           <Text size="2" style={{ whiteSpace: "pre-wrap", lineHeight: 1.6 }}>{row.text}</Text>
         </Card>
       </div>
@@ -848,10 +848,13 @@ function ConvUsageView({ convId, onClose }) {
   const [err, setErr] = useState("");
   useEffect(() => {
     if (!convId) return;
+    setData(null); setErr("");
     let dead = false;
+    let seq = 0;
     const load = async () => {
-      try { const d = await api(`/api/conversations/${encodeURIComponent(convId)}/budget`); if (!dead) { setData(d); setErr(""); } }
-      catch (e) { if (!dead) setErr(e.message); }
+      const mine = ++seq;
+      try { const d = await api(`/api/conversations/${encodeURIComponent(convId)}/budget`); if (!dead && mine === seq) { setData(d); setErr(""); } }
+      catch (e) { if (!dead && mine === seq) setErr(e.message); }
     };
     load(); const id = setInterval(load, 2500);
     return () => { dead = true; clearInterval(id); };
@@ -967,7 +970,7 @@ function ApprovalCard({ row }) {
   try { pretty = JSON.stringify(JSON.parse(row.input), null, 2); } catch { /* keep raw */ }
   return (
     <motion.div initial={{ opacity: 0, y: 4 }} animate={{ opacity: 1, y: 0 }} transition={{ duration: 0.16 }}>
-      <Card size="1" className="approval-card" style={{ borderColor: "var(--amber-7)", background: "var(--amber-a2)" }}>
+      <Card size="1" className="approval-card" style={{ borderColor: "var(--c-status-awaiting)", background: "color-mix(in srgb, var(--c-status-awaiting) 8%, var(--c-surface-1))" }}>
         <Flex direction="column" gap="2">
           <Flex align="center" gap="2">
             <ShieldAlert size={13} color="var(--c-status-awaiting)" />

@@ -19,6 +19,7 @@ import (
 	"unicode/utf8"
 
 	"github.com/Autumn-27/artex/agentsdk"
+	"github.com/Autumn-27/artex/db"
 )
 
 const (
@@ -95,4 +96,74 @@ func clipRunes(s string, n int) string {
 	}
 	r := []rune(s)
 	return string(r[:n])
+}
+
+// settingConversationAITitle toggles AI-generated titles for new conversations
+// (Settings → 运行开关「AI 自动命名标题」, default on). Off keeps the historic
+// first-line truncation placeholder.
+const settingConversationAITitle = "conversation_ai_title"
+
+const convTitlePromptSys = "你是对话标题生成器。只输出一个不超过 16 个汉字（或 24 个字符）的短标题，" +
+	"概括用户这次对话要做什么。不要标点、不要引号、不要解释、不要重复用户原话的完整句子。"
+
+// ensureConversationTitle replaces the synchronous first-line placeholder title
+// with a model-generated one, triggered from the first message send. It must
+// never clobber a manual rename that landed during generation: the DB update
+// is conditional on the title still being the placeholder (see
+// db.RenameConversationIfTitle). Failures are log-only, same as task titles.
+// Safe to call in a goroutine.
+func (s *Server) ensureConversationTitle(ctx context.Context, c *db.Conversation, firstMsg, placeholder string) {
+	if c == nil || s.m == nil || s.m.pg == nil {
+		return
+	}
+	if !s.m.pg.GetBool(settingConversationAITitle, true) {
+		return
+	}
+	if strings.TrimSpace(firstMsg) == "" {
+		return
+	}
+	ctx, cancel := context.WithTimeout(ctx, 25*time.Second)
+	defer cancel()
+
+	// Same precedence as the runner: agent binding → conversation pin →
+	// globally active profile. Best-effort single-profile call (no failover
+	// chain walk — a title is never worth one).
+	var prov agentsdk.Provider
+	if eff := s.effectiveProfileForAgent(c.AgentKey, c.LLMProfileID); eff != nil {
+		if p, _, ok := s.providerForProfile(*eff); ok {
+			prov = p
+		}
+	}
+	if prov == nil {
+		if active, err := s.m.pg.ActiveProfile(); err == nil && active != nil {
+			if p, _, ok := s.providerForProfile(active.ID); ok {
+				prov = p
+			}
+		}
+	}
+	if prov == nil {
+		log.Printf("[title] conv %d 无可用模型，保留占位标题", c.ID)
+		return
+	}
+	msg, _, _, err := prov.Complete(ctx, agentsdk.CompletionRequest{
+		System:    []string{convTitlePromptSys},
+		Messages:  []agentsdk.Message{agentsdk.UserText("会话：" + clipRunes(firstMsg, 400))},
+		MaxTokens: 48,
+	})
+	if err != nil {
+		log.Printf("[title] conv %d 生成标题失败（忽略）: %v", c.ID, err)
+		return
+	}
+	title := sanitizeTitle(messageText(msg))
+	if title == "" || title == placeholder {
+		return
+	}
+	updated, err := s.m.pg.RenameConversationIfTitle(c.ID, placeholder, title)
+	if err != nil {
+		log.Printf("[title] conv %d 写入标题失败: %v", c.ID, err)
+		return
+	}
+	if updated {
+		log.Printf("[title] conv %d → %q", c.ID, title)
+	}
 }

@@ -623,7 +623,11 @@ type LLMProfileDTO struct {
 	ContextWindowK  int     `json:"context_window_k"`
 	ThinkingType    string  `json:"thinking_type"`
 	ReasoningEffort string  `json:"reasoning_effort"`
-	IsDefault       bool    `json:"is_default"`
+	// ReasoningEfforts 是该模型在目录中确知的可选推理强度档位（catalogSuggestion
+	// 同源），供对话选择器按模型给出档位而不是写死的低/中/高。未知模型为空，
+	// 前端据此只保留「跟随模型」。
+	ReasoningEfforts []string `json:"reasoning_efforts,omitempty"`
+	IsDefault        bool     `json:"is_default"`
 	// 轮询(故障转移)参数：priority 越大越先被选中(激活配置恒为链首)；
 	// pool_exclude=true 则不作为故障转移目标，但仍可被 agent/任务显式绑定。
 	Priority    int  `json:"priority"`
@@ -645,7 +649,7 @@ type LLMProfileDTO struct {
 }
 
 func llmProfileDTO(p *db.LLMProfile) LLMProfileDTO {
-	return LLMProfileDTO{
+	dto := LLMProfileDTO{
 		ID:               i64s(p.ID),
 		Name:             p.Name,
 		ProviderName:     p.ProviderName,
@@ -668,6 +672,13 @@ func llmProfileDTO(p *db.LLMProfile) LLMProfileDTO {
 		SessionHeaderKey: p.SessionHeaderKey,
 		Retry:            p.Retry,
 	}
+	// 档位列表取目录建议（单一真值源，与发现模型时的 details 同源）。
+	if sug := catalogSuggestion(p.Model); sug != nil {
+		if efforts, ok := sug["reasoning_efforts"].([]string); ok {
+			dto.ReasoningEfforts = efforts
+		}
+	}
+	return dto
 }
 
 func llmProfileDTOs(in []*db.LLMProfile) []LLMProfileDTO {

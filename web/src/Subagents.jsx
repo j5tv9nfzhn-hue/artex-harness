@@ -199,7 +199,7 @@ function SubagentList({ rows, err, busy, onRetry, onOpen, onStop }) {
   return (
     <>
       {err ? (
-        <Card size="1" style={{ borderColor: "var(--red-7)", marginBottom: 10 }}>
+        <Card size="1" style={{ borderColor: "var(--c-status-bad)", marginBottom: 10 }}>
           <Flex direction="column" gap="2">
             <Flex gap="2" align="center"><XCircle size={13} /><Text size="1" color="red">无法加载子智能体</Text></Flex>
             <Text size="1" color="gray">{err}</Text>
@@ -245,7 +245,7 @@ function SubagentList({ rows, err, busy, onRetry, onOpen, onStop }) {
                     <Flex align="center" gap="1" style={{ marginLeft: "auto" }}>
                       <Clock size={11} color="var(--c-status-running)" />
                       <Text size="1" color="gray">{fmtDuration(r.duration_ms)}</Text>
-                      {clickable ? <ChevronRight size={13} color="var(--gray-9)" /> : null}
+                      {clickable ? <ChevronRight size={13} color="var(--c-ink-3)" /> : null}
                     </Flex>
                   </Flex>
                   {r.delegation_id && r.state === "running" ? (
@@ -325,7 +325,7 @@ function SubagentDetail({ row, detail, err, busy, onRetry }) {
       ) : null}
 
       {err ? (
-        <Card size="1" style={{ borderColor: "var(--red-7)" }}>
+        <Card size="1" style={{ borderColor: "var(--c-status-bad)" }}>
           <Flex direction="column" gap="2">
             <Flex gap="2" align="center"><XCircle size={13} /><Text size="1" color="red">无法加载明细</Text></Flex>
             <Text size="1" color="gray">{err}</Text>
