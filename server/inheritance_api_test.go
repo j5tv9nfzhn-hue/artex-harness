@@ -2,6 +2,7 @@ package server
 
 import (
 	"fmt"
+	"strings"
 	"testing"
 
 	"github.com/Autumn-27/artex/db"
@@ -10,9 +11,9 @@ import (
 // TestInheritedTaskRelationDeletionOnSourceDelete 覆盖任务继承关系的删除：
 // 删掉 source 任务后，current 任务的 SourceTaskIDs 必须随之清空。
 //
-// 2026-11-21 S6-TRIM 改写：原测试还断言了 GET /api/exploration/activity/{id}
-// 返回的跨任务可见性（planner 记录不透传、worker 结果透传），该端点已删，
-// 可见性规则随 handler 一起没了，这部分断言无法保留。
+// ADR-0007 改写：Manager 不再持有 live task 句柄，本测试改为纯 db 层验证
+// （pg 直建任务行、pg.DeleteTask 级联清 relation、pg.GetTask 复读）。原在
+// 2026-11-21 已随 activity 端点删除而 trim 掉的可见性断言不再恢复。
 func TestInheritedTaskRelationDeletionOnSourceDelete(t *testing.T) {
 	m, err := NewManager(t.TempDir(), "")
 	if err != nil {
@@ -20,51 +21,55 @@ func TestInheritedTaskRelationDeletionOnSourceDelete(t *testing.T) {
 	}
 	defer m.Close()
 
-	source, err := m.CreateTaskWithOptions("detail source", "source goal", db.TaskCreateOptions{})
+	source, err := m.pg.CreateTaskWithOptions("detail source", "source goal", db.TaskCreateOptions{})
 	if err != nil {
 		t.Fatal(err)
 	}
-	sourceID := mustTaskID(t, source.ID)
-	current, err := m.CreateTaskWithOptions("detail current", "current goal", db.TaskCreateOptions{SourceTaskIDs: []int64{sourceID}})
+	sourceID := source.ID
+	current, err := m.pg.CreateTaskWithOptions("detail current", "current goal", db.TaskCreateOptions{SourceTaskIDs: []int64{sourceID}})
 	if err != nil {
 		t.Fatal(err)
 	}
 	t.Cleanup(func() {
-		_, _ = m.DeleteTask(current.ID, DeleteTaskOptions{})
-		_, _ = m.DeleteTask(source.ID, DeleteTaskOptions{})
+		_ = m.pg.DeleteTask(current.ID)
+		_ = m.pg.DeleteTask(source.ID)
 	})
 
-	if _, err := source.Store.AppendActivity(db.Activity{
+	store := m.pg.Exploration(source.ExplorationID)
+	if _, err := store.AppendActivity(db.Activity{
 		Worker: "planner", Kind: "text", Summary: "private planner", Detail: "private planner detail",
 	}); err != nil {
 		t.Fatal(err)
 	}
-	intentID, err := source.Store.AddIntent(map[string]any{"summary": "completed source work"}, 1, nil, "planner")
+	intentID, err := store.AddIntent(map[string]any{"summary": "completed source work"}, 1, nil, "planner")
 	if err != nil {
 		t.Fatal(err)
 	}
-	if err := source.Store.SetIntentState(intentID, "done"); err != nil {
+	if err := store.SetIntentState(intentID, "done"); err != nil {
 		t.Fatal(err)
 	}
-	if _, err := source.Store.AppendActivity(db.Activity{
+	if _, err := store.AppendActivity(db.Activity{
 		NodeID: &intentID, Worker: "worker", Kind: "result", Summary: "shared result", Detail: "shared worker detail",
 	}); err != nil {
 		t.Fatal(err)
 	}
 
-	if _, err := m.DeleteTask(source.ID, DeleteTaskOptions{}); err != nil {
+	if err := m.pg.DeleteTask(source.ID); err != nil {
 		t.Fatal(err)
 	}
-	currentAfter, ok := m.Task(current.ID)
-	if !ok || len(currentAfter.SourceTaskIDs) != 0 {
-		t.Fatalf("deleted source remained in live task DTO state: %+v", currentAfter)
+	currentAfter, err := m.pg.GetTask(current.ID)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if currentAfter == nil || len(currentAfter.SourceTaskIDs) != 0 {
+		t.Fatalf("deleted source remained in task relations: %+v", currentAfter)
 	}
 }
 
 func mustTaskID(t *testing.T, raw string) int64 {
 	t.Helper()
 	var id int64
-	if _, err := fmt.Sscan(raw, &id); err != nil || id <= 0 {
+	if _, err := fmt.Sscan(strings.TrimSpace(raw), &id); err != nil || id <= 0 {
 		t.Fatalf("bad task id %q: %v", raw, err)
 	}
 	return id

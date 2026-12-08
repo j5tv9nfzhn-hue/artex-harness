@@ -8,7 +8,6 @@ import (
 	"log"
 	"net/http"
 	"slices"
-	"strconv"
 	"strings"
 	"unicode/utf8"
 
@@ -158,8 +157,9 @@ func (s *Server) findingRetestTools() []actool.CoreTool {
 					return actool.Errorf(err.Error()), nil
 				}
 				if f != nil && f.TaskID != nil {
-					if task, ok := s.m.Task(strconv.FormatInt(*f.TaskID, 10)); ok {
-						constraints, err = task.Store.ListConstraints()
+					// 历史任务的约束快照（只读）：任务行经 pg 直读，不再有内存 Task。
+					if row, terr := s.m.pg.GetTask(*f.TaskID); terr == nil && row != nil {
+						constraints, err = s.m.pg.Exploration(row.ExplorationID).ListConstraints()
 						if err != nil {
 							return actool.Errorf(err.Error()), nil
 						}

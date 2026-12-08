@@ -1,6 +1,7 @@
 package server
 
 import (
+	"strings"
 	"time"
 
 	"github.com/Autumn-27/artex/agent"
@@ -62,49 +63,56 @@ func (s *Server) applyRetryPolicy() {
 	}
 }
 
-// modelErrorRetryPolicy resolves the intent-level replay knobs (layer ⑤): how
-// many times a model_error work is re-run and how long to back off between runs.
-func (e *Engine) modelErrorRetryPolicy() (retries int, backoff time.Duration) {
-	retries, backoff = modelErrorRetries, modelErrorRetryBackoff
-	if e == nil || e.m == nil || e.m.pg == nil {
-		return retries, backoff
+// ── same-provider stream retry policy ─────────────────────────────────────
+// (Relocated from the deleted task runtime in ADR-0007; still the SSOT for
+// the stream-layer retry knobs the retry-policy tests pin.)
+
+const sameProviderStreamRetries = 2
+
+// sameProviderRetryBackoff 是第 attempt 次重试前的【默认】退避(0.5s、1s…,上限 4s),
+// 与 SDK 的指数梯度同风格但封顶更小。以变量形式暴露,便于测试将退避置零。
+var sameProviderRetryBackoff = func(attempt int) time.Duration {
+	return min(500*time.Millisecond*(1<<attempt), 4*time.Second)
+}
+
+// sameProviderRetryPolicy 解析同 provider 重试参数:配置里设了次数就用配置的
+// (负数 = 关掉这层重试),设了间隔就把指数退避换成固定间隔。
+func sameProviderRetryPolicy(r agent.RetryConfig) (retries int, backoff func(int) time.Duration) {
+	retries, backoff = sameProviderStreamRetries, sameProviderRetryBackoff
+	if r.StreamAttempts != 0 {
+		retries = max(r.StreamAttempts, 0)
 	}
-	rule := e.m.pg.LLMRetryPolicy().Intent
-	if rule.Attempts != 0 {
-		retries = max(rule.Attempts, 0)
-	}
-	if d := rule.Interval(); d > 0 {
-		backoff = d
+	if r.StreamInterval > 0 {
+		d := r.StreamInterval
+		backoff = func(int) time.Duration { return d }
 	}
 	return retries, backoff
 }
 
-// defaultEmptyTurnNudges 是空转续跑的内置默认次数（ADR-0006 后无 steerHooks
-// 调用方，仅保留策略解析入口与常量供后续 SDK 层复用）。
-const defaultEmptyTurnNudges = 2
+func isQuotaExhaustedError(err error) bool {
+	return err != nil && agent.IsQuotaExhaustedMessage(err.Error())
+}
 
-// emptyTurnNudgeLimit resolves how many empty-turn continuations one work may
-// inject (see steerHooks.Stop). It deliberately reuses layer ②'s knob —— 「空响应
-// 重试次数」:两者是同一件事的两种手段。SDK 那层管「一个内容块都没有」，手段是把
-// 同一个请求原样重发;这里管「只有思考、既无正文也无工具」，手段是追加一条指令让
-// 模型带着已有思考接着做(原样重发对这种由上下文形状决定的空转没有意义)。判空口径
-// 不同是因为 SDK 以「有没有 yield 过事件」为准，而思考增量本身就是事件——但用户配
-// 「空响应重试几次」时想表达的是「模型没产出实质内容就再来一次」，两层共用一个次数
-// 才对得上这个心智。
-//
-// 读全局策略而不是某个 profile 的覆盖:一个 run 中途可能因故障转移换 profile，而这
-// 是整条意图的总量闸，不该跟着换端点而变。语义与 SDK 的 emptyRetries() 同构:
-// 0 = 默认 defaultEmptyTurnNudges;-1(负) = 关闭空转续跑;>0 = 用该值。
-func (e *Engine) emptyTurnNudgeLimit() int {
-	if e == nil || e.m == nil || e.m.pg == nil {
-		return defaultEmptyTurnNudges
+// isRetryableStreamError 判断「提交前的流失败」是否值得在同一 provider 上重放。
+// 瞬时的传输中断 / 供应商过载 / 限流会自行恢复,可安全重试;而以下三类不重试:
+// 额度耗尽(交给故障转移)、上下文过长(重放没用)、4xx 确定性拒绝。
+func isRetryableStreamError(err error) bool {
+	if err == nil {
+		return false
 	}
-	switch n := e.m.pg.LLMRetryPolicy().Empty.Attempts; {
-	case n == 0:
-		return defaultEmptyTurnNudges
-	case n < 0:
-		return 0
-	default:
-		return n
+	if isQuotaExhaustedError(err) {
+		return false
 	}
+	s := strings.ToLower(err.Error())
+	if strings.Contains(s, "too long") || strings.Contains(s, "context length") ||
+		strings.Contains(s, "context_length") || strings.Contains(s, "maximum context") ||
+		strings.Contains(s, "status 413") {
+		return false
+	}
+	for _, code := range []string{"status 400", "status 401", "status 403", "status 404", "status 422"} {
+		if strings.Contains(s, code) {
+			return false
+		}
+	}
+	return true
 }

@@ -28,45 +28,6 @@ const (
 		"概括这次会话要做什么。不要标点、不要引号、不要解释、不要重复用户原话的完整句子。"
 )
 
-// ensureTaskTitle generates a title once. Safe to call in a goroutine.
-func (s *Server) ensureTaskTitle(ctx context.Context, t *Task) {
-	if t == nil || strings.TrimSpace(t.Name) != "" {
-		return
-	}
-	goal := strings.TrimSpace(t.Goal)
-	if goal == "" {
-		goal = strings.TrimSpace(t.Description)
-	}
-	if goal == "" {
-		return
-	}
-
-	ctx, cancel := context.WithTimeout(ctx, 25*time.Second)
-	defer cancel()
-
-	rt := &taskLLMRuntime{s: s, taskID: t.ID, agentKey: "harness"}
-	msg, _, _, err := rt.Complete(ctx, agentsdk.CompletionRequest{
-		System:    []string{titlePromptSys},
-		Messages:  []agentsdk.Message{agentsdk.UserText("任务：" + clipRunes(goal, 400))},
-		MaxTokens: 48,
-	})
-	if err != nil {
-		log.Printf("[title] task %s 生成标题失败（忽略）: %v", t.ID, err)
-		return
-	}
-	title := sanitizeTitle(messageText(msg))
-	if title == "" {
-		return
-	}
-	if err := s.m.pg.SetTaskName(taskIDInt(t.ID), title); err != nil {
-		log.Printf("[title] task %s 写入标题失败: %v", t.ID, err)
-		return
-	}
-	// 同步内存里的任务对象：列表接口读的是 manager 的缓存，只写库不会立刻可见。
-	t.Name = title
-	log.Printf("[title] task %s → %q", t.ID, title)
-}
-
 // messageText returns the first text block of a message.
 func messageText(m agentsdk.Message) string {
 	for _, b := range m.Content {

@@ -17,9 +17,7 @@ async function api(path, init) {
 
 export default function Checkpoints({ taskId, convId, onRestored }) {
   // Conversations share the checkpoint surface, keyed by conversation.
-  const basePath = convId
-    ? `/api/conversations/${encodeURIComponent(convId)}/checkpoints`
-    : `/api/harness/checkpoints/${encodeURIComponent(taskId)}`;
+  const basePath = `/api/conversations/${encodeURIComponent(convId)}/checkpoints`;
   const scoped = !!(taskId || convId);
   const [cps, setCps] = useState([]);
   const [err, setErr] = useState("");

@@ -73,47 +73,6 @@ func TestCreateCompanyRejectsNormalizedDuplicateWithoutChangingScope(t *testing.
 	}
 }
 
-func TestDeleteCompanyRefreshesLiveTaskCompanyIDs(t *testing.T) {
-	m, err := NewManager(t.TempDir(), "")
-	if err != nil {
-		t.Skipf("postgres unavailable (%v)", err)
-	}
-	defer m.Close()
-
-	companyID, _, err := m.pg.Companies().UpsertCompany(
-		fmt.Sprintf("Delete Company DTO %d", time.Now().UnixNano()), "",
-	)
-	if err != nil {
-		t.Fatal(err)
-	}
-	task, err := m.CreateTaskWithOptions("company deletion dto", "goal", db.TaskCreateOptions{
-		CompanyIDs: []int64{companyID},
-	})
-	if err != nil {
-		t.Fatal(err)
-	}
-	defer func() { _, _ = m.DeleteTask(task.ID, DeleteTaskOptions{}) }()
-
-	s := &Server{m: m}
-	req := httptest.NewRequest(http.MethodDelete, "/api/companies/1", bytes.NewBufferString(`{}`))
-	req.SetPathValue("id", i64s(companyID))
-	rec := httptest.NewRecorder()
-	s.deleteCompany(rec, req)
-	if rec.Code != http.StatusOK {
-		t.Fatalf("delete company status=%d body=%s", rec.Code, rec.Body.String())
-	}
-	if dto := taskDTO(task, "created"); len(dto.CompanyIDs) != 0 {
-		t.Fatalf("live task DTO retained deleted company: %+v", dto.CompanyIDs)
-	}
-	persisted, err := m.pg.GetTask(mustTaskID(t, task.ID))
-	if err != nil {
-		t.Fatal(err)
-	}
-	if persisted == nil || len(persisted.CompanyIDs) != 0 {
-		t.Fatalf("persisted task retained deleted company: %+v", persisted)
-	}
-}
-
 func TestCompanyScopeHTTPErrorClassificationAndBounds(t *testing.T) {
 	m, err := NewManager(t.TempDir(), "")
 	if err != nil {

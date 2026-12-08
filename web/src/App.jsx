@@ -646,7 +646,7 @@ function Console({ theme, onLogout }) {
         {aside ? <ErrorBoundary key={`${convId}:${aside}`} panel resetKey={`${convId}:${aside}`} onClose={() => setAside("")}>
           <Suspense fallback={<div className="subpanel"><div className="empty-state" role="status">正在加载面板…</div></div>}>
             {aside === "subagents" ? <Subagents taskId={convId} live={live} thinkingOpen={thinkingOpen} onClose={() => setAside("")} /> : null}
-            {aside === "workbench" ? <Workbench taskId={null} convId={convId} onClose={() => setAside("")} /> : null}
+            {aside === "workbench" ? <Workbench convId={convId} onClose={() => setAside("")} /> : null}
             {aside === "browser" ? <Browser taskId={convId} onClose={() => setAside("")} /> : null}
             {aside === "system" ? <System taskId={convId} onClose={() => setAside("")} /> : null}
           </Suspense>

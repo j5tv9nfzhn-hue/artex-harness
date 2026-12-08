@@ -28,77 +28,12 @@ func rawString(raw json.RawMessage) string {
 	return string(raw)
 }
 
-// ---- Task (frontend "Task") ---- created_at as RFC3339, plus a derived status.
-type TaskDTO struct {
-	ID                 string             `json:"id"`
-	ExplorationID      int64              `json:"exploration_id"`
-	Name               string             `json:"name"` // 可选任务名称;空=未命名
-	CategoryID         *int64             `json:"category_id,omitempty"`
-	CategoryName       string             `json:"category_name,omitempty"`
-	Pinned             bool               `json:"pinned"`
-	PinnedAt           string             `json:"pinned_at,omitempty"`
-	Description        string             `json:"description"`
-	Goal               string             `json:"goal"`
-	Status             string             `json:"status"` // created | running | paused | done | failed
-	CreatedAt          string             `json:"created_at"`
-	CreatedUnix        int64              `json:"created_unix"`       // created_at as unix seconds (for run-duration calc)
-	CompletedAt        string             `json:"completed_at"`       // RFC3339 finish time (done/failed); "" if unfinished
-	CompletedUnix      int64              `json:"completed_unix"`     // completed_at as unix seconds (0 if unfinished)
-	LastActivity       int64              `json:"last_activity_unix"` // unix seconds of the last activity (0 if none)
-	Paused             bool               `json:"paused"`
-	Queued             bool               `json:"queued"`
-	Tokens             TokenTotalDTO      `json:"tokens"` // whole-task token consumption
-	GoalsTotal         int                `json:"goals_total"`
-	GoalsMet           int                `json:"goals_met"`
-	InFlight           int                `json:"in_flight"`                // 运行中 Worker 数（state=running 的意图）
-	Findings           FindingSeverityDTO `json:"findings"`                 // 该任务已登记的漏洞数（findings 表，按严重度分档）
-	LLMProfileID       *int64             `json:"llm_profile_id,omitempty"` // LLM profile used for this task; nil = default
-	LLMProfileIDs      []int64            `json:"llm_profile_ids"`
-	ActiveLLMProfileID *int64             `json:"active_llm_profile_id,omitempty"`
-	HarnessMode        bool               `json:"harness_mode"`
-	ThinkingType       string             `json:"thinking_type,omitempty"`    // 任务级思考开关覆盖（""=跟随模型）
-	ReasoningEffort    string             `json:"reasoning_effort,omitempty"` // 任务级思考深度覆盖（""=跟随模型）
-	ProjectDir         string             `json:"project_dir,omitempty"`      // true = HARNESS 会话 agent 驱动（无 planner/worker）
-	// LLMReady=false 表示当前没有可用模型：任务会被创建但在引擎就绪前不会推进。
-	// 之前这种情况完全静默（看起来像"卡住"），现在控制台可以直接提示。
-	LLMReady          bool     `json:"llm_ready"`
-	LLMFailoverState  string   `json:"llm_failover_state"`
-	LLMFailoverReason string   `json:"llm_failover_reason,omitempty"`
-	SourceTaskIDs     []string `json:"source_task_ids"`
-	ArchiveBlockedBy  string   `json:"archive_blocked_by_task_id,omitempty"`
-	CompanyIDs        []int64  `json:"company_ids"`
-	CoverageEnabled   bool     `json:"coverage_enabled"` // 资产覆盖度功能开关(创建时定)
-	// RunBudgetMinutes 是 HARNESS 单轮墙钟预算(分钟);0=未设置,用全局默认 20 分钟。
-	RunBudgetMinutes int `json:"run_budget_minutes,omitempty"`
-}
-
 // FindingSeverityDTO 是任务列表里按严重度分档的漏洞计数（严重/高/中/低）。
 type FindingSeverityDTO struct {
 	Critical int `json:"critical"`
 	High     int `json:"high"`
 	Medium   int `json:"medium"`
 	Low      int `json:"low"`
-}
-
-func applyTaskArchiveBlocker(dto *TaskDTO, blockers map[int64]int64) {
-	if dto == nil || len(blockers) == 0 {
-		return
-	}
-	taskID, err := strconv.ParseInt(dto.ID, 10, 64)
-	if err != nil {
-		return
-	}
-	if dependentID := blockers[taskID]; dependentID > 0 {
-		dto.ArchiveBlockedBy = strconv.FormatInt(dependentID, 10)
-	}
-}
-
-// TokenTotalDTO is a whole-task (all agents) token aggregate.
-type TokenTotalDTO struct {
-	InputTokens      int `json:"input_tokens"`
-	OutputTokens     int `json:"output_tokens"`
-	CacheReadTokens  int `json:"cache_read_tokens"`
-	CacheWriteTokens int `json:"cache_write_tokens"`
 }
 
 func tokenTotalDTO(u db.TokenUsage) TokenTotalDTO {
@@ -110,54 +45,14 @@ func tokenTotalDTO(u db.TokenUsage) TokenTotalDTO {
 	}
 }
 
-func taskDTO(t *Task, status string) TaskDTO {
-	return taskDTOWithLLM(t, status, true)
+// TokenTotalDTO is a whole-run token aggregate.
+type TokenTotalDTO struct {
+	InputTokens      int `json:"input_tokens"`
+	OutputTokens     int `json:"output_tokens"`
+	CacheReadTokens  int `json:"cache_read_tokens"`
+	CacheWriteTokens int `json:"cache_write_tokens"`
 }
 
-// taskDTOWithLLM lets the caller state whether a model is configured.
-func taskDTOWithLLM(t *Task, status string, llmReady bool) TaskDTO {
-	lifecycle := t.lifecycleSnapshot()
-	llmState := t.llmStateSnapshot()
-	sourceIDs := make([]string, 0, len(lifecycle.SourceTaskIDs))
-	for _, id := range lifecycle.SourceTaskIDs {
-		sourceIDs = append(sourceIDs, i64s(id))
-	}
-	profileIDs := append(make([]int64, 0, len(llmState.ProfileIDs)), llmState.ProfileIDs...)
-	return TaskDTO{
-		ID:                 t.ID,
-		ExplorationID:      t.ExpID,
-		Name:               lifecycle.Name,
-		CategoryID:         lifecycle.CategoryID,
-		CategoryName:       lifecycle.CategoryName,
-		Pinned:             lifecycle.PinnedAt > 0,
-		PinnedAt:           completedRFC(lifecycle.PinnedAt),
-		Description:        t.Description,
-		Goal:               t.Goal,
-		Status:             status,
-		CreatedAt:          rfc3339(time.Unix(t.CreatedAt, 0)),
-		CreatedUnix:        t.CreatedAt,
-		CompletedAt:        completedRFC(lifecycle.CompletedAt),
-		CompletedUnix:      lifecycle.CompletedAt,
-		Paused:             lifecycle.Paused,
-		Queued:             lifecycle.Queued,
-		LLMProfileID:       llmState.ProfileID,
-		LLMProfileIDs:      profileIDs,
-		ActiveLLMProfileID: llmState.ActiveID,
-		LLMFailoverState:   llmState.FailoverState,
-		LLMFailoverReason:  llmState.FailoverReason,
-		SourceTaskIDs:      sourceIDs,
-		CompanyIDs:         lifecycle.CompanyIDs,
-		CoverageEnabled:    t.CoverageEnabled,
-		RunBudgetMinutes:   t.RunBudgetMinutes,
-		HarnessMode:        t.HarnessMode,
-		ThinkingType:       t.ThinkingType,
-		ReasoningEffort:    t.ReasoningEffort,
-		ProjectDir:         t.ProjectDir,
-		LLMReady:           llmReady,
-	}
-}
-
-// completedRFC renders a unix completion time as RFC3339, or "" when unset (0).
 func completedRFC(unix int64) string {
 	if unix == 0 {
 		return ""
@@ -416,16 +311,6 @@ func findingDTO(n *db.Node) FindingDTO {
 	}
 	d.Inherited = n.Inherited
 	return d
-}
-
-// findingDTOsForTask converts a task's finding nodes to DTOs, stamping each with
-// the owning task's id/description so the global 发现 page can group across tasks.
-// meta maps node id → the standalone findings row (id + status + asset ids), so the
-// per-task view shows the same triage state and anchored assets as the global page;
-// nodes with no row keep the 'pending' default and no finding_id (not editable).
-// assets pre-resolves the anchored asset rows for label rendering.
-func findingDTOsForTask(t *Task, in []*db.Node, meta map[int64]db.FindingMeta, assets map[int64]*db.Asset) []FindingDTO {
-	return findingDTOsForOwner(t.ID, t.Description, in, meta, assets)
 }
 
 func findingDTOsForOwner(taskID, description string, in []*db.Node, meta map[int64]db.FindingMeta, assets map[int64]*db.Asset) []FindingDTO {

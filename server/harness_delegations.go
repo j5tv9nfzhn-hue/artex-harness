@@ -41,11 +41,10 @@ func (s *Server) conversationDelegationRegistry(convID int64) *delegation.Regist
 	return delegation.Global.For(key, filepath.Join(s.m.dir, "delegations", key))
 }
 
-// registryForScope resolves either a task or a conversation id to its registry.
+// registryForScope resolves a conversation id to its delegation registry.
+// (Task registries died with the task runtime in ADR-0007; numeric collisions
+// with historical task ids can no longer leak the wrong scope.)
 func (s *Server) registryForScope(idStr string) (*delegation.Registry, bool) {
-	if t, ok := s.m.Task(idStr); ok {
-		return s.delegationRegistry(t.ID), true
-	}
 	if id, err := strconv.ParseInt(idStr, 10, 64); err == nil {
 		if c, _ := s.m.pg.GetConversation(id); c != nil {
 			return s.conversationDelegationRegistry(id), true

@@ -14,7 +14,6 @@ package server
 // user 消息比对（提示词可能被 activity 侧截断到 160 字，所以用前缀双向包含匹配）。
 
 import (
-	"fmt"
 	"net/http"
 	"os"
 	"path/filepath"
@@ -45,25 +44,12 @@ func (s *Server) subagentStore() *transcript.Store {
 	return transcript.NewStore(filepath.Join(s.m.dir, "transcripts"))
 }
 
-// subagentSessionID 是 harness 主会话的 id，子代理 sidechain 挂在它下面。
-func subagentSessionID(expID int64) string {
-	return fmt.Sprintf("exp%d-harness", expID)
-}
-
 // subagentMeta 是 sidechain 文件的识别信息：首条 user 消息（= 派发提示词）与它的时间。
 type subagentMeta struct {
 	FirstText string
 	FirstAt   time.Time
 }
 
-// subagentIndex 扫一次 sidechain 目录，返回 agentID → 识别信息。
-// 只有子代理真正跑过（写过 transcript）才会出现。
-func (s *Server) subagentIndex(expID int64) map[string]subagentMeta {
-	return s.subagentIndexSession(subagentSessionID(expID))
-}
-
-// subagentIndexSession indexes one transcript session's sidechains. Task sessions
-// are "exp<id>-..."; conversation sessions are "conv-<id>".
 func (s *Server) subagentIndexSession(session string) map[string]subagentMeta {
 	out := map[string]subagentMeta{}
 	dir := filepath.Join(s.m.dir, "transcripts", session, "subagents")
@@ -166,21 +152,18 @@ func (s *Server) harnessSubagentDetail(w http.ResponseWriter, r *http.Request) {
 		writeErr(w, http.StatusBadRequest, "agent is required")
 		return
 	}
-	// Task sessions are named "exp<id>-..."; conversations use their chat
-	// session id ("conv-<id>"), which is also the sidechain directory.
+	// Conversations use their chat session id ("conv-<id>"), which is also
+	// the sidechain directory. (Task sessions died with ADR-0007.)
 	session := ""
 	label := scope
-	if t := s.m.ResolveTask(scope); t != nil {
-		session = subagentSessionID(t.ExpID)
-		label = t.ID
-	} else if id, err := strconv.ParseInt(scope, 10, 64); err == nil {
+	if id, err := strconv.ParseInt(scope, 10, 64); err == nil {
 		if c, _ := s.m.pg.GetConversation(id); c != nil {
 			session = s.convBusyKey(id)
 			label = strconv.FormatInt(id, 10)
 		}
 	}
 	if session == "" {
-		writeErr(w, http.StatusNotFound, "task or conversation not found")
+		writeErr(w, http.StatusNotFound, "conversation not found")
 		return
 	}
 	path := s.subagentStore().AgentPath(session, agentID)

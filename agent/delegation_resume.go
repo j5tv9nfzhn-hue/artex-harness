@@ -21,7 +21,6 @@ import (
 	"path/filepath"
 	"strings"
 
-	"github.com/Autumn-27/artex/db"
 	"github.com/Autumn-27/artex/harness/delegation"
 	acperm "github.com/Autumn-27/norma/permission"
 	"github.com/Autumn-27/norma/subagent"
@@ -75,93 +74,6 @@ func sidechainTail(tx *transcript.Store, agentID string) string {
 		}
 	}
 	return truncOutput(strings.Join(parts, "\n"), 4000)
-}
-
-// ResumeInterruptedDelegations relaunches this task's background delegations
-// that a process restart interrupted. tsx must be a ToolSet for the task (the
-// caller builds it exactly as Run does). Returns how many were relaunched;
-// foreground interrupted records are sealed failed (the parent turn resumes
-// separately). Safe to call when nothing is interrupted (returns 0, but still
-// restores the journal via the registry's lazy Restore).
-func (h *HarnessAgent) ResumeInterruptedDelegations(taskID int64, tsx *ToolSet, emit func(db.Activity)) int {
-	reg := delegation.Global.For(fmt.Sprint(taskID), h.delegationOutputDir(taskID))
-	Interrupted := reg.Interrupted()
-	if len(Interrupted) == 0 {
-		return 0
-	}
-	base := h.domainTools(tsx)
-	base = append(base, defaultToolsExcept("MultiEdit")...)
-	registry := actool.NewRegistry(base...)
-	cfg := subagent.Config{
-		Provider:    normabackend.ToNormaProvider(h.prov),
-		ParentTools: registry,
-		Transcript:  h.tx,
-		CanUseTool: func(context.Context, string, json.RawMessage, acperm.Context) acperm.Decision {
-			return acperm.Allowed()
-		},
-		Hooks:  h.hooks,
-		Agents: h.agentDefinitions(base),
-	}
-	parentSID := ""
-	if tsx != nil && tsx.ts != nil {
-		parentSID = fmt.Sprintf("exp%d-harness", tsx.ts.ID())
-	}
-	n := 0
-	for _, rec := range Interrupted {
-		if !rec.Background {
-			reg.FailInterrupted(rec.ID, "进程重启：前台委派随父轮次中断；父轮次已自动继续，如需重派由父 agent 决定")
-			continue
-		}
-		if _, ok := cfg.Agents[rec.AgentType]; !ok {
-			reg.FailInterrupted(rec.ID, fmt.Sprintf("进程重启：子代理类型 %q 已不存在，无法自动恢复", rec.AgentType))
-			log.Printf("[delegation-resume] task %d %s 类型 %q 已不存在，落 failed", taskID, rec.ID, rec.AgentType)
-			continue
-		}
-		if !reg.Resume(rec.ID) {
-			continue
-		}
-		prompt := resumedDelegationPrompt(rec, h.tx)
-		h.relaunchBackgroundDelegation(reg, rec.ID, cfg, rec.AgentType, prompt, emit, taskID, parentSID)
-		n++
-		log.Printf("[delegation-resume] task %d 后台子代理 %s (%s) 已自动重派", taskID, rec.ID, rec.AgentType)
-	}
-	return n
-}
-
-// relaunchBackgroundDelegation mirrors startBackgroundDelegation but reuses the
-// existing registry record and isolation directory instead of creating new ones.
-func (h *HarnessAgent) relaunchBackgroundDelegation(reg *delegation.Registry, id string, cfg subagent.Config,
-	agentType, prompt string, emit func(db.Activity), taskID int64, parentSessionID string) {
-	baseCtx := context.Background()
-	if parentSessionID != "" {
-		baseCtx = transcript.WithSessionID(baseCtx, parentSessionID)
-	}
-	var bgCtx context.Context
-	var cancel context.CancelFunc
-	if d := subagentTimeout(); d > 0 {
-		bgCtx, cancel = context.WithTimeout(baseCtx, d)
-	} else {
-		bgCtx, cancel = context.WithCancel(baseCtx)
-	}
-	reg.AttachCancel(id, cancel)
-	cfg.OnEvent = liveAgentEvent(reg, id)
-	cfg.OnAgentID = func(aid string) { reg.SetAgentID(id, aid) }
-	cfg.WrapContext = subagentWrapContext
-	iso := filepath.Join(h.delegationOutputDir(taskID), id)
-	_ = os.MkdirAll(iso, 0o755)
-	reg.SetWorkDir(id, iso)
-	go func() {
-		defer cancel()
-		text, err := subagent.Run(bgCtx, cfg, agentType, prompt, iso)
-		var res actool.Result
-		if err != nil {
-			res = actool.Errorf("Error: subagent failed: " + err.Error())
-		} else {
-			res = actool.Text(text)
-		}
-		h.finishDelegation(reg, id, res, err, emit, true, taskID)
-		h.cleanupDelegationDir(iso)
-	}()
 }
 
 // ResumeInterruptedDelegationsForConversation relaunches this conversation's

@@ -100,178 +100,6 @@ func canonicalTaskID(raw string) (string, bool) {
 // beginTaskDelete serializes the delete barrier with pause, resume, admission,
 // and FIFO reconciliation. Every lifecycle path rechecks deleting after taking
 // concMu, so none can commit a contradictory state once this returns.
-func (s *Server) beginTaskDelete(taskID string) bool {
-	s.concMu.Lock()
-	defer s.concMu.Unlock()
-	if s.engine.IsDeleting(taskID) {
-		return false
-	}
-	return s.engine.BeginDelete(taskID)
-}
-
-// abortTaskDelete restores the execution barrier from the committed task row,
-// not from the in-memory state observed before deletion began. Keeping the task
-// paused on an unreadable row is conservative: a later explicit resume can
-// safely recover it without allowing work to escape an uncertain delete.
-func (s *Server) abortTaskDelete(taskID string) {
-	s.concMu.Lock()
-	defer s.concMu.Unlock()
-	keepPaused := true
-	if id, err := strconv.ParseInt(taskID, 10, 64); err == nil && s.m != nil && s.m.pg != nil {
-		if persisted, getErr := s.m.pg.GetTask(id); getErr == nil && persisted != nil {
-			keepPaused = persisted.Paused || persisted.Queued
-		} else if task, ok := s.m.Task(taskID); ok {
-			state := task.lifecycleSnapshot()
-			keepPaused = state.Paused || state.Queued
-			if getErr != nil {
-				log.Printf("[task-delete] task %s 读取持久状态失败，使用内存状态恢复屏障: %v", taskID, getErr)
-			}
-		} else if getErr == nil {
-			// The request targeted a task that does not exist. Do not retain a
-			// synthetic pause entry after releasing its temporary delete barrier.
-			keepPaused = false
-		}
-	}
-	s.engine.AbortDelete(taskID, keepPaused)
-}
-
-func (s *Server) pgDeleteTask(w http.ResponseWriter, r *http.Request) {
-	id, ok := canonicalTaskID(r.PathValue("id"))
-	if !ok {
-		writeErr(w, http.StatusBadRequest, "任务 id 无效")
-		return
-	}
-	var opts DeleteTaskOptions
-	if err := decode(r, &opts); err != nil && err != io.EOF {
-		writeErr(w, 400, "invalid JSON: "+err.Error())
-		return
-	}
-	if !s.beginTaskDelete(id) {
-		writeErr(w, http.StatusConflict, "任务正在删除")
-		return
-	}
-	deleted := false
-	defer func() {
-		if !deleted {
-			s.abortTaskDelete(id)
-		}
-	}()
-
-	// Main-agent runs use a separate context from planner/workers. Cancel it, then
-	// wait until both execution domains have returned before removing transcripts.
-	s.cancelTaskChat(id, agent.AbortTaskDeleted)
-	// Stop the task-scoped loops (planner/worker/harness) before draining. A harness
-	// loop parks on its message queue after a turn, so a task that had simply finished
-	// kept a live goroutine and the drain hit its timeout: the task became impossible
-	// to delete ("任务仍有运行中的 Agent") even though nothing was running.
-	//
-	// ForceStop waits (bounded) for the loops to exit instead of StopTask's
-	// unbounded join: a turn stuck in a non-cancellable tool call used to hang
-	// the delete request forever. If the loops still haven't exited, deletion
-	// proceeds anyway — the registry entry is gone, so a late write just fails —
-	// and the fact is recorded in CleanupWarning instead of failing the delete.
-	cleanupWarning := ""
-	exited := s.engine.ForceStop(id, taskForceStopTimeout)
-	if !exited {
-		log.Printf("[task-delete] task %s 强制停止超时：循环未在 %s 内退出", id, taskForceStopTimeout)
-	}
-	drainCtx, cancelDrain := context.WithTimeout(r.Context(), taskDeleteDrainTimeout)
-	defer cancelDrain()
-	if err := s.waitTaskQuiescent(drainCtx, id); err != nil {
-		inflight, chatBusy := s.taskQuiescentState(id)
-		log.Printf("[task-delete] task %s 排空超时仍强制删除（进行中操作=%d，会话忙=%v）", id, inflight, chatBusy)
-		if exited {
-			cleanupWarning = fmt.Sprintf("删除时仍有 %d 个进行中操作未退出，已强制删除；后台进程已终止", inflight)
-		} else {
-			// 循环没响应停止：它的会话还没关，后台命令可能还活着，写清楚别瞒着。
-			cleanupWarning = fmt.Sprintf("删除时仍有 %d 个进行中操作未退出，已强制删除；有循环未响应停止，后台命令可能残留", inflight)
-		}
-	}
-
-	if err := s.drainTaskSideQuestions(drainCtx, id); err != nil {
-		log.Printf("[task-delete] task %s 旁路问题排空失败仍强制删除: %v", id, err)
-		if cleanupWarning == "" {
-			cleanupWarning = "删除时仍有旁路问题未处理完，已强制删除"
-		}
-	}
-	result, err := s.m.DeleteTask(id, opts)
-	if err != nil {
-		var committed *taskDeleteCommittedError
-		if errors.As(err, &committed) {
-			// PostgreSQL is already gone. Complete runtime teardown and return the
-			// auditable counts together with the post-commit cleanup warning.
-			s.engine.StopTask(id)
-			s.taskAgentMu.Lock()
-			delete(s.taskAgents, id)
-			s.taskAgentMu.Unlock()
-			deleted = true
-			writeCommittedTaskDelete(w, result, err)
-			return
-		}
-		writeErr(w, 500, err.Error())
-		return
-	}
-	// Manager has removed the task from the registry, so no new API operation can
-	// resolve it. Now stop and join every task-owned Engine goroutine and clear its
-	// lifecycle maps before releasing the delete barrier.
-	//
-	// Only when the loops actually exited: StopTask joins them without a timeout,
-	// and a still-stuck loop would hang the delete request here instead of in the
-	// drain above. When they didn't exit, the maps stay (the task id is gone from
-	// the registry and serial ids are never reused, so nothing can revive them);
-	// the loop exits on its own when its tool call returns and finds the cancelled
-	// context.
-	if exited {
-		s.engine.StopTask(id)
-	} else {
-		log.Printf("[task-delete] task %s 循环未退出，跳过最终 StopTask（状态残留待循环自行收尾）", id)
-	}
-	s.taskAgentMu.Lock()
-	delete(s.taskAgents, id)
-	s.taskAgentMu.Unlock()
-	deleted = true
-	if cleanupWarning != "" {
-		result.CleanupWarning = cleanupWarning
-	}
-	writeJSON(w, 200, result)
-}
-
-func writeCommittedTaskDelete(w http.ResponseWriter, result DeleteTaskResult, err error) {
-	result.CleanupWarning = err.Error()
-	writeJSON(w, http.StatusOK, result)
-}
-
-func (s *Server) waitTaskQuiescent(ctx context.Context, taskID string) error {
-	ticker := time.NewTicker(10 * time.Millisecond)
-	defer ticker.Stop()
-	for {
-		inflight, chatBusy := s.taskQuiescentState(taskID)
-		if inflight == 0 && !chatBusy {
-			return nil
-		}
-		select {
-		case <-ctx.Done():
-			// Re-read before reporting so the numbers match the moment of failure
-			// instead of the last poll tick. The wrapped ctx.Err() keeps
-			// errors.Is(err, context.DeadlineExceeded) true for callers.
-			inflight, chatBusy := s.taskQuiescentState(taskID)
-			return fmt.Errorf("任务仍有运行中的 Agent（进行中操作=%d，会话忙=%v）: %w", inflight, chatBusy, ctx.Err())
-		case <-ticker.C:
-		}
-	}
-}
-
-// taskQuiescentState snapshots the two drain domains: in-flight engine
-// operations and the main-agent chat turn.
-func (s *Server) taskQuiescentState(taskID string) (inflight int64, chatBusy bool) {
-	s.chatMu.Lock()
-	chatBusy = s.chatBusy[taskID]
-	s.chatMu.Unlock()
-	return s.engine.inflightCount(taskID), chatBusy
-}
-
-// ---------- agents ----------
-
 func (s *Server) pgListAgents(w http.ResponseWriter, r *http.Request) {
 	pg := s.pg(w)
 	if pg == nil {
@@ -499,9 +327,6 @@ func (s *Server) pgSaveAgentConfig(w http.ResponseWriter, r *http.Request) {
 	if profileChanged {
 		s.invalidateProfileAgents()
 	}
-	// Task bundles capture operational Agent settings (turn/time budgets, tools,
-	// web search). Rebuild them even when no global profile is configured.
-	s.invalidateTaskAgents()
 	// rebuild the live agents so the new max_turns/run_seconds/binding apply without a restart.
 	s.cfgMu.Lock()
 	cfg, on := s.llmCfg, s.llmOn
@@ -2009,31 +1834,10 @@ func (s *Server) pgDeleteProfile(w http.ResponseWriter, r *http.Request) {
 	}
 	s.invalidateProfileAgents() // drop cached agents for the removed profile
 	s.llmHealth.Reset(id)       // its breaker state is meaningless now (row is FK-cascaded away)
-	s.restoreTasksAfterProfileDelete(pg)
 	// Cache invalidation also removed the active profile's shared provider entry.
 	// Reapply after task-state sync so the wake-up observes the post-delete chain.
 	s.reapplyActiveProfile()
 	writeJSON(w, 200, map[string]any{"deleted": id})
-}
-
-func (s *Server) restoreTasksAfterProfileDelete(pg *db.DB) {
-	for _, task := range s.m.List() {
-		if taskID, err := strconv.ParseInt(task.ID, 10, 64); err == nil {
-			if pt, err := pg.GetTask(taskID); err == nil && pt != nil {
-				s.syncTaskLLMState(pt)
-				// Deleting the active entry may advance the task to a ready successor,
-				// or clear the explicit chain and restore its Agent/global fallback.
-				// Resume only intents that were blocked by the exhausted chain; a
-				// paused task remains paused and terminal tasks remain immutable.
-				if !isTerminalStatus(task.lifecycleSnapshot().Status) && s.taskRuntimeAvailable(task, "planner", "worker") {
-					if _, reopenErr := task.Store.ReopenIntentsByBlockedReason(db.IntentBlockedLLMQuota); reopenErr != nil {
-						log.Printf("[llm-profile] task %s reopen quota-blocked intents after profile delete: %v", task.ID, reopenErr)
-					}
-				}
-				task.Notify()
-			}
-		}
-	}
 }
 
 func (s *Server) pgActivateProfile(w http.ResponseWriter, r *http.Request) {

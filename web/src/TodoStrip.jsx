@@ -18,9 +18,7 @@ export default function TodoStrip({ convId, taskId, generating = false }) {
     });
   };
 
-  const endpoint = convId
-    ? `/api/conversations/${encodeURIComponent(convId)}/todos`
-    : taskId ? `/api/tasks/${encodeURIComponent(taskId)}/todos` : "";
+  const endpoint = convId ? `/api/conversations/${encodeURIComponent(convId)}/todos` : "";
 
   useEffect(() => { setItems([]); }, [endpoint]);
   useEffect(() => {

@@ -50,7 +50,6 @@ func (sc *Scheduler) Run(ctx context.Context) {
 		case <-ctx.Done():
 			return
 		case <-t.C:
-			sc.s.reconcileConcurrency() // 并发上限:有空位就把排队任务补位启动
 			sc.step()
 		}
 	}
@@ -124,10 +123,8 @@ func (sc *Scheduler) step() {
 	}
 	sc.fireIntervals(triggers)
 	sc.fireFindings(triggers)
-	sc.fireGoals(triggers)
-	sc.fireTaskTimeouts(triggers)
-	sc.fireToolCalls(triggers)
-	sc.fireTaskCreates(triggers)
+	// ADR-0007: goal/timeout/create/toolcall triggers died with the task
+	// runtime (they keyed on task events). Intervals and findings remain.
 }
 
 // fireIntervals fires triggers whose interval has elapsed since last_fire.
@@ -182,148 +179,6 @@ func (sc *Scheduler) fireFindings(triggers []*db.AgentTrigger) {
 }
 
 // fireGoals fires on_goal_met triggers for met goals not yet in the fired set.
-func (sc *Scheduler) fireGoals(triggers []*db.AgentTrigger) {
-	var want []*db.AgentTrigger
-	for _, tr := range triggers {
-		if tr.OnGoalMet {
-			want = append(want, tr)
-		}
-	}
-	events, err := sc.pg.MetGoals()
-	if err != nil || len(events) == 0 {
-		return
-	}
-	// Mark goals as consumed whether or not a trigger is active, so enabling an
-	// on_goal_met trigger later doesn't replay every already-met goal.
-	fired := sc.firedGoalSet()
-	changed := false
-	for _, e := range events {
-		if fired[e.NodeID] {
-			continue
-		}
-		fired[e.NodeID] = true
-		changed = true
-		if len(want) == 0 {
-			continue
-		}
-		msgCtx := fmt.Sprintf("\n\n【本次由任务完成目标触发】\n达成目标: %s", e.Summary)
-		for _, tr := range want {
-			sc.s.StartTriggeredRun(tr.AgentKey, fmt.Sprintf("目标触发 · task#%d", e.TaskID), tr.GoalMessage+msgCtx, e.TaskID, true, e.TaskDesc, e.TaskGoal)
-		}
-	}
-	if changed {
-		sc.saveFiredGoalSet(fired)
-	}
-}
-
-// fireTaskTimeouts fires on_task_timeout triggers for tasks that newly reached
-// status='timeout' above the persisted watermark (task id → no double-fire).
-func (sc *Scheduler) fireTaskTimeouts(triggers []*db.AgentTrigger) {
-	var want []*db.AgentTrigger
-	for _, tr := range triggers {
-		if tr.OnTaskTimeout {
-			want = append(want, tr)
-		}
-	}
-	last, _ := strconv.ParseInt(sc.mustState(schedKeyLastTimeout), 10, 64)
-	events, err := sc.pg.TimedOutTasksSince(last)
-	if err != nil || len(events) == 0 {
-		return
-	}
-	// Advance the watermark even with no active trigger — see fireFindings.
-	maxID := last
-	for _, e := range events {
-		if e.NodeID > maxID {
-			maxID = e.NodeID
-		}
-		if len(want) == 0 {
-			continue
-		}
-		msgCtx := "\n\n【本次由任务超时触发】"
-		for _, tr := range want {
-			sc.s.StartTriggeredRun(tr.AgentKey, fmt.Sprintf("超时触发 · task#%d", e.TaskID), tr.TaskTimeoutMessage+msgCtx, e.TaskID, true, e.TaskDesc, e.TaskGoal)
-		}
-	}
-	_ = sc.pg.SetSchedState(schedKeyLastTimeout, strconv.FormatInt(maxID, 10))
-}
-
-// fireTaskCreates fires on_task_create triggers for tasks newly created above the
-// persisted watermark (task id → no double-fire across restarts).
-func (sc *Scheduler) fireTaskCreates(triggers []*db.AgentTrigger) {
-	var want []*db.AgentTrigger
-	for _, tr := range triggers {
-		if tr.OnTaskCreate {
-			want = append(want, tr)
-		}
-	}
-	last, _ := strconv.ParseInt(sc.mustState(schedKeyLastTaskCreate), 10, 64)
-	events, err := sc.pg.NewTasksSince(last)
-	if err != nil || len(events) == 0 {
-		return
-	}
-	// Advance the watermark even with no active trigger — see fireFindings.
-	maxID := last
-	for _, e := range events {
-		if e.NodeID > maxID {
-			maxID = e.NodeID
-		}
-		if len(want) == 0 {
-			continue
-		}
-		msgCtx := "\n\n【本次由任务创建触发】"
-		for _, tr := range want {
-			sc.s.StartTriggeredRun(tr.AgentKey, fmt.Sprintf("任务创建触发 · task#%d", e.TaskID), tr.TaskCreateMessage+msgCtx, e.TaskID, true, e.TaskDesc, e.TaskGoal)
-		}
-	}
-	_ = sc.pg.SetSchedState(schedKeyLastTaskCreate, strconv.FormatInt(maxID, 10))
-}
-
-// fireToolCalls fires on_tool_call triggers for tool calls (tool_result rows) above
-// the persisted watermark whose tool name is in the trigger's selected set. The fire
-// message carries the task id/desc/goal + tool name + (truncated) input & output.
-func (sc *Scheduler) fireToolCalls(triggers []*db.AgentTrigger) {
-	var want []*db.AgentTrigger
-	for _, tr := range triggers {
-		if tr.OnToolCall && len(tr.ToolNames) > 0 {
-			want = append(want, tr)
-		}
-	}
-	last, _ := strconv.ParseInt(sc.mustState(schedKeyLastToolCall), 10, 64)
-	events, err := sc.pg.NewToolCallsSince(last)
-	if err != nil || len(events) == 0 {
-		return
-	}
-	// Advance the watermark even with no active trigger — see fireFindings.
-	maxID := last
-	for _, e := range events {
-		if e.NodeID > maxID {
-			maxID = e.NodeID
-		}
-		if len(want) == 0 {
-			continue
-		}
-		// A failed finding write has no committed finding to report. Keep other
-		// tool-error triggers available for user-defined automation.
-		if e.ToolIsErr && e.Tool == "report_finding" {
-			continue
-		}
-		errTag := ""
-		if e.ToolIsErr {
-			errTag = "[error] "
-		}
-		msgCtx := fmt.Sprintf("\n\n【本次由工具调用触发】\n工具: %s\n入参: %s\n返回: %s%s",
-			e.Tool, trunc(e.ToolInput, 1500), errTag, trunc(e.ToolOutput, 1500))
-		for _, tr := range want {
-			if !containsFold(tr.ToolNames, e.Tool) {
-				continue
-			}
-			sc.s.StartTriggeredRun(tr.AgentKey, fmt.Sprintf("工具触发 · %s · task#%d", e.Tool, e.TaskID), tr.ToolCallMessage+msgCtx, e.TaskID, true, e.TaskDesc, e.TaskGoal)
-		}
-	}
-	_ = sc.pg.SetSchedState(schedKeyLastToolCall, strconv.FormatInt(maxID, 10))
-}
-
-// containsFold reports whether name is in set (case-insensitive).
 func containsFold(set []string, name string) bool {
 	for _, s := range set {
 		if strings.EqualFold(s, name) {

@@ -127,11 +127,11 @@ func (s *Server) agentFindingTrafficAccess(ctx context.Context, id int64, write 
 		return fmt.Errorf("%w：finding_id=%d。证据工具使用独立漏洞记录 ID，请从 list_task_findings / get_task_node_detail 的 finding_id 字段读取；不要传 id / finding_node_id", db.ErrFindingNotFound, id)
 	}
 	if ri := agent.RunInfoFrom(ctx); ri.TaskID > 0 {
-		task := s.m.ResolveTask(strconv.FormatInt(ri.TaskID, 10))
-		if task == nil {
+		sources, found := s.taskSourcesPG(strconv.FormatInt(ri.TaskID, 10))
+		if !found {
 			return errors.New("任务不存在")
 		}
-		_, inherited, allowed := findingProvenanceInTask(task, f.TaskID)
+		_, inherited, allowed := findingProvenanceInTask(ri.TaskID, sources, f.TaskID)
 		if !allowed {
 			return errors.New("当前任务不可读取该漏洞")
 		}

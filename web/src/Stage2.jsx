@@ -91,82 +91,6 @@ function statusClass(status) {
   return "other";
 }
 
-// --- Audit chain -------------------------------------------------------
-export function AuditChainPanel({ taskId }) {
-  const [data, setData] = useState(null);
-  const [err, setErr] = useState("");
-  const [busy, setBusy] = useState(false);
-
-  const load = useCallback(async () => {
-    if (!taskId) return;
-    setBusy(true); setErr("");
-    try {
-      setData(await apiJSON(`/api/harness/audit-chain?task=${encodeURIComponent(taskId)}`));
-    } catch (e) { setErr(e.message); }
-    finally { setBusy(false); }
-  }, [taskId]);
-
-  useEffect(() => { setData(null); load(); }, [load]);
-
-  return (
-    <ScrollArea style={{ flex: 1, minHeight: 0 }}>
-      <Box px="3" py="2">
-        {!taskId ? <Text size="1" color="gray">先选择一个运行（任务）——审计链是按任务记录的。</Text> : null}
-        {err ? <Text size="1" color="red">{err} <Button size="1" variant="soft" onClick={load}>重试</Button></Text> : null}
-        {data ? (
-          <>
-            <Flex align="center" gap="2" mb="2">
-              <Text size="1" weight="medium">审计链</Text>
-              <Badge size="1" variant="soft" color={data.valid ? "green" : "red"}>
-                {data.valid ? "验证通过" : "验证失败"}
-              </Badge>
-              <Text size="1" color="gray">{data.entries} 条</Text>
-              <Box style={{ marginLeft: "auto" }} />
-              <IconButton size="1" variant="ghost" aria-label="刷新审计链" onClick={load}>
-                <RefreshCw size={12} className={busy ? "spin" : ""} />
-              </IconButton>
-            </Flex>
-            {data.head_hash ? (
-              <Text size="1" color="gray" className="mono" style={{ display: "block", marginBottom: 8 }}>
-                头哈希 {shortHash(data.head_hash)}…
-              </Text>
-            ) : null}
-            {data.valid === false && data.problem ? (
-              <Text size="1" color="red" style={{ display: "block", marginBottom: 8, lineHeight: 1.6 }}>
-                {data.problem}——本任务的结论不可仅凭此链采信，请先核查审计文件。
-              </Text>
-            ) : null}
-            {(data.chain || []).map((e) => (
-              <div key={e.seq} className="cap-row">
-                <Flex align="center" gap="2" style={{ width: "100%" }}>
-                  <Badge size="1" variant="soft" color="gray">#{e.seq}</Badge>
-                  <Text size="1" weight="medium">{KIND_LABEL[e.kind] || e.kind}</Text>
-                  <Box style={{ marginLeft: "auto" }} />
-                  <Text size="1" color="gray">{fmtTime(e.ts)}</Text>
-                </Flex>
-                <div className="cap-detail">{e.summary}</div>
-                <div className="cap-detail mono">
-                  {e.actor || "—"}{e.finding_id ? ` · finding #${e.finding_id}` : ""}
-                  {e.evidence?.length ? ` · 证据 ${e.evidence.join(", ")}` : ""}
-                </div>
-                <div className="cap-detail mono">hash {shortHash(e.hash)}…</div>
-              </div>
-            ))}
-            {!(data.chain || []).length ? (
-              <Text size="1" color="gray">这个任务还没有审计记录：确认漏洞、生成报告、重放流量时会自动写入。</Text>
-            ) : null}
-            <Text size="1" color="gray" style={{ display: "block", marginTop: 8, lineHeight: 1.7 }}>
-              每条记录都链着上一条的哈希：改一条、删一条都会让验证失败。链只能证明记录没被改过，
-              不能证明记录本身完整——文件权限与备份仍需运维保障。
-            </Text>
-          </>
-        ) : null}
-        {!data && !err && taskId ? <Text size="1" color="gray">读取中…</Text> : null}
-      </Box>
-    </ScrollArea>
-  );
-}
-
 // --- F12 traffic table + replay ----------------------------------------
 export function TrafficPanel({ taskId }) {
   const [host, setHost] = useState("");
@@ -179,9 +103,6 @@ export function TrafficPanel({ taskId }) {
   const [busy, setBusy] = useState(false);
   const [selected, setSelected] = useState(null);
   const [detail, setDetail] = useState(null);
-  const [replay, setReplay] = useState(null);
-  const [replayBusy, setReplayBusy] = useState(false);
-  const [replayErr, setReplayErr] = useState("");
 
   const load = useCallback(async (p) => {
     setBusy(true); setErr("");
@@ -197,33 +118,13 @@ export function TrafficPanel({ taskId }) {
     finally { setBusy(false); }
   }, [host, method, status, q]);
 
-  useEffect(() => { setSelected(null); setDetail(null); setReplay(null); load(0); }, [load]);
+  useEffect(() => { setSelected(null); setDetail(null); load(0); }, [load]);
 
   const openExchange = async (row) => {
-    setSelected(row); setDetail(null); setReplay(null); setReplayErr("");
+    setSelected(row); setDetail(null);
     try {
       setDetail(await apiJSON(`/api/traffic/exchange?id=${encodeURIComponent(row.id)}`));
-    } catch (e) { setReplayErr(e.message); }
-  };
-
-  const doReplay = async () => {
-    if (!selected) return;
-    setReplayBusy(true); setReplayErr(""); setReplay(null);
-    try {
-      const r = await authedFetch("/api/traffic/replay", {
-        method: "POST", credentials: "include",
-        headers: { ...authHeaders(), "Content-Type": "application/json" },
-        body: JSON.stringify({ exchange_id: selected.id, task_id: taskId ? Number(taskId) : 0 }),
-      });
-      if (!r.ok) throw new Error(await errorText(r));
-      setReplay(await r.json());
-    } catch (e) { setReplayErr(e.message); }
-    finally { setReplayBusy(false); }
-  };
-
-  const copyCurl = async () => {
-    if (!replay?.curl) return;
-    try { await navigator.clipboard.writeText(replay.curl); } catch { /* clipboard unavailable */ }
+    } catch (e) { setErr(e.message); }
   };
 
   return (
@@ -280,29 +181,7 @@ export function TrafficPanel({ taskId }) {
               <Text size="1" weight="medium">选中请求</Text>
               <Badge size="1" variant="soft" color={statusTone(selected.status)}>{selected.status} · {statusClass(selected.status)}</Badge>
               <Box style={{ marginLeft: "auto" }} />
-              <Button size="1" variant="soft" onClick={doReplay} disabled={replayBusy}>
-                <Play size={12} /> {replayBusy ? "重放中…" : "重放"}
-              </Button>
             </Flex>
-            {replayErr ? <Text size="1" color="red">{replayErr}</Text> : null}
-            {replay ? (
-              <Box mb="2">
-                <Flex gap="2" mb="1" align="center">
-                  <Badge size="1" variant="soft" color={replay.reproduced ? "green" : "amber"}>
-                    {replay.reproduced ? "已复现" : "未复现"}
-                  </Badge>
-                  <Text size="1" color="gray">{replay.note}</Text>
-                  <Box style={{ marginLeft: "auto" }} />
-                  <IconButton size="1" variant="ghost" aria-label="复制 curl" onClick={copyCurl}>
-                    <Copy size={12} />
-                  </IconButton>
-                </Flex>
-                <pre className="replay-md">{replay.curl}</pre>
-                <Text size="1" color="gray" style={{ display: "block", marginTop: 4, lineHeight: 1.6 }}>
-                  重放只看状态是否复现：2xx 要求状态码相同，4xx/5xx 只要求同分桶。凭据头已脱敏，不会随重放发出。
-                </Text>
-              </Box>
-            ) : null}
             {detail ? (
               <>
                 <Text size="1" weight="medium" style={{ display: "block", margin: "6px 0 4px" }}>请求</Text>
@@ -323,66 +202,6 @@ function fmtBytes(n) {
   if (n < 1024) return `${n} B`;
   if (n < 1024 * 1024) return `${(n / 1024).toFixed(1)} KB`;
   return `${(n / 1024 / 1024).toFixed(1)} MB`;
-}
-
-// --- Pentest report ------------------------------------------------------
-export function PentestReportPanel({ taskId }) {
-  const [md, setMd] = useState("");
-  const [err, setErr] = useState("");
-  const [busy, setBusy] = useState(false);
-
-  const load = useCallback(async () => {
-    if (!taskId) return;
-    setBusy(true); setErr("");
-    try {
-      const r = await authedFetch(`/api/report/pentest?task=${encodeURIComponent(taskId)}`, { credentials: "include" });
-      if (!r.ok) throw new Error(await errorText(r));
-      setMd(await r.text());
-    } catch (e) { setErr(e.message); }
-    finally { setBusy(false); }
-  }, [taskId]);
-
-  useEffect(() => { setMd(""); load(); }, [load]);
-
-  const download = () => {
-    const blob = new Blob([md], { type: "text/markdown;charset=utf-8" });
-    const url = URL.createObjectURL(blob);
-    const a = document.createElement("a");
-    a.href = url;
-    a.download = `pentest-${taskId || "task"}.md`;
-    a.click();
-    URL.revokeObjectURL(url);
-  };
-
-  return (
-    <ScrollArea style={{ flex: 1, minHeight: 0 }}>
-      <Box px="3" py="2">
-        {!taskId ? <Text size="1" color="gray">先选择一个运行（任务）——报告是按任务生成的。</Text> : null}
-        {err ? <Text size="1" color="red">{err} <Button size="1" variant="soft" onClick={load}>重试</Button></Text> : null}
-        {md ? (
-          <>
-            <Flex align="center" gap="2" mb="2">
-              <Text size="1" weight="medium">渗透测试报告</Text>
-              <Box style={{ marginLeft: "auto" }} />
-              <IconButton size="1" variant="ghost" aria-label="刷新报告" onClick={load}>
-                <RefreshCw size={12} className={busy ? "spin" : ""} />
-              </IconButton>
-              <Button size="1" variant="soft" onClick={download}>
-                <Download size={12} /> 下载 Markdown
-              </Button>
-            </Flex>
-            <div className="report-md">
-              <Markdown remarkPlugins={[remarkGfm]}>{md}</Markdown>
-            </div>
-            <Text size="1" color="gray" style={{ display: "block", marginTop: 8, lineHeight: 1.7 }}>
-              每次打开都会生成一份新报告并写入一条审计记录。报告只出 Markdown，PDF 需另接渲染器。
-            </Text>
-          </>
-        ) : null}
-        {!md && !err && taskId ? <Text size="1" color="gray">生成中…</Text> : null}
-      </Box>
-    </ScrollArea>
-  );
 }
 
 export function GateFailure({ reasons, onOverride, overrideBusy }) {

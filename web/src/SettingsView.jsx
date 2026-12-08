@@ -339,14 +339,12 @@ export default function SettingsView({ open, onOpenChange, initialSection, appea
   const [runSettings, setRunSettings] = useState(null);
   const [runErr, setRunErr] = useState("");
   const [runBusy, setRunBusy] = useState({});
-  const [concLimitDraft, setConcLimitDraft] = useState("");
   const [subagentMaxDraft, setSubagentMaxDraft] = useState("0");
   const loadRunSettings = async () => {
     setRunErr("");
     try {
       const d = await jfetch("/api/settings");
       setRunSettings(d || {});
-      setConcLimitDraft(String(d?.task_concurrency_limit ?? 5));
       setSubagentMaxDraft(String(d?.subagent_max_parallel ?? 0));
     } catch (e) { setRunErr(e.message); }
   };
@@ -986,7 +984,7 @@ const Row = ({ k, v }) => (
  * 顺序即界面顺序：前 5 个是任务要求的必接开关，后两个同属同一扁平设置，顺手接上。 */
 const RUN_TOGGLES = [
   { key: "traffic_capture", label: "流量捕获", hint: "开启后 agent 流量经录制代理，可绑定到发现做证据；关闭后 agent 不再挂代理、不再有流量工具。" },
-  { key: "agent_traffic_binding", label: "Agent 自动绑定流量", hint: "任务结束时自动把录到的流量绑定到本次任务的发现。" },
+  { key: "agent_traffic_binding", label: "Agent 自动绑定流量", hint: "登记漏洞时自动把录到的流量绑定到该发现（手动绑定始终可用）。" },
   { key: "llm_pool_enabled", label: "LLM 轮询（故障转移）", hint: "当前模型配置不可用时，自动切到下一个已配置的模型。" },
   { key: "llm_record", label: "LLM 调用正文录制", hint: "额外保存完整的请求/响应正文用于排查；会话日志的 token 用量无需开启此项。" },
   { key: "conversation_ai_title", label: "AI 自动命名标题", hint: "新会话首条消息后由模型生成简短标题并替换到侧栏与页签；关闭时沿用截取首行 40 字的标题。" },

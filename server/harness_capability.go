@@ -15,7 +15,6 @@ import (
 	"net/http"
 	"os"
 	"path/filepath"
-	"strconv"
 	"strings"
 
 	"github.com/Autumn-27/artex/agent"
@@ -149,27 +148,4 @@ func (s *Server) harnessCapabilities(w http.ResponseWriter, _ *http.Request) {
 			"concurrency_safe=true 表示可与其它安全能力并行（由流式执行器按 FIFO+互斥规则调度）。" +
 			"两者都是事实描述，不是风险评分。",
 	})
-}
-
-// harnessEvidenceIntegrity reports which findings have bound traffic evidence.
-//
-// Report only — decision 5 forbids new hard constraints, and docs/02 §6.3 puts the
-// evidence gate under the operator's judgement, not the platform's.
-func (s *Server) harnessEvidenceIntegrity(w http.ResponseWriter, r *http.Request) {
-	t := s.m.ResolveTask(r.URL.Query().Get("task"))
-	if t == nil {
-		writeErr(w, http.StatusNotFound, "task not found")
-		return
-	}
-	taskID, err := strconv.ParseInt(t.ID, 10, 64)
-	if err != nil {
-		writeErr(w, http.StatusBadRequest, "bad task id")
-		return
-	}
-	rep, err := s.m.pg.FindingEvidenceIntegrity(r.Context(), taskID)
-	if err != nil {
-		writeErr(w, http.StatusInternalServerError, err.Error())
-		return
-	}
-	writeJSON(w, http.StatusOK, rep)
 }

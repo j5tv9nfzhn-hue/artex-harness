@@ -49,48 +49,6 @@ test("cancelling a silent SSE reader releases its pending read", async () => {
   assert.deepEqual(await pending, []);
   assert.equal(cancelled, true);
 });
-test("activity cursor commits after END, never after a partial message", async () => {
-  const urls = []; let count = 0;
-  const h = feedHarness(async url => { urls.push(url); count++;
-    const events = count === 1 ? message(8).slice(0, 2) : [...message(8), { type: "RUN_FINISHED" }];
-    return new Response(body(events.map(frame).join("")));
-  });
-  h.feed.start(); await settle();
-  assert.equal(h.feed.getSnapshot().rows.length, 0);
-  assert.equal(h.feed.getSnapshot().live, "reconnecting");
-  await h.next();
-  assert.match(urls[1], /since=0/);
-  assert.equal(h.feed.getSnapshot().rows[0].text, "完整正文");
-  assert.equal(h.feed.getSnapshot().live, "done");
-  h.feed.stop();
-});
-test("connection rollover resumes at the committed cursor without duplicates", async () => {
-  const urls = []; let count = 0;
-  const h = feedHarness(async url => { urls.push(url); count++;
-    return new Response(body([...message(9), { type: count === 1 ? "RUN_RESUMED" : "RUN_FINISHED" }].map(frame).join("")));
-  });
-  h.feed.start(); await settle();
-  assert.equal(h.feed.getSnapshot().live, "reconnecting");
-  assert.equal([...h.timers.values()][0].delay, 200);
-  await h.next();
-  assert.match(urls[1], /since=9/);
-  assert.equal(h.feed.getSnapshot().rows.length, 1);
-  h.feed.stop();
-});
-test("RUN_ERROR cancels the old reader before retry and repeated failures back off", async () => {
-  let cancelled = 0;
-  const h = feedHarness(async () => new Response(new ReadableStream({ start(c) {
-    c.enqueue(encoder.encode(frame({ type: "RUN_ERROR", message: "模型暂时不可用\n请重试" })));
-  }, cancel() { cancelled++; } })));
-  h.feed.start(); await settle();
-  assert.equal(cancelled, 1);
-  assert.match(h.feed.getSnapshot().error, /模型暂时不可用/);
-  assert.equal([...h.timers.values()][0].delay, 600);
-  await h.next();
-  assert.equal(cancelled, 2);
-  assert.equal([...h.timers.values()][0].delay, 1080);
-  h.feed.stop(); assert.equal(h.timers.size, 0);
-});
 test("a stopped conversation ignores a late response and does not schedule a poll", async () => {
   let resolve;
   const h = feedHarness(() => new Promise(r => { resolve = r; }), "conv");
@@ -128,20 +86,6 @@ test("timeline handles repeated starts, missing tool starts and malformed approv
   assert.equal(rows[1].result, "evidence");
   rows = applyEvent(rows, { type: "INTERCEPT_REQUEST", seq: 5, content: "raw approval" });
   assert.match(rows[2].input, /raw approval/);
-});
-
-test("reconnect preserves a genuinely new step after the previous step ended", async () => {
-  let count = 0;
-  const h = feedHarness(async () => {
-    count++;
-    const seq = count;
-    const events = [{ type: "STEP_STARTED", stepName: `round-${seq}` }, ...message(seq),
-      { type: "STEP_FINISHED" }, { type: "RUN_FINISHED" }];
-    return new Response(body(events.map(frame).join("")));
-  });
-  h.feed.start(); await settle(); h.feed.retry(); await settle();
-  assert.deepEqual(h.feed.getSnapshot().rows.filter(row => row.type === "turn").map(row => row.label), ["round-1", "round-2"]);
-  h.feed.stop();
 });
 
 test("conversation running state follows the server across stop and idle polls", async () => {

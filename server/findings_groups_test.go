@@ -47,26 +47,26 @@ func TestFindingGroupsReturnsTaskBucketsAndNormalizesPagination(t *testing.T) {
 		}
 	}()
 
-	taskA, err := m.CreateTask("finding group A", "goal", nil, 0, 0)
+	taskA, err := m.pg.CreateTaskWithOptions("finding group A", "goal", db.TaskCreateOptions{})
 	if err != nil {
 		t.Fatal(err)
 	}
-	createdTaskIDs = append(createdTaskIDs, mustTaskID(t, taskA.ID))
-	taskB, err := m.CreateTask("finding group B", "goal", nil, 0, 0)
+	createdTaskIDs = append(createdTaskIDs, taskA.ID)
+	taskB, err := m.pg.CreateTaskWithOptions("finding group B", "goal", db.TaskCreateOptions{})
 	if err != nil {
 		t.Fatal(err)
 	}
-	createdTaskIDs = append(createdTaskIDs, mustTaskID(t, taskB.ID))
+	createdTaskIDs = append(createdTaskIDs, taskB.ID)
 
 	for i, seed := range []struct {
-		taskID   string
+		taskID   int64
 		severity string
 	}{
 		{taskA.ID, db.SeverityCritical},
 		{taskA.ID, db.SeverityHigh},
 		{taskB.ID, db.SeverityLow},
 	} {
-		if _, err := m.pg.AddFinding(mustTaskID(t, seed.taskID), 0, marker, "", seed.severity,
+		if _, err := m.pg.AddFinding(seed.taskID, 0, marker, "", seed.severity,
 			fmt.Sprintf("finding %d", i), "", "test", nil); err != nil {
 			t.Fatalf("AddFinding[%d]: %v", i, err)
 		}
@@ -93,7 +93,7 @@ func TestFindingGroupsReturnsTaskBucketsAndNormalizesPagination(t *testing.T) {
 	if len(page.Items) != 1 || page.Total != 2 || page.FindingTotal != 3 || page.Page != 1 || page.PageSize != 1 {
 		t.Fatalf("unexpected grouped page: %+v", page)
 	}
-	if page.Items[0].TaskID == nil || *page.Items[0].TaskID != mustTaskID(t, taskA.ID) ||
+	if page.Items[0].TaskID == nil || *page.Items[0].TaskID != taskA.ID ||
 		page.Items[0].Count != 2 || page.Items[0].Critical != 1 || page.Items[0].High != 1 {
 		t.Fatalf("unexpected first group: %+v", page.Items[0])
 	}
@@ -116,7 +116,7 @@ func TestFindingGroupsReturnsTaskBucketsAndNormalizesPagination(t *testing.T) {
 		t.Fatal(err)
 	}
 	if len(page.Items) != 1 || page.Total != 1 || page.FindingTotal != 1 || page.Items[0].TaskID == nil ||
-		*page.Items[0].TaskID != mustTaskID(t, taskB.ID) {
+		*page.Items[0].TaskID != taskB.ID {
 		t.Fatalf("unexpected searched group page: %+v", page)
 	}
 

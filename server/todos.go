@@ -8,7 +8,6 @@ package server
 // in the transcript (the durable record) and seeds the store.
 
 import (
-	"fmt"
 	"net/http"
 
 	"github.com/Autumn-27/artex/agent"
@@ -34,13 +33,4 @@ func (s *Server) conversationTodos(w http.ResponseWriter, r *http.Request) {
 		return
 	}
 	s.writeTodoList(w, s.convBusyKey(c.ID))
-}
-
-func (s *Server) taskTodos(w http.ResponseWriter, r *http.Request) {
-	t, ok := s.m.Task(r.PathValue("id"))
-	if !ok {
-		writeErr(w, http.StatusNotFound, "task not found")
-		return
-	}
-	s.writeTodoList(w, fmt.Sprintf("exp%d-harness", t.ExpID))
 }

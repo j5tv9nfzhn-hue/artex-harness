@@ -20,7 +20,7 @@ make test                 # safe unit subset: agent/harness/config/guard (no DB)
 make run                  # foreground on 127.0.0.1:8899, data in ./data-harness
 ```
 
-Single Go test: `go test ./agent/ -run 'TestHarnessAgentRunBudgetOverride' -count=1 -v`. Use the package directory plus `-run`.
+Single Go test: `go test ./agent/ -run 'TestFilterConversationToolsDropsDualGraph' -count=1 -v`. Use the package directory plus `-run`.
 
 Full non-DB pass: `go test ./... -count=1 -timeout=10m` (DB suites skip themselves when unconfigured — a skip is not a pass).
 
@@ -45,20 +45,18 @@ Runtime config: `HARNESS_PG_DSN` or `artex-harness.json` (not `.env`; `.env` is 
 
 ### Process shape
 
-`cmd/artex/main.go` parses flags, runs the self-update bootstrap (exit code 75 is the "restart me" protocol the supervisor scripts act on), opens stores, then serves. Shutdown drains in-flight task turns, conversation turns, and delegations for `HARNESS_SHUTDOWN_DRAIN` (default 30s) before cancelling; detached subagents are killed after the window. `server.Handler()` registers everything: `/api/*` behind CORS + JWT, `/app/` serving the embedded SPA, old paths 302 to `/app/`.
+`cmd/artex/main.go` parses flags, runs the self-update bootstrap (exit code 75 is the "restart me" protocol the supervisor scripts act on), opens stores, then serves. Shutdown drains in-flight conversation turns and delegations for `HARNESS_SHUTDOWN_DRAIN` (default 30s) before cancelling; detached subagents are killed after the window. `server.Handler()` registers everything: `/api/*` behind CORS + JWT, `/app/` serving the embedded SPA, old paths 302 to `/app/`.
 
 Auth is Bearer token or cookie; CORS is same-origin plus the `ARTEX_CORS_ORIGINS` allowlist (no `*`). Changing the admin password rotates `harness-jwt.key`, invalidating sessions.
 
-### Two product lines — do not merge
+### One product line: the conversation is the task
 
-- **Conversation**: `POST /api/conversations`, no goal; the UI launches the run on a background context and the client polls `GET .../messages?since=N`.
-- **Task**: `POST /api/tasks`, goal required. ADR-0006 removed the legacy planner/worker pipeline entirely: every task runs the HARNESS runtime — **one** conversational agent (`agent/harness.go`, `HarnessAgent`) with all verbs, which may spawn subagents. The `harness_mode` column remains for compatibility but is always true (schema-tail migration flips legacy rows; `PUT .../harness-mode` with false also migrates to true). Task/exploration tables stay for historical data, findings, archives and AG-UI.
+- **Conversation**: `POST /api/conversations`, no goal; the UI launches the run on a background context and the client polls `GET .../messages?since=N`. This is the ONLY execution surface since ADR-0007: `ChatAgent` (`agent/chat.go`) with all verbs, subagent delegation, and the HARNESS observation APIs keyed by conversation.
+- **Task (ARTEX, removed)**: the task runtime (`Engine`/`harnessLoop`/`HarnessAgent`/`Manager.tasks`), all `/api/tasks*` routes, AG-UI, and task-scoped `/api/harness/*` variants were deleted in ADR-0007 — they are a different definition from the HARNESS conversation and must not be conflated again. The `tasks`/`explorations`/`activity` tables and the db layer stay as dormant history: findings keep their `task_id` attribution (panel filter/stats/groups read via LEFT JOINs), archived aggregates still count, and retest snapshots still join. There is no live-task concept left in settings either (`harness_runtime`, `constraints_inject_*`, `workers`, `task_concurrency_*`, plan heartbeat all removed); `subagent_max_parallel` and `agent_traffic_binding` are shared settings, not task settings.
 
-They are separate tables (`conversations` vs `tasks`) and separate execution paths. `server/harness_wiring.go` is the seam; a task with no available runtime idles on its inbox rather than falling back anywhere (there is no second path anymore).
+Restart continuation (ADR-0006, conversation side): after a hard kill, conversations with a user activity but no following `result` row are re-driven at startup (`resumeInterruptedConversations` — original text if the turn never started, continuation instruction if it crashed mid-flight); background delegations journaled `running` restore as `interrupted` and are relaunched on the same record/workdir (`agent/delegation_resume.go`), and undelivered completion notifications are reconstructed from the journal (outbox ack). A graceful drain still finishes in-flight work first. Mid-generation token streams are never resumable (deltas are not persisted) — do not promise otherwise.
 
-Restart continuation (ADR-0006): after a hard kill, tasks resume via the harness loop's resume-input selection (`FirstRunAt>0` → `harnessResumeInput`); conversations with a user activity but no following `result` row are re-driven at startup (`resumeInterruptedConversations` — original text if the turn never started, continuation instruction if it crashed mid-flight); background delegations journaled `running` restore as `interrupted` and are relaunched on the same record/workdir (`agent/delegation_resume.go`). A graceful drain still finishes in-flight work first. Mid-generation token streams are never resumable (deltas are not persisted) — do not promise otherwise.
-
-The console now exposes **only conversations** — task creation/selection is hidden, and "the conversation is the task": model and reasoning depth are columns on `conversations` (`llm_profile_id`, `thinking_type`, `reasoning_effort`) and are applied per turn by the server. The workspace auto-opens a conversation on load so the welcome page is immediately chat-ready. Task tables/endpoints still exist for historical data and backend features (findings, browser manager, AG-UI).
+The console exposes **only conversations** — "the conversation is the task": model and reasoning depth are columns on `conversations` (`llm_profile_id`, `thinking_type`, `reasoning_effort`) and are applied per turn by the server. The workspace auto-opens a conversation on load so the welcome page is immediately chat-ready.
 
 Console behavior worth preserving: the conversation list is polled while the page is mounted, so deletes, switches and background run state update in place (never require a reload); tool calls render collapsed by default (a fold, not a truncation) and expand on click. Thinking blocks are collapsible (default from Settings → 外观). The transcript releases sticky-bottom immediately on wheel-up and "jump to bottom" pins across frames until the virtual list stops growing. Conversation-scoped workbench/search/context-meter use `/api/conversations/{id}/files|file|exec|search|budget` on the session workspace, so those topbar panels stay usable without a task.
 
@@ -76,7 +74,7 @@ Storage management (Settings → 存储管理, `server/storage.go`): lists `<dat
 
 Layout: the left rail and right panel are user-resizable drag handles (`--w-sidebar` / `--w-panel` inline vars, persisted as `artex.railW` / `artex.panelW`, clamped so the main column stays usable). Subagent detail reuses the main transcript idioms: tool calls folded by default, assistant text rendered as Markdown.
 
-Context sizing: the budget endpoint and the runner must resolve the window the same way (pin/agent binding → global active profile → default). The usage panel deliberately hides the raw window number; HARNESS runners (`ChatAgent`, `HarnessAgent`) compact at **80%** of the resolved window via `TuneHarnessCompaction` and continue silently.
+Context sizing: the budget endpoint and the runner must resolve the window the same way (pin/agent binding → global active profile → default). The usage panel deliberately hides the raw window number; The HARNESS runner (`ChatAgent`) compacts at **80%** of the resolved window via `TuneHarnessCompaction` and continues silently.
 
 Meter semantics (important — two bugs already fixed here): usage counters are cumulative per run and the terminal `result` row DUPLICATES the last `usage` row, so `LatestConvUsage` picks the previous *distinct* sample (else delta=0 → tok/s always 0 and a frozen %). The provider only reports usage at the END of each model turn, so the composer ALSO derives a live tok/s estimate from the streaming draft (~3.5 chars/token, smoothed) and shows it as `≈N tok/s` until a measured value lands. Subagents are independent contexts: their LLM calls are tagged `worker="subagent"` via `llmrec.WithWorker` (`subagentWrapContext`) and must NOT be folded into the parent conversation's meter.
 
@@ -87,8 +85,8 @@ On Windows the tool executor is Git Bash by default — Settings → 运行环�
 | Path | Responsibility |
 |---|---|
 | `cmd/artex/` | process entry, flags, signals, self-update, drain |
-| `server/` | routes, JWT auth, DTOs, SSE (`agui.go`, 15s heartbeat, `since` cursor), engine scheduling, HARNESS observation APIs (files, budget, browser, subagents, replay, checkpoints) |
-| `agent/` | provider construction (Anthropic or OpenAI wire formats, via the `agentsdk` seam — see below), prompts (`promptcatalog.go`), tool assembly, compaction, HarnessAgent/ChatAgent |
+| `server/` | routes, JWT auth, DTOs, SSE log tail (`streamLogs`, 15s heartbeat), conversation scheduling (trigger queue), HARNESS observation APIs (files, budget, browser status, subagents, replay, checkpoints — all conversation-keyed since ADR-0007) |
+| `agent/` | provider construction (Anthropic or OpenAI wire formats, via the `agentsdk` seam — see below), prompts (`promptcatalog.go`), tool assembly, compaction, ChatAgent |
 | `agentsdk/` | host-owned Agent SDK abstraction (message model, Provider interface, stream accumulator, compaction-boundary helpers). `agentsdk/normabackend/` is the adapter that owns `norma/llm` construction/conversion; everything else works in agentsdk types and converts at the remaining norma boundaries (`agentcore.Options.Provider`, `subagent.Config`, `harness.QueryDeps`, transcript records, browser screenshot blocks) |
 | `guard/` + `intercept/` | the PreToolUse veto chain: mechanical hard-deny, RoE scope, user intercept rules, LLM-judge fallback for pending approvals |
 | `harness/` | runtime packages: `protocol` (Turn/Item/envelope with `revision`), `browser` (per-task MCP sessions), `delegation` (registry + journal), `checkpoint`, `diff`, `permission` (policy, not a second gate), `replay`, `trajectory`, `capability` |
@@ -96,18 +94,18 @@ On Windows the tool executor is Git Bash by default — Settings → 运行环�
 | `third_party/norma/` | vendored agent SDK, `replace`d in `go.mod`; local patches add Windows shell detection and override hooks |
 | `web/` | React console; `tokens.css` is the only visual source, `ui.jsx` is the primitive layer |
 
-Agent turns flow: provider stream → `agent/capture.go` emits `db.Activity` → `server/engine.go` persists it and publishes on `Broadcaster` → SSE (`GET /api/agui/agent`) or poll. The harness loop (`server/harness_loop.go`) parks on the task's inbox after a turn instead of returning, so the next message or delegation notification resumes it.
+Agent turns flow: provider stream → `agent/capture.go` emits `db.Activity` → `server/conversations.go` persists it to `conversation_activities` → the client polls `GET .../messages?since=N`. A completed delegation notification re-enters as the next user message (`drainConvNotifications`), so the following turn resumes the work.
 
 Disk: `<data>/tasks/<id>/` workspace, `baselines/`, `checkpoints/`, `transcripts/`, `delegations/` (isolated dirs + `delegations.jsonl` journal), `browser/<sha256>.png`, `evidence/blobs/`, `traffic/`.
 
 ## Invariants and traps
 
-1. **The approval gate has one veto point.** It is the `HookRunner` installed via `HarnessAgent.SetHooks`. Subagents must inherit the same hooks or they run ungated; without `CanUseTool`, every subagent Bash call is denied. `harness/permission` only decides ask/deny/allow policy for replay — it is not the gate.
+1. **The approval gate has one veto point.** It is the `HookRunner` installed on the conversational runner (`ChatAgent` guard hooks). Subagents must inherit the same hooks or they run ungated; without `CanUseTool`, every subagent Bash call is denied. `harness/permission` only decides ask/deny/allow policy for replay — it is not the gate.
 2. **`activity.summary` is only a first-line index (cut at 200/400 chars); the full body is in `detail`.** Any UI that shows content must read `detail`. List endpoints omit `detail` deliberately; fetch it lazily.
 3. **Failures must be visible.** No silent `catch {}`. Activity writes retry then log explicitly. Frontend non-2xx responses go through `web/src/lib/auth.js` (`assertOk`/`errorText`) and render a reason plus retry.
 4. **No fake controls.** If the backend lacks a capability, disable/annotate the control instead of faking it.
 5. **One visual source.** New UI reads `web/src/tokens.css` and builds on `web/src/ui.jsx`. Don't add a library that brings its own palette/radii/shadows (Radix, sonner, cmdk, recharts were removed for this reason).
-6. **In-process state is journaled or documented as lost.** Shutdown must drain tasks, conversations, and delegations; after the timeout, kill detached subagents. Delegation journal entries left `running` across a restart restore as `interrupted` and are relaunched on the same record at startup (ADR-0006); foreground ones are sealed failed.
+6. **In-process state is journaled or documented as lost.** Shutdown must drain conversations and delegations; after the timeout, kill detached subagents. Delegation journal entries left `running` across a restart restore as `interrupted` and are relaunched on the same record at startup (ADR-0006/0007); foreground ones are sealed failed.
 7. **Schema migrations go at the tail of `db/schema.sql`** as `ALTER TABLE ... ADD COLUMN IF NOT EXISTS`; never edit historical statements.
 8. **`TestMain` order:** validate `HARNESS_TEST_DB` first, then `ResetTestSchema`. Reversed, a `go test` wipes the dev database.
 9. **AG-UI/SSE compatibility:** keep the `since` cursor, heartbeat, and unknown-kind passthrough. Clients seq-merge by revision and expect no replays/losses.

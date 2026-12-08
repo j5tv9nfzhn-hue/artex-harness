@@ -54,14 +54,11 @@ func newNotifyFixture(t *testing.T) *notifyFixture {
 
 	// 自建一个 task：共享装置 trafficEvidenceServer 造的 task 拿不到 exploration id，
 	// 而记录漏洞必须提供它。
-	task, err := s.m.CreateTask("通知推送测试", "推送行为验证", nil, 0, 0)
+	task, err := pg.CreateTaskWithOptions("通知推送测试", "推送行为验证", db.TaskCreateOptions{})
 	if err != nil {
 		t.Fatal(err)
 	}
-	taskID, err := strconv.ParseInt(task.ID, 10, 64)
-	if err != nil {
-		t.Fatal(err)
-	}
+	taskID := task.ID
 	t.Cleanup(func() { pg.Exec(`DELETE FROM tasks WHERE id=$1`, taskID) })
 
 	var mark int64
@@ -79,7 +76,7 @@ func newNotifyFixture(t *testing.T) *notifyFixture {
 		t.Fatal(err)
 	}
 
-	f := &notifyFixture{s: s, pg: pg, request: request, n: newNotifier(s), taskID: taskID, expID: task.ExpID, cleanupMark: mark}
+	f := &notifyFixture{s: s, pg: pg, request: request, n: newNotifier(s), taskID: taskID, expID: task.ExplorationID, cleanupMark: mark}
 	t.Cleanup(func() {
 		if _, err := pg.Exec(`DELETE FROM notification_events WHERE id > $1`, f.cleanupMark); err != nil {
 			t.Logf("清理通知事件失败: %v", err)

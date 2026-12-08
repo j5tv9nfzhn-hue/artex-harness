@@ -35,7 +35,7 @@ const TABS = [
   { key: "terminal", label: "终端", icon: SquareTerminal },
 ];
 
-export default function Workbench({ taskId, convId, onClose, initialTab = "files" }) {
+export default function Workbench({ convId, onClose, initialTab = "files" }) {
   const [tab, setTab] = useState(initialTab);
   return (
     <div className="subpanel">
@@ -54,9 +54,9 @@ export default function Workbench({ taskId, convId, onClose, initialTab = "files
           <IconButton size="1" variant="ghost" aria-label="关闭工作台" onClick={onClose}><X size={13} /></IconButton>
         </Tooltip>
       </Flex>
-      {tab === "files" ? <FilesPane taskId={taskId} convId={convId} /> : null}
-      {tab === "diff" ? (convId ? <ConvDiffNote /> : <DiffPane taskId={taskId} />) : null}
-      {tab === "terminal" ? <TerminalPane taskId={taskId} convId={convId} /> : null}
+      {tab === "files" ? <FilesPane convId={convId} /> : null}
+      {tab === "diff" ? <ConvDiffNote /> : null}
+      {tab === "terminal" ? <TerminalPane convId={convId} /> : null}
     </div>
   );
 }
@@ -68,7 +68,7 @@ function ConvDiffNote() {
   return <Box px="3" py="3"><Text size="1" color="gray">对话使用自己的会话目录，没有任务基线；文件页会标出文件，但不提供 DIFF。历史任务仍在任务视图保留 DIFF。</Text></Box>;
 }
 
-function FilesPane({ taskId, convId }) {
+function FilesPane({ convId }) {
   const [tree, setTree] = useState(null);
   const [err, setErr] = useState("");
   const [busy, setBusy] = useState(false);
@@ -78,28 +78,24 @@ function FilesPane({ taskId, convId }) {
   const [fileBusy, setFileBusy] = useState(false);
 
   const load = useCallback(async () => {
-    if (!taskId && !convId) return;
+    if (!convId) return;
     setBusy(true);
     try {
-      const d = await api(taskId
-        ? `/api/harness/files/${encodeURIComponent(taskId)}`
-        : `/api/conversations/${encodeURIComponent(convId)}/files`);
+      const d = await api(`/api/conversations/${encodeURIComponent(convId)}/files`);
       setTree(d); setErr("");
     } catch (e) { setErr(e.message); }
     finally { setBusy(false); }
-  }, [taskId, convId]);
+  }, [convId]);
   useEffect(() => { setTree(null); setOpenPath(null); setFile(null); load(); }, [load]);
 
   const openFile = useCallback(async (path) => {
     setOpenPath(path); setFile(null); setFileErr(""); setFileBusy(true);
     try {
-      const d = await api(taskId
-        ? `/api/harness/file/${encodeURIComponent(taskId)}?path=${encodeURIComponent(path)}`
-        : `/api/conversations/${encodeURIComponent(convId)}/file?path=${encodeURIComponent(path)}`);
+      const d = await api(`/api/conversations/${encodeURIComponent(convId)}/file?path=${encodeURIComponent(path)}`);
       setFile(d);
     } catch (e) { setFileErr(e.message); }
     finally { setFileBusy(false); }
-  }, [taskId, convId]);
+  }, [convId]);
 
   const rows = useMemo(() => {
     const list = tree?.files || [];
@@ -180,97 +176,7 @@ function FilesPane({ taskId, convId }) {
 
 /* ── DIFF ─────────────────────────────────────────────────────────────── */
 
-function DiffPane({ taskId }) {
-  const [set, setSet] = useState(null);
-  const [err, setErr] = useState("");
-  const [busy, setBusy] = useState(false);
-  const [sel, setSel] = useState(null);
-  const [diff, setDiff] = useState(null);
-  const [diffErr, setDiffErr] = useState("");
-
-  const load = useCallback(async () => {
-    if (!taskId) return;
-    setBusy(true);
-    try { setSet(await api(`/api/harness/diff/${encodeURIComponent(taskId)}`)); setErr(""); }
-    catch (e) { setErr(e.message); }
-    finally { setBusy(false); }
-  }, [taskId]);
-  useEffect(() => { setSet(null); setSel(null); setDiff(null); load(); }, [load]);
-
-  const open = useCallback(async (path) => {
-    setSel(path); setDiff(null); setDiffErr("");
-    try {
-      const d = await api(`/api/harness/diff/${encodeURIComponent(taskId)}?path=${encodeURIComponent(path)}`);
-      setDiff((d.files || [])[0] || null);
-    } catch (e) { setDiffErr(e.message); }
-  }, [taskId]);
-
-  if (sel) {
-    return (
-      <Flex direction="column" height="100%" minHeight="0">
-        <Flex align="center" gap="2" px="3" py="2">
-          <IconButton size="1" variant="ghost" aria-label="返回变更列表" onClick={() => { setSel(null); setDiff(null); }}>
-            <ChevronRight size={13} style={{ transform: "rotate(180deg)" }} />
-          </IconButton>
-          <Text size="1" weight="medium" className="mono" truncate>{sel}</Text>
-        </Flex>
-        <Separator size="4" />
-        {diffErr ? <Box px="3" py="2"><Text size="1" color="red">{diffErr}</Text></Box> : null}
-        {diff?.truncated ? <Box px="3" py="1"><Badge size="1" color="amber">文件过大，显示整文件替换</Badge></Box> : null}
-        <ScrollArea style={{ flex: 1, minHeight: 0 }}>
-          <pre className="diff-body">
-            {(diff?.body || "").split("\n").map((line, i) => {
-              const cls = line.startsWith("+") && !line.startsWith("+++") ? "add"
-                : line.startsWith("-") && !line.startsWith("---") ? "del"
-                : line.startsWith("@@") ? "hunk" : "";
-              return <div key={i} className={"diff-line " + cls}>{line || " "}</div>;
-            })}
-          </pre>
-        </ScrollArea>
-      </Flex>
-    );
-  }
-
-  return (
-    <Flex direction="column" height="100%" minHeight="0">
-      <Flex align="center" gap="2" px="3" py="2">
-        <Text size="1" color="gray">{set ? `${set.changed || 0} 个变更` : "加载中…"}</Text>
-        {set && !set.baseline ? <Badge size="1" color="amber">无基线</Badge> : null}
-        <Box style={{ marginLeft: "auto" }} />
-        <IconButton size="1" variant="ghost" aria-label="刷新 DIFF" onClick={load}>
-          <RefreshCw size={12} className={busy ? "spin" : ""} />
-        </IconButton>
-      </Flex>
-      <Separator size="4" />
-      {err ? <Box px="3" py="2"><Text size="1" color="red">{err} <Button size="1" variant="soft" onClick={load}>重试</Button></Text></Box> : null}
-      {set && !(set.files || []).length ? (
-        <Box px="3" py="3">
-          <Text size="1" color="gray">
-            相对基线没有文件变更。基线在任务开始时建立；没有基线时（历史任务）下一次任务轮次会自动建立。
-          </Text>
-        </Box>
-      ) : null}
-      <ScrollArea style={{ flex: 1, minHeight: 0 }}>
-        <Box py="1">
-          {(set?.files || []).map((f) => (
-            <button key={f.path} className="file-row" onClick={() => open(f.path)}>
-              <span className="file-name mono">{f.path}</span>
-              {f.additions ? <span className="diff-add">+{f.additions}</span> : null}
-              {f.deletions ? <span className="diff-del">-{f.deletions}</span> : null}
-              <Badge size="1" variant="soft" color={CHANGE[f.status]?.color || "gray"}>
-                {CHANGE[f.status]?.label || f.status}
-              </Badge>
-            </button>
-          ))}
-        </Box>
-      </ScrollArea>
-    </Flex>
-  );
-}
-
-/* ── 终端 ─────────────────────────────────────────────────────────────── */
-
-function TerminalPane({ taskId, convId }) {
+function TerminalPane({ convId }) {
   const [cmd, setCmd] = useState("");
   const [out, setOut] = useState(null);
   const [err, setErr] = useState("");
@@ -285,9 +191,7 @@ function TerminalPane({ taskId, convId }) {
     if (!command) return;
     setBusy(true); setErr(""); setOut(null);
     try {
-      const d = await api(taskId
-        ? `/api/tasks/${encodeURIComponent(taskId)}/exec`
-        : `/api/conversations/${encodeURIComponent(convId)}/exec`, {
+      const d = await api(`/api/conversations/${encodeURIComponent(convId)}/exec`, {
         method: "POST",
         headers: { "Content-Type": "application/json" },
         body: JSON.stringify({ command, inject, timeout_seconds: 60 }),
@@ -298,7 +202,7 @@ function TerminalPane({ taskId, convId }) {
       if (d.injected) toast.success("输出已交给 agent");
     } catch (e) { setErr(e.message); }
     finally { setBusy(false); inputRef.current?.focus(); }
-  }, [cmd, inject, taskId, convId]);
+  }, [cmd, inject, convId]);
 
   const onKey = (e) => {
     if (e.key === "Enter" && !e.shiftKey) { e.preventDefault(); run(); return; }

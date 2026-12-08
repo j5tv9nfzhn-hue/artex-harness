@@ -128,12 +128,13 @@ func (s *Server) findingTrafficAccess(w http.ResponseWriter, r *http.Request, wr
 		return 0, false
 	}
 	if taskID := r.URL.Query().Get("context_task"); taskID != "" {
-		task := s.m.ResolveTask(taskID)
-		if task == nil {
+		sources, found := s.taskSourcesPG(taskID)
+		if !found {
 			writeErr(w, 404, "context task not found")
 			return 0, false
 		}
-		_, inherited, allowed := findingProvenanceInTask(task, f.TaskID)
+		ctxID, _ := strconv.ParseInt(taskID, 10, 64)
+		_, inherited, allowed := findingProvenanceInTask(ctxID, sources, f.TaskID)
 		if !allowed {
 			writeErr(w, 404, "finding not available in task context")
 			return 0, false

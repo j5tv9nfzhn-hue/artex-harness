@@ -14,6 +14,20 @@ import (
 
 type reviewCaptureProvider struct{ request agentsdk.CompletionRequest }
 
+// accumulateStreamForTest drains a mock's Stream to satisfy the non-streaming
+// Complete method. (Moved from the deleted task_llm_test.go in ADR-0007 —
+// intercept review tests still need it.)
+func accumulateStreamForTest(ctx context.Context, stream func(context.Context, agentsdk.CompletionRequest) iter.Seq2[agentsdk.StreamEvent, error], req agentsdk.CompletionRequest) (agentsdk.Message, string, agentsdk.Usage, error) {
+	acc := agentsdk.NewAccumulator()
+	for ev, err := range stream(ctx, req) {
+		if err != nil {
+			return agentsdk.Message{}, "", agentsdk.Usage{}, err
+		}
+		acc.Add(ev)
+	}
+	return acc.Message(), acc.StopReason, acc.Usage, nil
+}
+
 func (p *reviewCaptureProvider) Stream(_ context.Context, request agentsdk.CompletionRequest) iter.Seq2[agentsdk.StreamEvent, error] {
 	p.request = request
 	return func(yield func(agentsdk.StreamEvent, error) bool) {

@@ -69,13 +69,16 @@ func TestHarnessWriteToolsAreExclusive(t *testing.T) {
 	}
 }
 
-// The Agent tool is re-declared through actool.Build without a Concurrent
-// function, so it is exclusive by default. A delegation must never overlap a
-// write in the same turn.
+// The Agent tool is concurrency-safe ONLY for background dispatch (async,
+// return-immediately) — a foreground call must stay exclusive so it never
+// overlaps a write in the same turn. (ADR-0007: via conversationDelegation.)
 func TestHarnessAgentToolIsExclusive(t *testing.T) {
-	h := &HarnessAgent{}
-	tl := h.agentTool(harnessToolPool(), nil, 1)
+	host := &conversationDelegation{}
+	tl := host.tool(harnessToolPool())
 	if tl.IsConcurrencySafe(json.RawMessage(`{}`)) {
-		t.Fatal("the Agent delegation tool must be exclusive")
+		t.Fatal("foreground Agent delegation must be exclusive")
+	}
+	if !tl.IsConcurrencySafe(json.RawMessage(`{"run_in_background":true}`)) {
+		t.Fatal("background Agent delegation must be concurrency-safe")
 	}
 }

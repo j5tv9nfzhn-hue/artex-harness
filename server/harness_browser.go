@@ -189,56 +189,6 @@ func (s *Server) harnessBrowserStatus(w http.ResponseWriter, r *http.Request) {
 		out["f12_hint"] = "F12 面（chrome-devtools）已登记但尚未连通：需要一个开着远程调试的 Chrome（--remote-debugging-port=9222）"
 	}
 
-	// The Manager's live view wins over the (stale) DB tool cache: a server that is
-	// actually connected is ready even if nothing ever wrote mcp_tools_cache.
-	if s.browser != nil {
-		var taskID int64
-		if id := r.URL.Query().Get("task"); id != "" {
-			if t, ok := s.m.Task(id); ok {
-				taskID, _ = parseI64(t.ID)
-			}
-		}
-		if taskID > 0 {
-			sess := s.browser.Status(taskID)
-			if sess.Servers["browser"] == "live" {
-				ready = true
-				out["ready"] = true
-			}
-			if sess.Servers["chrome-devtools"] == "live" {
-				dev.Ready = true
-				dev.Hint = ""
-				out["devtools"] = dev
-			}
-		}
-	}
-
-	// Last browser activity, so the console can show "what the agent last saw".
-	if id := r.URL.Query().Get("task"); id != "" {
-		if t, ok := s.m.Task(id); ok {
-			acts, _, aerr := t.Store.ActivityList(nil, 0, 500)
-			if aerr == nil {
-				type item struct {
-					ID      int64  `json:"id"`
-					Tool    string `json:"tool"`
-					Kind    string `json:"kind"`
-					Summary string `json:"summary"`
-				}
-				items := make([]item, 0, 8)
-				for i := len(acts) - 1; i >= 0 && len(items) < 12; i-- {
-					a := acts[i]
-					if !strings.HasPrefix(a.Tool, "mcp__browser__") && !strings.HasPrefix(a.Tool, "mcp__chrome-devtools__") {
-						continue
-					}
-					items = append(items, item{ID: a.ID, Tool: a.Tool, Kind: a.Kind, Summary: truncateSummary(a.Summary, 200)})
-				}
-				out["recent"] = items
-				out["task"] = t.ID
-				ces, unparsed := consoleErrors(acts, t.Store.ActivityDetail, 20)
-				out["console_errors"] = ces
-				out["console_errors_unparsed"] = unparsed
-			}
-		}
-	}
 	writeJSON(w, http.StatusOK, out)
 }
 

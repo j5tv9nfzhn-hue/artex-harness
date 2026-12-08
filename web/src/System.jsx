@@ -2,7 +2,7 @@ import { useCallback, useEffect, useState } from "react";
 import { Badge, Box, Button, Code, Flex, IconButton, ScrollArea, Separator, Text, Tooltip } from "./ui.jsx";
 import { AlertTriangle, CheckCircle2, FileText, Fingerprint, History, Network, RefreshCw, ScrollText, ShieldCheck, Wrench, X, XCircle } from "lucide-react";
 import { authedFetch, errorText } from "./lib/auth.js";
-import { AuditChainPanel, GateFailure, PentestReportPanel, TrafficPanel, patchFindingConfirm } from "./Stage2.jsx";
+import { TrafficPanel } from "./Stage2.jsx";
 
 /* 系统面：就绪自检 / 能力注册表 / 证据完整性。
  *
@@ -35,10 +35,7 @@ const TABS = [
   { key: "ready", label: "就绪", icon: ShieldCheck },
   { key: "caps", label: "能力", icon: Wrench },
   { key: "replay", label: "回放", icon: History },
-  { key: "evidence", label: "取证", icon: AlertTriangle },
-  { key: "audit", label: "审计链", icon: Fingerprint },
   { key: "traffic", label: "流量", icon: Network },
-  { key: "report", label: "报告", icon: FileText },
   { key: "logs", label: "日志", icon: ScrollText },
 ];
 
@@ -82,46 +79,11 @@ export default function System({ taskId, onClose }) {
 
   useEffect(() => { load(); }, [load]);
 
-  const loadEv = useCallback(async () => {
-    if (!taskId) return;
-    setEvErr("");
-    try {
-      setEv(await api(`/api/harness/evidence-integrity?task=${encodeURIComponent(taskId)}`));
-    } catch (e) { setEvErr(e.message); }
-  }, [taskId]);
-
-  useEffect(() => {
-    if (tab !== "evidence" || !taskId) return;
-    loadEv();
-  }, [tab, loadEv]);
-
-  // Verification gate (stage 2): confirming a finding runs the gate on the
-  // server. A 422 lists the failing checks under the row and offers a human
-  // override — the override reason is written to the audit chain, never
-  // silently treated as a verified confirmation.
-  const [gateReasons, setGateReasons] = useState({});
-  const [confirmBusy, setConfirmBusy] = useState(null);
-  const confirmFinding = async (findingId, humanOverride) => {
-    setConfirmBusy(findingId);
-    try {
-      const res = await patchFindingConfirm(findingId, humanOverride);
-      if (res.ok) {
-        setGateReasons((g) => ({ ...g, [findingId]: [] }));
-        await loadEv();
-      } else if (res.reasons?.length) {
-        setGateReasons((g) => ({ ...g, [findingId]: res.reasons }));
-      } else {
-        setEvErr(res.message || "确认失败");
-      }
-    } catch (e) { setEvErr(e.message); }
-    finally { setConfirmBusy(null); }
-  };
-
   const loadReplay = useCallback(async () => {
     if (!taskId) return;
     setReplayBusy(true); setReplayErr("");
     try {
-      const d = await api(`/api/harness/replay?task=${encodeURIComponent(taskId)}`);
+      const d = await api(`/api/conversations/${encodeURIComponent(taskId)}/replay`);
       setReplay(d);
     } catch (e) { setReplayErr(e.message); }
     finally { setReplayBusy(false); }
@@ -386,62 +348,6 @@ export default function System({ taskId, onClose }) {
         </ScrollArea>
       ) : null}
 
-      {tab === "evidence" ? (
-        <ScrollArea style={{ flex: 1, minHeight: 0 }}>
-          <Box px="3" py="2">
-            {!taskId ? (
-              <Text size="1" color="gray">先选择一个运行（任务）——证据绑定是按任务统计的。</Text>
-            ) : null}
-            {evErr ? <Text size="1" color="red">{evErr}</Text> : null}
-            {ev ? (
-              <>
-                <Flex gap="3" mb="2">
-                  <Text size="1" color="gray">共 {ev.total}</Text>
-                  <Text size="1" color="green">有绑定 {ev.with_evidence}</Text>
-                  <Text size="1" color={ev.without_evidence ? "amber" : "gray"}>无绑定 {ev.without_evidence}</Text>
-                </Flex>
-                {(ev.rows || []).map((r) => (
-                  <div key={r.finding_id} className="cap-row">
-                    <Flex align="center" gap="2" style={{ width: "100%" }}>
-                      <Badge size="1" variant="soft" color={r.bindings > 0 ? "green" : "amber"}>
-                        {r.bindings > 0 ? r.bindings + " 绑" : "无绑定"}
-                      </Badge>
-                      <Text size="1" weight="medium" truncate>{r.name || "finding #" + r.finding_id}</Text>
-                      <Box style={{ marginLeft: "auto" }} />
-                      {r.severity ? <Text size="1" color="gray">{r.severity}</Text> : null}
-                      {r.status ? <Text size="1" color="gray">{r.status}</Text> : null}
-                    </Flex>
-                    <div className="cap-detail mono">
-                      snapshots={r.snapshots} · report={r.has_report ? "有" : "无"}
-                    </div>
-                    {r.status === "confirmed" ? (
-                      <div className="cap-detail">已确认（通过验证门，或人工越过并已写入审计链）。</div>
-                    ) : (
-                      <Flex gap="2" mt="1" align="center">
-                        <Button size="1" variant="soft" disabled={confirmBusy === r.finding_id}
-                                onClick={() => confirmFinding(r.finding_id, "")}>
-                          {confirmBusy === r.finding_id ? "确认中…" : "标记为已确认"}
-                        </Button>
-                        <Text size="1" color="gray">确认会过验证门：需证据绑定、复现步骤与复测复现。</Text>
-                      </Flex>
-                    )}
-                    <GateFailure reasons={gateReasons[r.finding_id]}
-                                 overrideBusy={confirmBusy === r.finding_id}
-                                 onOverride={(reason) => confirmFinding(r.finding_id, reason)} />
-                  </div>
-                ))}
-                {!(ev.rows || []).length ? (
-                  <Text size="1" color="gray">这个任务还没有登记发现。</Text>
-                ) : null}
-                {ev.note ? (
-                  <Text size="1" color="gray" style={{ display: "block", marginTop: 8, lineHeight: 1.7 }}>{ev.note}</Text>
-                ) : null}
-              </>
-            ) : null}
-          </Box>
-        </ScrollArea>
-      ) : null}
-
       {tab === "logs" ? (
         <ScrollArea style={{ flex: 1, minHeight: 0 }}>
           <Box px="3" py="2">
@@ -490,9 +396,7 @@ export default function System({ taskId, onClose }) {
         </ScrollArea>
       ) : null}
 
-      {tab === "audit" ? <AuditChainPanel taskId={taskId} /> : null}
       {tab === "traffic" ? <TrafficPanel taskId={taskId} /> : null}
-      {tab === "report" ? <PentestReportPanel taskId={taskId} /> : null}
     </div>
   );
 }

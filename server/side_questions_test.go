@@ -6,7 +6,6 @@ import (
 	"github.com/Autumn-27/artex/agentsdk/normabackend"
 	"iter"
 	"net/http"
-	"strconv"
 	"testing"
 	"time"
 
@@ -68,7 +67,7 @@ func newSideHTTPFixture(t *testing.T) *sideHTTPFixture {
 		t.Skipf("postgres unavailable (%v) — skipping", err)
 	}
 	ctx, cancel := context.WithCancel(context.Background())
-	s := &Server{m: m, engine: NewEngine(m), ctx: ctx, jwtKey: []byte("btw-test-signing-key-only"), chatBusy: map[string]bool{}}
+	s := &Server{m: m, ctx: ctx, jwtKey: []byte("btw-test-signing-key-only"), chatBusy: map[string]bool{}}
 	s.initSideQuestions()
 	p := &sideHTTPProvider{started: make(chan agentsdk.CompletionRequest, 16), release: make(chan struct{})}
 	cfg := agent.Config{Format: agentsdk.FormatOpenAI, BaseURL: "http://fixture.invalid", Model: "fixture", Stream: true}
@@ -232,49 +231,5 @@ func TestSideRejectsDeletedOrChangedCachedProfile(t *testing.T) {
 	}
 	if _, err = f.s.sideProvider(model); err == nil {
 		t.Fatal("deleted profile remained usable from cache")
-	}
-}
-
-func TestSideRestoredWorkerRuntimePublishesNewCheckpoint(t *testing.T) {
-	f := newSideHTTPFixture(t)
-	task, err := f.m.CreateTask("restore side publisher", "context", nil, 3600, 0)
-	if err != nil {
-		t.Fatal(err)
-	}
-	id, _ := strconv.ParseInt(task.ID, 10, 64)
-	t.Cleanup(func() { _ = f.m.pg.DeleteTask(id) })
-	if err := f.m.pg.SetPaused(id, true); err != nil {
-		t.Fatal(err)
-	}
-	iid, err := task.Store.AddNode(db.KindIntent, map[string]any{"summary": "restored worker"}, 1, "paused", "planner", nil)
-	if err != nil {
-		t.Fatal(err)
-	}
-	// Exercise the production startup path, including the deadline coordinator
-	// which registers the shared runtime before the worker loops.
-	f.s.restoreTaskRuntimes()
-	t.Cleanup(func() {
-		for _, task := range f.m.List() {
-			f.s.engine.StopTask(task.ID)
-		}
-	})
-	f.s.engine.runtimeMu.Lock()
-	runtime := f.s.engine.runtimes[task.ID]
-	f.s.engine.runtimeMu.Unlock()
-	if runtime == nil {
-		t.Fatal("restored task runtime missing")
-	}
-	p := sidequestion.Parent{TaskID: id, ExplorationID: task.ExpID, IntentID: iid}
-	close(f.provider.release)
-	bound := bindSideProvider(f.provider, f.s.llmCfg, 0, "fixture")
-	ctx, deps := sidequestion.Attach(runtime.ctx, p, harness.QueryDeps{}, bound)
-	_, _, _, err = deps.CallModelSync(ctx, normabackend.ToNormaRequest(agentsdk.CompletionRequest{Messages: []agentsdk.Message{agentsdk.UserText("after restart context")}}))
-	if err != nil {
-		t.Fatal(err)
-	}
-	f.s.flushSideSnapshots()
-	snap, err := f.m.pg.SideSnapshot(t.Context(), p.Key())
-	if err != nil || snap == nil || snap.Request.Messages[0].Text() != "after restart context" {
-		t.Fatalf("restored runtime lost checkpoint publisher: %+v %v", snap, err)
 	}
 }
