@@ -71,14 +71,31 @@ func TestHarnessWriteToolsAreExclusive(t *testing.T) {
 
 // The Agent tool is concurrency-safe ONLY for background dispatch (async,
 // return-immediately) — a foreground call must stay exclusive so it never
-// overlaps a write in the same turn. (ADR-0007: via conversationDelegation.)
+// overlaps a write in the same turn. Dispatch defaults to background
+// (absent run_in_background == true, opencode-style), so {} is safe and an
+// explicit false is the exclusive case. (ADR-0007: via conversationDelegation.)
 func TestHarnessAgentToolIsExclusive(t *testing.T) {
 	host := &conversationDelegation{}
 	tl := host.tool(harnessToolPool())
-	if tl.IsConcurrencySafe(json.RawMessage(`{}`)) {
-		t.Fatal("foreground Agent delegation must be exclusive")
+	if !tl.IsConcurrencySafe(json.RawMessage(`{}`)) {
+		t.Fatal("default (background) Agent delegation must be concurrency-safe")
 	}
 	if !tl.IsConcurrencySafe(json.RawMessage(`{"run_in_background":true}`)) {
 		t.Fatal("background Agent delegation must be concurrency-safe")
+	}
+	if tl.IsConcurrencySafe(json.RawMessage(`{"run_in_background":false}`)) {
+		t.Fatal("foreground Agent delegation must be exclusive")
+	}
+}
+
+func TestPeekAgentInputDefaultsToBackground(t *testing.T) {
+	if _, _, bg, _ := peekAgentInput(json.RawMessage(`{"agent_type":"general","prompt":"x"}`)); !bg {
+		t.Fatal("absent run_in_background must default to background")
+	}
+	if _, _, bg, _ := peekAgentInput(json.RawMessage(`{"run_in_background":false}`)); bg {
+		t.Fatal("explicit false must stay foreground")
+	}
+	if _, _, bg, _ := peekAgentInput(json.RawMessage(`{"run_in_background":true}`)); !bg {
+		t.Fatal("explicit true must be background")
 	}
 }

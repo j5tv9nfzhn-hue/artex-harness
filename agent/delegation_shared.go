@@ -109,9 +109,9 @@ func liveAgentEvent(reg *delegation.Registry, id string) func(harness.Event) {
 // Agent 工具对外文案：norma 的默认描述只说"可并行"，没有任何"何时必须派/同轮多发/
 // 后台优先"的指令——派发意愿主要由这段文案决定（借鉴 opencode subagent 工具描述）。
 const agentToolDescription = "把一个独立、自包含的子任务派给隔离上下文的子代理执行，只回最终答案。" +
-	"适用：多目标/多路线并行侦察、批量核对、独立验证等互相独立的工作——同一回复可发出多个 Agent 调用并行派发；不要在主上下文里逐个执行会产生大量中间输出的枚举/扫描。子代理在全新上下文中运行，prompt 必须自包含（目标、授权范围、期望的回执格式），其回复就是你唯一能看到的产出。"
-const agentToolBackgroundDesc = "若为 true，立即返回委派 id 不阻塞当前轮次（你还有别的工作要做时用它，后台并行派发多个时全部传 true）；" +
-	"完成时以 <task-notification> 通知你，届时读结果并继续推进原任务。若为 false（默认），等待子代理完成并直接把结果返回给你（下一步马上依赖其结果时用）。"
+	"适用：多目标/多路线并行侦察、批量核对、独立验证等互相独立的工作——同一回复可发出多个 Agent 调用并行派发；不要在主上下文里逐个执行会产生大量中间输出的枚举/扫描。子代理在全新上下文中运行，prompt 必须自包含（目标、授权范围、期望的回执格式），其回复就是你唯一能看到的产出。判据：自己做要 5+ 次工具调用、多目标并行或大量原始输出时派发；单步小事自己做。默认后台运行、不阻塞，等通知回来再汇合。"
+const agentToolBackgroundDesc = "派发子代理的运行方式（默认后台运行，不传即 true）：立即返回委派 id 不阻塞当前轮次，你继续做不重叠的工作；完成时以 <task-notification> 通知你，届时读结果并继续推进原任务。" +
+	"仅当下一步马上依赖其结果、必须等它回来再继续时，才传 false 前台等待并直接取回结果。"
 
 func errText(err error) string {
 	if err == nil {
@@ -126,12 +126,20 @@ func peekAgentInput(in json.RawMessage) (agentType, prompt string, background bo
 	type agentIn struct {
 		AgentType       string `json:"agent_type"`
 		Prompt          string `json:"prompt"`
-		RunInBackground bool   `json:"run_in_background"`
+		RunInBackground *bool  `json:"run_in_background"`
 		Description     string `json:"description"`
 	}
 	var v agentIn
 	if err := json.Unmarshal(in, &v); err == nil {
-		return v.AgentType, v.Prompt, v.RunInBackground, v.Description
+		// 默认后台（借鉴 opencode always-background subagent）：派发不阻塞父轮次，
+		// 父级可在等待期继续做不重叠的工作，完成时以通知汇合。模型只有在
+		// 下一步立即依赖结果时才显式传 false 走前台等待。此前默认前台让
+		// 并行派发名义上存在、实际串行阻塞——是派发意愿低的机制性原因之一。
+		bg := true
+		if v.RunInBackground != nil {
+			bg = *v.RunInBackground
+		}
+		return v.AgentType, v.Prompt, bg, v.Description
 	}
-	return "?", "", false, ""
+	return "?", "", true, ""
 }
