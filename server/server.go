@@ -77,7 +77,11 @@ type Server struct {
 	// running. They are delivered as the next user message once the turn rests,
 	// so a background child never has to block the parent.
 	convNoteMu sync.Mutex
-	convNotes  map[int64][]string
+	// subagentOpeningFlags carries the one-shot confirm-mode choice from
+	// the send request into the turn goroutine (consumed on read).
+	openingMu    sync.Mutex
+	openingFlags map[int64]bool
+	convNotes    map[int64][]string
 
 	// triggerQ buffers P3 trigger fires PER AGENT. A per-agent "pump" launches runs up
 	// to a concurrency limit derived from the agent's策略: serial → limit 1 (+ optional
@@ -2175,6 +2179,7 @@ func (s *Server) settingsPayload() map[string]any {
 		"agent_traffic_binding": s.m.pg.GetBool(settingAgentTrafficBinding, false),
 		"llm_record":            s.m.LLMRecordEnabled(),
 		"llm_usage_enabled":     s.m.LLMUsageEnabled(),
+		"subagent_opening_mode": s.m.SubagentOpeningMode(),
 		"web_search_enabled":    on,
 		"web_search_backend":    backend,
 		"brave_key_set":         strings.TrimSpace(braveKey) != "",
@@ -2242,10 +2247,11 @@ func (s *Server) pgDetectPython(w http.ResponseWriter, r *http.Request) {
 // off, agents get no proxy config, no traffic tools, and no proxy prompt content.
 func (s *Server) putSettings(w http.ResponseWriter, r *http.Request) {
 	var req struct {
-		TrafficCapture      *bool `json:"traffic_capture"`
-		AgentTrafficBinding *bool `json:"agent_traffic_binding"`
-		LLMRecord           *bool `json:"llm_record"`        // LLM 录制开关（默认关）；即时生效，无需重建 agent
-		LLMUsageEnabled     *bool `json:"llm_usage_enabled"` // 用量账本开关（默认开）；即时生效
+		TrafficCapture      *bool   `json:"traffic_capture"`
+		AgentTrafficBinding *bool   `json:"agent_traffic_binding"`
+		LLMRecord           *bool   `json:"llm_record"`            // LLM 录制开关（默认关）；即时生效，无需重建 agent
+		LLMUsageEnabled     *bool   `json:"llm_usage_enabled"`     // 用量账本开关（默认开）；即时生效
+		SubagentOpeningMode *string `json:"subagent_opening_mode"` // 开局子代理策略 auto|confirm|off；每轮现读
 		// Web search. WebSearchEnabled/Backend toggle the tool + backend; BraveKey/TavilyKey
 		// are optional — omit (null) to leave a stored key untouched, send "" to clear.
 		WebSearchEnabled *bool   `json:"web_search_enabled"`
@@ -2356,6 +2362,12 @@ func (s *Server) putSettings(w http.ResponseWriter, r *http.Request) {
 	if req.LLMUsageEnabled != nil {
 		if err := s.m.SetLLMUsageEnabled(*req.LLMUsageEnabled); err != nil {
 			writeErr(w, 500, err.Error())
+			return
+		}
+	}
+	if req.SubagentOpeningMode != nil {
+		if err := s.m.SetSubagentOpeningMode(*req.SubagentOpeningMode); err != nil {
+			writeErr(w, 400, err.Error())
 			return
 		}
 	}

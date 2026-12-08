@@ -383,6 +383,16 @@ export default function SettingsView({ open, onOpenChange, initialSection, appea
       setRunBusy((b) => ({ ...b, [key]: false }));
     }
   }
+  async function saveOpeningMode(mode) {
+    if (runBusy.subagent_opening_mode) return;
+    setRunBusy((b) => ({ ...b, subagent_opening_mode: true }));
+    try {
+      await jfetch("/api/settings", { method: "PUT", body: JSON.stringify({ subagent_opening_mode: mode }) });
+      setRunSettings((s) => ({ ...s, subagent_opening_mode: mode }));
+      say(mode === "off" ? "已关闭主动派发（新对话无子代理工具）" : mode === "confirm" ? "已开局确认模式" : "已恢复自主派发");
+    } catch (e) { say(`保存失败：${e.message}`, true); }
+    finally { setRunBusy((b) => ({ ...b, subagent_opening_mode: false })); }
+  }
   async function saveSubagentMax() {
     const n = Number(subagentMaxDraft);
     if (!Number.isInteger(n) || n < 0) { say("子代理并发上限需为 ≥ 0 的整数（0 = 不限）", true); return; }
@@ -839,6 +849,24 @@ export default function SettingsView({ open, onOpenChange, initialSection, appea
                       <Button size="1" variant="soft"
                         disabled={!!runBusy.subagent_max_parallel}
                         onClick={saveSubagentMax}>保存</Button>
+                    </Flex>
+                    <Flex align="center" gap="3" style={{ maxWidth: 640 }}>
+                      <Box style={{ flex: 1, minWidth: 0 }}>
+                        <Text size="2">开局子代理策略</Text>
+                        <Text size="1" color="gray" style={{ display: "block", lineHeight: 1.6 }}>
+                          自主派发：模型按判据自行决定（默认）；开局确认：新对话首条任务型消息先弹窗询问是否允许开局并行派发；不主动派发：对话不提供子代理工具，AI 全程独做。
+                        </Text>
+                      </Box>
+                      <Select.Root value={runSettings.subagent_opening_mode || "auto"} onValueChange={(v) => saveOpeningMode(v)} aria-label="开局子代理策略">
+                        <Select.Trigger placeholder="策略">
+                          <Text size="1">{{ auto: "自主派发", confirm: "开局确认", off: "不主动派发" }[runSettings.subagent_opening_mode || "auto"]}</Text>
+                        </Select.Trigger>
+                        <Select.Content>
+                          <Select.Item value="auto">自主派发</Select.Item>
+                          <Select.Item value="confirm">开局确认</Select.Item>
+                          <Select.Item value="off">不主动派发</Select.Item>
+                        </Select.Content>
+                      </Select.Root>
                     </Flex>
                   </>
                 )}

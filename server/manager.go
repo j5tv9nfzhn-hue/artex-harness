@@ -31,6 +31,9 @@ type Manager struct {
 
 	trafficOn  bool // 流量捕获开关（默认关；settings.traffic_capture）
 	llmRecOn   bool // LLM 录制开关（默认关；settings.llm_record）
+	// subagentOpeningMode 是开局子代理策略: auto | confirm | off
+	// （settings.subagent_opening_mode；默认 auto = 模型按判据自主派发）。
+	subagentOpeningMode string
 	llmUsageOn bool // LLM 用量账本开关（默认开；settings.llm_usage_enabled；会话日志「暂停记录」）
 	// 联网搜索开关与来源（默认关；settings.web_search_*）。brave-free 需要 braveKey；tavily 需要 tavilyKey。
 	// webSearchProxy 是独立出口代理(http/https/socks5)，与记录流量的 MITM 代理无关。
@@ -186,6 +189,10 @@ func NewManager(dir, proxyAddr string) (*Manager, error) {
 	m.trafficOn = pg.GetBool(settingTrafficCapture, false)
 	// LLM 录制开关（默认关）。录制器每次调用时读取此标志。
 	m.llmRecOn = pg.GetBool(settingLLMRecord, false)
+	m.subagentOpeningMode = "auto"
+	if v, ok, _ := pg.GetSetting(settingSubagentOpeningMode); ok && v != "" {
+		m.subagentOpeningMode = v
+	}
 	m.llmUsageOn = pg.GetBool(settingLLMUsageEnabled, true)
 	// Load persisted web-search config (default: off, ddgs).
 	m.webSearchOn = pg.GetBool(settingWebSearchOn, false)
@@ -253,6 +260,37 @@ func (m *Manager) LLMRecordEnabled() bool {
 	m.mu.RLock()
 	defer m.mu.RUnlock()
 	return m.llmRecOn
+}
+
+const settingSubagentOpeningMode = "subagent_opening_mode"
+
+// SubagentOpeningMode returns the opening-dispatch policy: "auto" (default,
+// model decides by rubric), "confirm" (first-turn popup), or "off" (no
+// proactive dispatch — the Agent tool is withheld).
+func (m *Manager) SubagentOpeningMode() string {
+	m.mu.RLock()
+	defer m.mu.RUnlock()
+	switch m.subagentOpeningMode {
+	case "confirm", "off":
+		return m.subagentOpeningMode
+	}
+	return "auto"
+}
+
+// SetSubagentOpeningMode persists the opening-dispatch policy.
+func (m *Manager) SetSubagentOpeningMode(mode string) error {
+	switch mode {
+	case "auto", "confirm", "off":
+	default:
+		return fmt.Errorf("subagent_opening_mode 只能是 auto、confirm 或 off")
+	}
+	if err := m.pg.SetSetting(settingSubagentOpeningMode, mode); err != nil {
+		return err
+	}
+	m.mu.Lock()
+	m.subagentOpeningMode = mode
+	m.mu.Unlock()
+	return nil
 }
 
 // LLMUsageEnabled reports whether the lightweight usage ledger is recording

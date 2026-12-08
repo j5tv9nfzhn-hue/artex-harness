@@ -499,6 +499,9 @@ func (s *Server) pgSendConversationMessage(w http.ResponseWriter, r *http.Reques
 	var req struct {
 		Message     string           `json:"message"`
 		Attachments []chatAttachment `json:"attachments,omitempty"` // 方式1 上传的文件(路径相对会话工作目录)
+		// SubagentOpening is the confirm-mode popup answer for this send
+		// (nil = no decision this turn). Consumed once by the turn.
+		SubagentOpening *bool `json:"subagent_opening,omitempty"`
 	}
 	if err := decode(r, &req); err != nil {
 		writeErr(w, 400, err.Error())
@@ -570,6 +573,14 @@ func (s *Server) pgSendConversationMessage(w http.ResponseWriter, r *http.Reques
 		go s.ensureConversationTitle(context.WithoutCancel(r.Context()), c, msg, title)
 	}
 	_ = pg.TouchConversation(c.ID)
+	if req.SubagentOpening != nil {
+		s.openingMu.Lock()
+		if s.openingFlags == nil {
+			s.openingFlags = map[int64]bool{}
+		}
+		s.openingFlags[c.ID] = *req.SubagentOpening
+		s.openingMu.Unlock()
+	}
 
 	// Append the uploaded files' ABSOLUTE paths so the ChatAgent opens them with its
 	// Read/Bash tools. baseDir = the agent's per-session CWD (<workDir>/sessions/
@@ -765,6 +776,23 @@ func (s *Server) runConversationTurn(ctx context.Context, cancel context.CancelC
 		// Deliver any background-subagent completions that arrived mid-turn.
 		s.drainConvNotifications(c.ID)
 	}()
+	// Opening-dispatch policy (ADR-0008): consume the one-shot confirm answer
+	// from the send request; the off setting suppresses delegation entirely.
+	// ChatStream enforces by withholding the Agent tool when deny/off.
+	{
+		s.openingMu.Lock()
+		flag, hasFlag := s.openingFlags[c.ID]
+		if hasFlag {
+			delete(s.openingFlags, c.ID)
+		}
+		s.openingMu.Unlock()
+		switch {
+		case s.m != nil && s.m.SubagentOpeningMode() == "off":
+			ctx = agent.WithSubagentOpening(ctx, false)
+		case hasFlag:
+			ctx = agent.WithSubagentOpening(ctx, flag)
+		}
+	}
 	// Only the first turn executes a historical retest. Follow-up conversation
 	// turns may explain the sealed result; the result tool refuses to overwrite it.
 	finishStatus, finishReason := "failed", "复测未能启动"

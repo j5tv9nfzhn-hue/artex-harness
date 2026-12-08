@@ -278,6 +278,12 @@ func todoSpec() string {
 		"派子代理时在对应条目上体现（派发标 in_progress、回执落地后标 completed），列表要实时等于真实进度。"
 }
 
+// openingAllowSpec reinforces dispatch for the turn where the user explicitly
+// allowed opening dispatch (confirm-mode popup). Appended only on allow.
+func openingAllowSpec() string {
+	return "\n\n**开局派发已获用户允许**：本轮即按独立路线并行派发子代理（后台运行），不要先独自做完整侦察再考虑。"
+}
+
 // convSubagentSpec explains the Agent capability in the conversation system
 // prompt. It is appended only when the tool is actually wired.
 func convSubagentSpec() string {

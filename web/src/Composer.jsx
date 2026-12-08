@@ -1,10 +1,11 @@
 import { requestJSON } from "./lib/request.js";
 import { useEffect, useId, useRef, useState } from "react";
-import { IconButton, Select, TextArea, Tooltip } from "./ui.jsx";
+import { Button, Dialog, Flex, IconButton, Select, Text, TextArea, Tooltip } from "./ui.jsx";
 import { ArrowUp, LoaderCircle, Plus, ShieldCheck, SlidersHorizontal, Square, Zap } from "lucide-react";
 import { modelLabel } from "./lib/providers.js";
 import { conversationProfileId, effortValidForProfile, reasoningOptionsForProfile } from "./lib/models.js";
 import { conversationControls, draftAfterSend } from "./lib/conversations.js";
+import { looksLikeTaskIntent } from "./lib/subagentOpening.js";
 
 const EFFORT_LABEL = { low: "低", medium: "中", high: "高", minimal: "极低", xhigh: "极高", max: "最高" };
 
@@ -37,6 +38,22 @@ export default function Composer({
   const [mention, setMention] = useState(null);
   const sending = useRef(false);
   const composing = useRef(false);
+  // 开局派发策略（设置 → 运行开关）：auto=模型自主；confirm=首条任务型消息先弹窗；
+  // off=服务端直接不给 Agent 工具。模式在挂载时读一次设置即可（改后新会话生效）。
+  const [openingMode, setOpeningMode] = useState("auto");
+  const [openingAsk, setOpeningAsk] = useState(false);
+  const openingResolve = useRef(null);
+  useEffect(() => {
+    let dead = false;
+    requestJSON("/api/settings").then((d) => { if (!dead) setOpeningMode(d?.subagent_opening_mode || "auto"); }).catch(() => {});
+    return () => { dead = true; };
+  }, []);
+  const chooseOpening = (allow) => {
+    setOpeningAsk(false);
+    const resolve = openingResolve.current;
+    openingResolve.current = null;
+    resolve?.(allow);
+  };
   const hintId = useId();
   const errorId = useId();
   const mounted = useRef(false);
@@ -146,11 +163,30 @@ export default function Composer({
     const message = submitted.trim();
     if (!message || !convId || sending.current || stopping.current || !controls.canSend || runLatch.current || composing.current) return;
     sending.current = true;
+    // confirm 模式：本对话首条任务型消息先弹窗问是否允许开局派发（每对话只问一次，
+    // 选择记在 localStorage；未命中判据则记 auto 不再打扰）。答案随发送送服务端，
+    // deny 时本轮直接不给 Agent 工具（强制面在服务端，不只靠提示词）。
+    let openingFlag;
+    if (openingMode === "confirm" && convId) {
+      const key = `artex.subagentOpen.${convId}`;
+      let decided = null;
+      try { decided = localStorage.getItem(key); } catch { /* storage unavailable: ask again next time */ }
+      if (!decided) {
+        if (looksLikeTaskIntent(message)) {
+          openingFlag = await new Promise((resolve) => { openingResolve.current = resolve; setOpeningAsk(true); });
+          try { localStorage.setItem(key, openingFlag ? "allow" : "deny"); } catch { /* ignore */ }
+        } else {
+          try { localStorage.setItem(key, "auto"); } catch { /* ignore */ }
+        }
+      } else if (decided === "allow") openingFlag = true;
+      else if (decided === "deny") openingFlag = false;
+    }
     const request = beginRequest();
     setBusy(true); setErr("");
     try {
       await requestJSON(`/api/conversations/${encodeURIComponent(convId)}/messages`, {
-        method: "POST", signal: request.ac.signal, body: JSON.stringify({ message }),
+        method: "POST", signal: request.ac.signal,
+        body: JSON.stringify({ message, ...(openingFlag !== undefined ? { subagent_opening: openingFlag } : {}) }),
       });
       if (!request.current()) return;
       try { if (draftKey && localStorage.getItem(draftKey) === submitted) localStorage.removeItem(draftKey); } catch { /* ignore */ }
@@ -367,6 +403,16 @@ export default function Composer({
         {err ? <div id={errorId} className="composer-err" role="alert">{err}</div> : null}
       </div>
       <div id={hintId} className="composer-hint" role="status">{sendHint}</div>
+      <Dialog.Root open={openingAsk} onOpenChange={(o) => { if (!o) chooseOpening(false); }}>
+        <Dialog.Content maxWidth={440}>
+          <Dialog.Title>开局派发子代理？</Dialog.Title>
+          <Dialog.Description>这条消息看起来像任务型指令。允许 AI 开局就并行派发子代理分头侦察/验证吗？你的选择只对这个对话生效，之后可在设置里调整策略。</Dialog.Description>
+          <Flex gap="2" justify="end">
+            <Button size="1" variant="ghost" onClick={() => chooseOpening(false)}>自己单线程完成</Button>
+            <Button size="1" variant="solid" onClick={() => chooseOpening(true)}>允许并行派发</Button>
+          </Flex>
+        </Dialog.Content>
+      </Dialog.Root>
     </div>
   );
 }

@@ -143,3 +143,23 @@ func peekAgentInput(in json.RawMessage) (agentType, prompt string, background bo
 	}
 	return "?", "", true, ""
 }
+
+// subagentOpeningKey carries the per-turn opening-dispatch decision:
+// nil (absent) = no user decision this turn (model decides by rubric);
+// *true = user allowed opening dispatch (confirm-mode popup answered allow);
+// *false = dispatch suppressed this turn (deny answered, or opening mode off).
+type subagentOpeningKey struct{}
+
+// WithSubagentOpening records the opening-dispatch decision on the run ctx.
+func WithSubagentOpening(ctx context.Context, allow bool) context.Context {
+	return context.WithValue(ctx, subagentOpeningKey{}, &allow)
+}
+
+// SubagentOpeningFrom returns the per-turn decision, or nil when absent.
+func SubagentOpeningFrom(ctx context.Context) *bool {
+	if ctx == nil {
+		return nil
+	}
+	v, _ := ctx.Value(subagentOpeningKey{}).(*bool)
+	return v
+}

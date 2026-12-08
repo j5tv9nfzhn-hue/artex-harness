@@ -205,7 +205,11 @@ func (c *ChatAgent) ChatStream(ctx context.Context, agentKey, sessionID, message
 	// Conversation delegation: the same Agent tool as the HARNESS runtime, but
 	// keyed by this conversation. A background child is detached from the turn,
 	// so the parent can keep working; completion is queued as a notification.
-	subagents := c.delegationNotify != nil
+	// Opening-dispatch policy (ADR-0008): an explicit per-turn deny (confirm
+	// popup answered 否, or the off setting) removes the Agent tool entirely
+	// for this turn — enforcement by absence, not by prompt pleading.
+	opening := SubagentOpeningFrom(ctx)
+	subagents := c.delegationNotify != nil && (opening == nil || *opening)
 	if subagents {
 		host := &conversationDelegation{
 			key: filepath.Base(sessionID), root: filepath.Join(c.workDir, "delegations"),
@@ -231,6 +235,9 @@ func (c *ChatAgent) ChatStream(ctx context.Context, agentKey, sessionID, message
 	sysBody += todoSpec()
 	if subagents {
 		sysBody += convSubagentSpec()
+		if opening != nil && *opening {
+			sysBody += openingAllowSpec()
+		}
 	}
 	if findingReport {
 		sysBody += conversationFindingGuidance
