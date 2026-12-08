@@ -265,7 +265,7 @@ func isAbnormalReason(r harness.TerminalReason) bool {
 	return false
 }
 
-const harnessWakePreamble = "后台子代理已完成。请阅读下面的通知，必要时读取输出文件，然后继续任务或给出结论。\n\n"
+const harnessWakePreamble = "后台子代理已完成。先读下面的通知（需要全文就读 output-file），把结果落地到图谱/结论里；如果原目标还没达成且还有路线可走，立刻继续推进——自己接着做，或派下一批子代理。不要以「汇报这条通知」作结，也不要就此停下；只有目标确已达成、或所有合理路线都已走完并说明原因时，才收尾。\n\n"
 
 // NotifyDelegation returns true only after admission and enqueue succeed. A
 // paused/deleted/cancelled task or full inbox leaves the registry entry pending.

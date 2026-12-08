@@ -699,6 +699,27 @@ func (s *Server) resumeInterruptedConversationDelegations() {
 		if n := ca.ResumeInterruptedDelegationsForConversation(id); n > 0 {
 			log.Printf("[delegation-resume] conv %d 自动重派 %d 个中断子代理", id, n)
 		}
+		// 此前送达失败/重启丢失的完成通知（内存队列重启即失，注册表 pending
+		// 还在）：重新经通知入口投递，成功才 drain（与任务侧同一语义）。
+		reg := s.conversationDelegationRegistry(id)
+		if notes := reg.PeekNotifications(); len(notes) > 0 {
+			var b strings.Builder
+			for i, n := range notes {
+				if i > 0 {
+					b.WriteString("\n")
+				}
+				b.WriteString(n.String())
+			}
+			if s.notifyConversationDelegation(name, b.String()) {
+				ids := make([]string, 0, len(notes))
+				for _, n := range notes {
+					ids = append(ids, n.TaskID)
+				}
+				reg.MarkNotified(ids...)
+				reg.DrainNotifications()
+				log.Printf("[delegation-resume] conv %d 重新投递 %d 条此前未达的完成通知", id, len(notes))
+			}
+		}
 	}
 }
 

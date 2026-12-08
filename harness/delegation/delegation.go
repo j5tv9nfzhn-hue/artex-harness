@@ -77,7 +77,18 @@ type Record struct {
 	// refusal text — so front-end and statistics keep reading Status, and
 	// Refused is the extra signal that says *why* it ended that way.
 	Refused bool `json:"refused,omitempty"`
+	// Notified marks that this background delegation's completion notification
+	// was successfully handed to the parent (outbox ack, opencode-style).
+	// Journaled so a restart can reconstruct still-pending notifications for
+	// terminal background records instead of losing them with the in-memory
+	// queue. Records predating this field are backfilled on first Restore
+	// (see notifiedEpochFile) so history is not re-notified.
+	Notified bool `json:"notified,omitempty"`
 }
+
+// notifiedEpochFile marks that this journal's pre-ack history has been
+// backfilled as notified; its presence enables pending reconstruction.
+const notifiedEpochFile = ".notified-epoch"
 
 type entry struct {
 	rec    Record
@@ -180,9 +191,9 @@ func (r *Registry) persistLocked(id string) {
 }
 
 // Restore loads journaled records for this task. Records that were still
-// "running" when the process died are rewritten as "failed" with an explicit
-// reason: nothing is running now, and silently keeping them "running" would make
-// the panel lie forever (there is no goroutine left to finish them).
+// "running" when the process died are marked interrupted for relaunch by the
+// agent layer (ADR-0006); terminal background records whose completion was
+// never acked get their pending notification reconstructed (outbox).
 //
 // Idempotent: calling it twice does not duplicate records.
 func (r *Registry) Restore() (int, error) {
@@ -193,6 +204,11 @@ func (r *Registry) Restore() (int, error) {
 	b, err := os.ReadFile(path)
 	if err != nil {
 		if os.IsNotExist(err) {
+			// Fresh journal: establish the notified-epoch now so records
+			// finishing from here on are eligible for reconstruction (the
+			// backfill branch below only runs when a journal exists).
+			_ = os.MkdirAll(r.dir, 0o755)
+			_ = os.WriteFile(filepath.Join(r.dir, notifiedEpochFile), []byte("1"), 0o644)
 			return 0, nil
 		}
 		return 0, err
@@ -247,6 +263,34 @@ func (r *Registry) Restore() (int, error) {
 			r.seq = n
 		}
 		restored++
+	}
+	// Outbox reconstruction (opencode-style): terminal BACKGROUND records whose
+	// completion was never acked (Notified=false) get their pending
+	// notification rebuilt here, so a crash between finish and parent delivery
+	// does not silently swallow the result. First Restore on a legacy journal
+	// backfills every existing terminal record as notified (epoch marker) —
+	// those deliveries already happened (or are ancient history) and must not
+	// re-fire; only records finishing after the marker can be unacked.
+	epochPath := filepath.Join(r.dir, notifiedEpochFile)
+	if _, err := os.Stat(epochPath); os.IsNotExist(err) {
+		for _, id := range r.order {
+			if e, ok := r.entries[id]; ok && e.rec.Background && e.rec.Status.Terminal() && e.rec.Status != StatusInterrupted && !e.rec.Notified {
+				e.rec.Notified = true
+				r.persistLocked(id)
+			}
+		}
+		_ = os.WriteFile(epochPath, []byte("1"), 0o644)
+	} else {
+		for _, id := range r.order {
+			e, ok := r.entries[id]
+			if !ok || !e.rec.Background || e.rec.Notified || !e.rec.Status.Terminal() || e.rec.Status == StatusInterrupted {
+				continue
+			}
+			r.pending = append(r.pending, Notification{
+				TaskID: e.rec.ID, AgentType: e.rec.AgentType, Status: e.rec.Status,
+				OutputPath: e.rec.OutputPath, Summary: clip(e.rec.Result, 1500),
+			})
+		}
 	}
 	sort.SliceStable(r.order, func(i, j int) bool { return seqOf(r.order[i]) < seqOf(r.order[j]) })
 	return restored, nil
@@ -529,7 +573,7 @@ func (r *Registry) FinishWithRefused(id string, status Status, result, errText s
 	if e.rec.Background {
 		r.pending = append(r.pending, Notification{
 			TaskID: id, AgentType: e.rec.AgentType, Status: status,
-			OutputPath: e.rec.OutputPath, Summary: clip(result, 200),
+			OutputPath: e.rec.OutputPath, Summary: clip(result, 1500), // 通知正文带到 1500 字：父级无需为读结果多花一次工具调用即可行动；全文仍在 output-file
 		})
 	}
 	r.persistLocked(id)
@@ -627,6 +671,21 @@ func (r *Registry) DrainNotifications() []Notification {
 	out := append([]Notification(nil), r.pending...)
 	r.pending = nil
 	return out
+}
+
+// MarkNotified records successful hand-off of the given delegations'
+// completion notifications to the parent (outbox ack). Journaled per record
+// so Restore only reconstructs notifications that were never delivered.
+// Callers invoke it after the parent accepted the block, before draining.
+func (r *Registry) MarkNotified(ids ...string) {
+	r.mu.Lock()
+	defer r.mu.Unlock()
+	for _, id := range ids {
+		if e, ok := r.entries[id]; ok && !e.rec.Notified {
+			e.rec.Notified = true
+			r.persistLocked(id)
+		}
+	}
 }
 
 // PeekNotifications returns notifications without clearing them (for the API).

@@ -275,3 +275,51 @@ func TestSweepRefusesPathsOutsideStore(t *testing.T) {
 		t.Fatal("sweep deleted a directory outside the delegation store")
 	}
 }
+
+// Outbox: a background completion that was never acked (parent unreachable at
+// finish time) must be reconstructed from the journal after a restart, and
+// MarkNotified must stop it from re-firing. The epoch backfill on first
+// Restore keeps pre-ack history from re-notifying.
+func TestRestoreReconstructsUnnotifiedCompletions(t *testing.T) {
+	dir := t.TempDir()
+
+	// First process opens the journal (epoch established) and finishes one
+	// background delegation whose notification is never drained.
+	r1 := New(dir)
+	if _, err := r1.Restore(); err != nil {
+		t.Fatal(err)
+	}
+	id := r1.Start("recon", "scan", "", "", true, time.Unix(3000, 0))
+	bodyPath, err := r1.WriteOutput(id, "host a reachable")
+	if err != nil {
+		t.Fatal(err)
+	}
+	r1.Finish(id, StatusDone, "host a reachable", "")
+	if got := r1.PeekNotifications(); len(got) != 1 {
+		t.Fatalf("pending before restart = %d, want 1", len(got))
+	}
+
+	// Restart: pending notification is reconstructed from the journal.
+	r2 := New(dir)
+	if _, err := r2.Restore(); err != nil {
+		t.Fatal(err)
+	}
+	notes := r2.PeekNotifications()
+	if len(notes) != 1 || notes[0].TaskID != id || notes[0].Status != StatusDone || notes[0].OutputPath != bodyPath {
+		t.Fatalf("reconstructed pending = %+v, want one done note for %s", notes, id)
+	}
+	if notes[0].Summary == "" {
+		t.Fatal("reconstructed summary empty")
+	}
+
+	// Ack it, restart again: no re-fire.
+	r2.MarkNotified(id)
+	r2.DrainNotifications()
+	r3 := New(dir)
+	if _, err := r3.Restore(); err != nil {
+		t.Fatal(err)
+	}
+	if got := r3.PeekNotifications(); len(got) != 0 {
+		t.Fatalf("pending after ack+restart = %+v, want none", got)
+	}
+}

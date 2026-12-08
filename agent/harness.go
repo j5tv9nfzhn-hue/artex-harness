@@ -549,7 +549,7 @@ func (h *HarnessAgent) agentToolFor(base []actool.CoreTool, emit func(db.Activit
 	schema := inner.InputSchema()
 	if props, ok := schema["properties"].(map[string]any); ok {
 		props["run_in_background"] = map[string]any{
-			"type": "boolean", "description": "若为 true，立即返回委派 id，不阻塞当前轮次；完成后会以 task-notification 通知你。默认 false（等待结果）。",
+			"type": "boolean", "description": agentToolBackgroundDesc,
 		}
 		props["description"] = map[string]any{
 			"type": "string", "description": "给这次委派起 5-10 词的短名，显示在活动面板里。",
@@ -557,9 +557,15 @@ func (h *HarnessAgent) agentToolFor(base []actool.CoreTool, emit func(db.Activit
 	}
 	return actool.Build(actool.Spec{
 		Name:        inner.Name(),
-		Description: inner.Description(),
+		Description: agentToolDescription,
 		Prompt:      inner.Prompt(),
 		Schema:      schema,
+		Concurrent: func(in json.RawMessage) bool {
+			// 后台派发是异步的：同轮多个后台调用必须真正并行（执行器按此判定）。
+			// 前台调用保持独占串行（父代理在等它的结果）。
+			_, _, bg, _ := peekAgentInput(in)
+			return bg
+		},
 		Permissions: func(context.Context, json.RawMessage, acperm.Context) acperm.Decision {
 			return acperm.Allowed()
 		},
@@ -594,9 +600,10 @@ func (h *HarnessAgent) agentToolFor(base []actool.CoreTool, emit func(db.Activit
 			if background {
 				h.startBackgroundDelegation(reg, id, cfg, agentType, in, tc, emit, taskID, parentSessionID)
 				return actool.Text(fmt.Sprintf(
-					"后台子代理已启动：id=%s agent_type=%s。它会独立运行，完成后你会收到 <task-notification>；"+
-						"现在可以继续做别的事。用 /api/harness/delegations/%d 查看状态。",
-					id, agentType, taskID)), nil
+					"后台子代理已启动：id=%s agent_type=%s。它在隔离上下文中独立运行；不要 sleep、不要轮询它的进度，也不要重复它正在做的这块工作——"+
+						"继续做不重叠的其他工作，或简短告诉用户已派发什么然后结束本轮。完成时你会收到 <task-notification>："+
+						"届时读结果、把结论落地，并继续推进原任务或派下一批（除非目标已达成）。",
+					id, agentType)), nil
 			}
 			// Foreground: attach the same live tap so the panel streams too.
 			cfg.OnEvent = liveAgentEvent(reg, id)
@@ -610,7 +617,15 @@ func (h *HarnessAgent) agentToolFor(base []actool.CoreTool, emit func(db.Activit
 	})
 }
 
-// agentDefinitions builds the two named subagents with a THREE-LAYER tool pool
+// agentToolDescription/agentToolBackgroundDesc 是两条运行时（任务/对话）共用的
+// Agent 工具对外文案：norma 的默认描述只说"可并行"，没有任何"何时必须派/同轮多发/
+// 后台优先"的指令——派发意愿主要由这段文案决定（借鉴 opencode subagent 工具描述）。
+const agentToolDescription = "把一个独立、自包含的子任务派给隔离上下文的子代理执行，只回最终答案。" +
+	"适用：多目标/多路线并行侦察、批量核对、独立验证等互相独立的工作——同一回复可发出多个 Agent 调用并行派发；不要在主上下文里逐个执行会产生大量中间输出的枚举/扫描。子代理在全新上下文中运行，prompt 必须自包含（目标、授权范围、期望的回执格式），其回复就是你唯一能看到的产出。"
+const agentToolBackgroundDesc = "若为 true，立即返回委派 id 不阻塞当前轮次（你还有别的工作要做时用它，后台并行派发多个时全部传 true）；" +
+	"完成时以 <task-notification> 通知你，届时读结果并继续推进原任务。若为 false（默认），等待子代理完成并直接把结果返回给你（下一步马上依赖其结果时用）。"
+
+// agentDefinitions builds the named subagents with a THREE-LAYER tool pool
 // (Sprint 3): global deny list → per-type allow list → MCP tools always allowed.
 // "Agent" itself is never in any allow list, so recursion is impossible by
 // construction; norma's depth guard remains defence in depth.
@@ -623,6 +638,7 @@ func (h *HarnessAgent) agentDefinitions(base []actool.CoreTool) map[string]subag
 	// Layer 2: per-type allow lists. Layer 3 (MCP) is appended below.
 	reconTools := []string{"Bash", "Read", "LS", "Glob", "Grep", "insert_assets", "record_fact", "list_assets", "graph_overview", "node_detail"}
 	verifyTools := []string{"Bash", "Read", "Grep", "graph_overview", "node_detail", "list_findings", "record_fact"}
+	generalTools := []string{"Bash", "Read", "Write", "Edit", "LS", "Glob", "Grep", "insert_assets", "record_fact", "report_finding", "list_assets", "list_findings", "list_companies", "graph_overview", "node_detail"}
 	allowMCP := func(names []string) []string {
 		keep := map[string]bool{}
 		for _, n := range names {
@@ -651,6 +667,15 @@ func (h *HarnessAgent) agentDefinitions(base []actool.CoreTool) map[string]subag
 				"结束后用几句话说清：确认了什么、证据（命令与输出摘要）、还有什么没探。",
 			},
 			Tools: allowMCP(reconTools), MaxTurns: 0,
+		},
+		"general": {
+			Description: "通用执行：独立完成一块自包含的工作（侦察/验证/利用的一条切片），写回资产与事实，证据确凿时可登记漏洞。",
+			Prompt: []string{
+				"你是通用子代理，独立完成派给你的这一块工作，并把结论写回图谱。",
+				"只在授权范围内操作；范围外不碰。证据真实触发过才用 report_finding 登记，拿不准就用 record_fact 记存疑结论，不要硬报。",
+				"结束时用几句话说清：做了什么、确认了什么（命令与关键输出）、还剩什么没做完。你的回执就是父 agent 的唯一输入，只写事实不要客套。",
+			},
+			Tools: allowMCP(generalTools), MaxTurns: 0,
 		},
 		"verify": {
 			Description: "复现与验证：对给定结论用独立路径再触发一次，只回答成立/不成立及证据。",
@@ -786,24 +811,31 @@ func (h *HarnessAgent) finishDelegation(reg *delegation.Registry, id string, res
 					break
 				}
 			}
-			// Hand every pending completion to the parent as ONE notification block,
-			// then drain only if the hand-off succeeded. Draining before delivery (or
-			// never draining, which is what happened when the notifier was unwired)
-			// leaves the model guessing: it polls TaskList and sleeps instead of
-			// reading a result that already exists.
-			if h.delegationNotify != nil {
-				if notes := reg.PeekNotifications(); len(notes) > 0 {
-					var b strings.Builder
-					for i, n := range notes {
-						if i > 0 {
-							b.WriteString("\n")
-						}
-						b.WriteString(n.String())
-					}
-					if h.delegationNotify(taskID, b.String()) {
-						reg.DrainNotifications()
-					}
+		}
+	}
+	// Hand every pending completion to the parent as ONE notification block,
+	// then drain only if the hand-off succeeded. Draining before delivery (or
+	// never draining, which is what happened when the notifier was unwired)
+	// leaves the model guessing: it polls TaskList and sleeps instead of
+	// reading a result that already exists. This delivery must NOT live
+	// inside the emit!=nil gate above: an emit-less finish (e.g. relaunched
+	// delegations) would still owe the parent its wake-up.
+	if background && h.delegationNotify != nil {
+		if notes := reg.PeekNotifications(); len(notes) > 0 {
+			var b strings.Builder
+			for i, n := range notes {
+				if i > 0 {
+					b.WriteString("\n")
 				}
+				b.WriteString(n.String())
+			}
+			if h.delegationNotify(taskID, b.String()) {
+				ids := make([]string, 0, len(notes))
+				for _, n := range notes {
+					ids = append(ids, n.TaskID)
+				}
+				reg.MarkNotified(ids...)
+				reg.DrainNotifications()
 			}
 		}
 	}

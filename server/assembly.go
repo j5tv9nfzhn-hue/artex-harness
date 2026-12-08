@@ -256,6 +256,12 @@ func wireTools(pg *db.DB, domainReg map[string]actool.CoreTool) {
 		}
 		out := tools[:0:0]
 		for _, t := range tools {
+			if t.Name() == "Agent" {
+				// 原生子代理工具永不被工具表行吞掉：它没有 seed 行，一旦有人建了
+				// 同名行，未绑定/停用会让所有 agent 静默失去派发能力（无日志）。
+				out = append(out, t)
+				continue
+			}
 			row, known := byKey[t.Name()]
 			if !known { // MCP/skill/host tool: no row → untouched
 				out = append(out, t)

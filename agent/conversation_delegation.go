@@ -68,7 +68,7 @@ func (d *conversationDelegation) tool(base []actool.CoreTool) actool.CoreTool {
 	schema := inner.InputSchema()
 	if props, ok := schema["properties"].(map[string]any); ok {
 		props["run_in_background"] = map[string]any{
-			"type": "boolean", "description": "若为 true，立即返回委派 id，不阻塞当前轮次；完成后会以 task-notification 通知你。默认 false（等待结果）。",
+			"type": "boolean", "description": agentToolBackgroundDesc,
 		}
 		props["description"] = map[string]any{
 			"type": "string", "description": "给这次委派起 5-10 词的短名，显示在活动面板里。",
@@ -76,9 +76,13 @@ func (d *conversationDelegation) tool(base []actool.CoreTool) actool.CoreTool {
 	}
 	return actool.Build(actool.Spec{
 		Name:        inner.Name(),
-		Description: inner.Description(),
+		Description: agentToolDescription,
 		Prompt:      inner.Prompt(),
 		Schema:      schema,
+		Concurrent: func(in json.RawMessage) bool {
+			_, _, bg, _ := peekAgentInput(in)
+			return bg
+		},
 		Permissions: func(context.Context, json.RawMessage, acperm.Context) acperm.Decision {
 			return acperm.Allowed()
 		},
@@ -102,8 +106,9 @@ func (d *conversationDelegation) tool(base []actool.CoreTool) actool.CoreTool {
 			if background {
 				d.startBackground(reg, id, cfg, agentType, prompt)
 				return actool.Text(fmt.Sprintf(
-					"后台子代理已启动：id=%s agent_type=%s。它会独立运行，完成后你会收到 <task-notification>；"+
-						"现在可以继续做别的事，不要反复轮询或 sleep 等待。", id, agentType)), nil
+					"后台子代理已启动：id=%s agent_type=%s。它在隔离上下文中独立运行；不要 sleep、不要轮询它的进度，也不要重复它正在做的那块工作——"+
+						"继续做不重叠的其他工作，或简短告诉用户已派发什么然后结束本轮。完成时你会收到 <task-notification>："+
+						"届时读结果、把结论落地，并继续推进原任务或派下一批（除非原任务已完成）。", id, agentType)), nil
 			}
 			subCtx, cancel := subagentContext(transcript.WithSessionID(ctx, d.key))
 			defer cancel()
@@ -250,7 +255,14 @@ func (d *conversationDelegation) finish(reg *delegation.Registry, id string, res
 			}
 			b.WriteString(n.String())
 		}
-		if d.notify == nil || d.notify(d.key, b.String()) {
+		if d.notify == nil {
+			reg.DrainNotifications()
+		} else if d.notify(d.key, b.String()) {
+			ids := make([]string, 0, len(notes))
+			for _, n := range notes {
+				ids = append(ids, n.TaskID)
+			}
+			reg.MarkNotified(ids...)
 			reg.DrainNotifications()
 		}
 	}
@@ -259,8 +271,9 @@ func (d *conversationDelegation) finish(reg *delegation.Registry, id string, res
 // convSubagentSpec explains the Agent capability in the conversation system
 // prompt. It is appended only when the tool is actually wired.
 func convSubagentSpec() string {
-	return "\n\n**子代理**：独立且会产生大量中间输出的工作，用 `Agent` 工具（agent_type：" +
-		"`general` 通用、`explore` 只读侦察、`verify` 验证）。" +
-		"传 `run_in_background:true` 会立即返回委派 id，你可以继续做自己的事；完成后会收到 <task-notification>，" +
-		"不要用 sleep 或轮询等待。前台调用会等到子代理结束再返回。子代理不能再派子代理。"
+	return "\n\n**子代理（默认派发）**：独立、自包含、会产生大量中间输出的工作默认用 `Agent` 工具派发" +
+		"（agent_type：`general` 通用执行、`explore` 只读侦察、`verify` 验证），不要在主对话里逐个慢跑——" +
+		"同一回复可发出多个 Agent 调用并行派发，子代理在隔离上下文里跑、只回最终答案。" +
+		"`run_in_background:true` 立即返回委派 id 不阻塞当前轮次，你还有其他工作时优先用它；下一步马上需要结果时用前台（默认等待返回）。" +
+		"后台子代理完成时会以 <task-notification> 通知你：读通知结论、需要时打开 output-file 看全文、把结论落地后**继续推进原任务或派下一批**，不要只汇报通知就停下（目标确已达成或路线穷尽时除外）。不要用 sleep 或轮询等待子代理进度，也不要重复它正在做的那块工作。子代理不能再派子代理。"
 }
