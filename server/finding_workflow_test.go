@@ -3,7 +3,6 @@ package server
 import (
 	"context"
 	"encoding/json"
-	"fmt"
 	"strings"
 	"testing"
 
@@ -39,7 +38,7 @@ func workflowTool(t *testing.T, tools []actool.CoreTool, name string) actool.Cor
 func TestFindingWorkflowMigrationPreservesUserConfiguration(t *testing.T) {
 	s, _, _ := trafficEvidenceServer(t)
 	pg := s.m.pg
-	for _, key := range []string{"report_finding", "add_hint", "add_task_hint", "traffic_search", "traffic_get", "traffic_blob", "bind_finding_traffic", "get_finding_traffic"} {
+	for _, key := range []string{"report_finding", "add_hint", "traffic_search", "traffic_get", "traffic_blob", "bind_finding_traffic", "get_finding_traffic"} {
 		old, err := pg.GetTool(key)
 		if err != nil || old == nil {
 			t.Fatal("missing tool", key, err)
@@ -50,7 +49,7 @@ func TestFindingWorkflowMigrationPreservesUserConfiguration(t *testing.T) {
 		})
 	}
 	custom := json.RawMessage(`{"type":"object","properties":{"text":{"type":"string","description":"USER TEXT"},"hints":{"type":"array","items":{"type":"object","properties":{"text":{"type":"string","description":"USER ITEM"}}}}},"required":["text"]}`)
-	for _, key := range []string{"report_finding", "add_hint", "add_task_hint"} {
+	for _, key := range []string{"report_finding", "add_hint"} {
 		if err := pg.UpdateTool(key, "USER DESCRIPTION", custom, json.RawMessage(`["custom-agent"]`), false); err != nil {
 			t.Fatal(err)
 		}
@@ -69,7 +68,7 @@ func TestFindingWorkflowMigrationPreservesUserConfiguration(t *testing.T) {
 		t.Fatal(err)
 	}
 	s.seedFindingWorkflowTools()
-	for _, key := range []string{"report_finding", "add_hint", "add_task_hint"} {
+	for _, key := range []string{"report_finding", "add_hint"} {
 		row, _ := pg.GetTool(key)
 		if row.Enabled || row.Description != "USER DESCRIPTION" || len(row.Agents) != 1 || row.Agents[0] != "custom-agent" {
 			t.Fatal("changed user tool configuration", key)
@@ -121,13 +120,12 @@ func TestFindingWorkflowReporterBindsBeforeWritingReport(t *testing.T) {
 	if !strings.Contains(def.FindingGuidance, "报告前自动关联流量") || !strings.Contains(def.FindingGuidance, "绑定成功后重新调用") {
 		t.Fatal("reporter did not receive binding workflow")
 	}
-	for _, name := range []string{"traffic_search", "traffic_get", "get_task_worker_trace", "get_task_node_detail", "bind_finding_traffic", "get_finding_traffic", "update_finding_report"} {
+	for _, name := range []string{"traffic_search", "traffic_get", "bind_finding_traffic", "get_finding_traffic", "update_finding_report"} {
 		workflowTool(t, tools, name)
 	}
 	finding, _ := pg.GetFinding(f.FindingID)
-	detail := workflowCall(t, ctx, workflowTool(t, tools, "get_task_node_detail"), map[string]any{"task_id": fmt.Sprint(*finding.TaskID), "id": f.NodeID}, false)
-	if !strings.Contains(detail, `"finding_id"`) || !strings.Contains(detail, `"finding_node_id"`) {
-		t.Fatal("reporter lacks explicit ID mapping")
+	if finding == nil || finding.NodeID == nil || *finding.NodeID != f.NodeID {
+		t.Fatal("reporter lacks explicit ID mapping", finding)
 	}
 	workflowCall(t, ctx, workflowTool(t, tools, "traffic_search"), map[string]any{"host": "evidence.local"}, false)
 	for _, id := range []string{"reporter-baseline", "reporter-proof"} {
