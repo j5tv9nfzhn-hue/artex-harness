@@ -106,17 +106,33 @@ func (s *Server) ensureConversationTitle(ctx context.Context, c *db.Conversation
 		log.Printf("[title] conv %d 无可用模型，保留占位标题", c.ID)
 		return
 	}
-	msg, _, _, err := prov.Complete(ctx, agentsdk.CompletionRequest{
-		System:    []string{convTitlePromptSys},
-		Messages:  []agentsdk.Message{agentsdk.UserText("会话：" + clipRunes(firstMsg, 400))},
-		MaxTokens: 48,
-	})
-	if err != nil {
-		log.Printf("[title] conv %d 生成标题失败（忽略）: %v", c.ID, err)
+	// MaxTokens 48 只够非推理模型：推理型端点会把预算烧在 thinking 上、正文为空，
+	// 标题静默生成失败（2026-12-08 实测无日志无标题）。放宽到 512 并在正文为空时
+	// 以 1024 再试一次；每条退出路径都留一行日志，杜绝静默丢弃。
+	var title string
+	for _, budget := range []int{512, 1024} {
+		msg, _, _, err := prov.Complete(ctx, agentsdk.CompletionRequest{
+			System:    []string{convTitlePromptSys},
+			Messages:  []agentsdk.Message{agentsdk.UserText("会话：" + clipRunes(firstMsg, 400))},
+			MaxTokens: budget,
+		})
+		if err != nil {
+			log.Printf("[title] conv %d 生成标题失败（忽略）: %v", c.ID, err)
+			return
+		}
+		if text := messageText(msg); strings.TrimSpace(text) != "" {
+			title = sanitizeTitle(text)
+			break
+		}
+		if budget == 1024 {
+			log.Printf("[title] conv %d 模型两次均未返回文本正文（仅思考/空回复），保留占位标题 %q", c.ID, placeholder)
+		}
+	}
+	if title == "" {
 		return
 	}
-	title := sanitizeTitle(messageText(msg))
-	if title == "" || title == placeholder {
+	if title == placeholder {
+		log.Printf("[title] conv %d 生成标题与占位相同 %q，跳过", c.ID, title)
 		return
 	}
 	updated, err := s.m.pg.RenameConversationIfTitle(c.ID, placeholder, title)
@@ -126,5 +142,7 @@ func (s *Server) ensureConversationTitle(ctx context.Context, c *db.Conversation
 	}
 	if updated {
 		log.Printf("[title] conv %d → %q", c.ID, title)
+	} else {
+		log.Printf("[title] conv %d 条件更新未命中（标题已被改动或占位不一致：%q），保留现标题", c.ID, placeholder)
 	}
 }
