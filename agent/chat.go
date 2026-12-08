@@ -259,6 +259,10 @@ func (c *ChatAgent) ChatStream(ctx context.Context, agentKey, sessionID, message
 	// 会话级持久 TodoStore：跨轮保留同一份计划（原来每轮新建、轮间清零，
 	// 进度条无从展示）。WithTodos 只在 nil 时建新 store，故此处先行注入。
 	opts.Todos = TodoStoreFor(sessionID)
+	// 工具执行并发上限显式化：norma 默认 10（信号量兜底）。25 仍远胜默认、
+	// 又不至于无界（并发 goroutine 多在等 IO）；真正的闸口是工具自身的
+	// 并发安全分类（写/Bash 独占）与子代理上限设定，而非执行器数量。
+	opts.MaxConcurrency = 25
 	runCfg.WithTodos(&opts)
 	if c.guard != nil {
 		opts.Hooks = c.guard.Hooks()
