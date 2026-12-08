@@ -57,6 +57,10 @@ export default function SettingsView({ open, onOpenChange, initialSection, appea
   const [skills, setSkills] = useState([]);
   const [rules, setRules] = useState([]);
   const [logs, setLogs] = useState([]);
+  const [logStatusFilter, setLogStatusFilter] = useState("all");
+  const [confirmClearLogs, setConfirmClearLogs] = useState(false);
+  const [clearingLogs, setClearingLogs] = useState(false);
+  const filteredLogs = logs.filter((r) => logStatusFilter === "all" || (r.status || "") === logStatusFilter);
   const [err, setErr] = useState("");
   const [loadError, setLoadError] = useState("");
   const [settingsLoading, setSettingsLoading] = useState(false);
@@ -340,6 +344,18 @@ export default function SettingsView({ open, onOpenChange, initialSection, appea
   const [runErr, setRunErr] = useState("");
   const [runBusy, setRunBusy] = useState({});
   const [subagentMaxDraft, setSubagentMaxDraft] = useState("0");
+  async function clearLogs() {
+    if (clearingLogs) return;
+    setClearingLogs(true);
+    try {
+      const d = await jfetch("/api/llm/usage", { method: "DELETE" });
+      setLogs([]);
+      setConfirmClearLogs(false);
+      say(`已清空 ${d?.deleted ?? 0} 条用量记录`);
+    } catch (e) { say(`清空失败：${e.message}`, true); }
+    finally { setClearingLogs(false); }
+  }
+
   const loadRunSettings = async () => {
     setRunErr("");
     try {
@@ -349,7 +365,7 @@ export default function SettingsView({ open, onOpenChange, initialSection, appea
     } catch (e) { setRunErr(e.message); }
   };
   useEffect(() => {
-    if (section === "run" && runSettings === null && !runErr) loadRunSettings();
+    if ((section === "run" || section === "logs") && runSettings === null && !runErr) loadRunSettings();
   }, [section]); // eslint-disable-line react-hooks/exhaustive-deps
   async function toggleRun(key, label) {
     if (!runSettings || runBusy[key]) return;
@@ -644,7 +660,28 @@ export default function SettingsView({ open, onOpenChange, initialSection, appea
 
             {section === "logs" && (
               <Flex direction="column" gap="3">
-                <SectionIntro>最近 60 次 LLM 调用的实测用量（始终记录）：模型、输入/输出 token、耗时与状态。</SectionIntro>
+                <SectionIntro>最近 60 次 LLM 调用的实测用量：模型、输入/输出 token、耗时与状态。暂停记录后新调用不再写入账本（历史记录保留）。</SectionIntro>
+                <Flex align="center" gap="2" wrap="wrap">
+                  <Text size="1" weight="medium">记录用量</Text>
+                  <Switch checked={runSettings?.llm_usage_enabled ?? true} disabled={!runSettings || !!runBusy.llm_usage_enabled}
+                          onCheckedChange={() => toggleRun("llm_usage_enabled", "用量记录")} aria-label="记录 LLM 用量" />
+                  {runSettings?.llm_usage_enabled === false ? <Badge size="1" variant="soft" color="amber">已暂停记录</Badge> : null}
+                  <Box style={{ marginLeft: "auto" }} />
+                  <Select.Root value={logStatusFilter} onValueChange={setLogStatusFilter} aria-label="状态过滤">
+                    <Select.Trigger placeholder="状态"><Text size="1">{logStatusFilter === "all" ? "全部状态" : logStatusFilter === "ok" ? "成功" : "失败"}</Text></Select.Trigger>
+                    <Select.Content>
+                      <Select.Item value="all">全部状态</Select.Item>
+                      <Select.Item value="ok">成功</Select.Item>
+                      <Select.Item value="error">失败</Select.Item>
+                    </Select.Content>
+                  </Select.Root>
+                  <Tooltip content="刷新">
+                    <IconButton size="1" variant="ghost" aria-label="刷新会话日志" onClick={() => setLoadTick((n) => n + 1)}><RefreshCw size={12} /></IconButton>
+                  </Tooltip>
+                  <Button size="1" variant="soft" color="red" disabled={!logs.length || clearingLogs} onClick={() => setConfirmClearLogs(true)}>
+                    <Trash2 size={12} /> 清空记录
+                  </Button>
+                </Flex>
                 <Table.Root size="1" variant="surface">
                 <Table.Header><Table.Row>
                   <Table.ColumnHeaderCell>时间</Table.ColumnHeaderCell>
@@ -655,7 +692,7 @@ export default function SettingsView({ open, onOpenChange, initialSection, appea
                   <Table.ColumnHeaderCell>状态</Table.ColumnHeaderCell>
                 </Table.Row></Table.Header>
                 <Table.Body>
-                  {logs.slice(0, 60).map((r, i) => (
+                  {filteredLogs.slice(0, 60).map((r, i) => (
                     <Table.Row key={r.id || i} align="center">
                       <Table.Cell><Text size="1" color="gray">{String(r.ts || "").replace("T", " ").slice(0, 19)}</Text></Table.Cell>
                       <Table.Cell><Code size="1">{r.model || "—"}</Code></Table.Cell>
@@ -665,9 +702,19 @@ export default function SettingsView({ open, onOpenChange, initialSection, appea
                       <Table.Cell><Badge size="1" variant="soft" color={r.status === "ok" ? "green" : "red"}>{r.status || "—"}</Badge></Table.Cell>
                     </Table.Row>
                   ))}
-                  {!logs.length ? <Table.Row><Table.Cell colSpan={6}><Text size="1" color="gray">暂无记录</Text></Table.Cell></Table.Row> : null}
+                  {!filteredLogs.length ? <Table.Row><Table.Cell colSpan={6}><Text size="1" color="gray">{logs.length ? "当前筛选下暂无记录" : "暂无记录"}</Text></Table.Cell></Table.Row> : null}
                 </Table.Body>
               </Table.Root>
+              <Dialog.Root open={confirmClearLogs} onOpenChange={(o) => !o && setConfirmClearLogs(false)}>
+                <Dialog.Content maxWidth={420}>
+                  <Dialog.Title>清空会话日志？</Dialog.Title>
+                  <Dialog.Description>将删除全部用量记录（含历史汇总数据源），不可恢复；正在进行的调用不受影响，之后的新调用会从空账本重新记起。</Dialog.Description>
+                  <Flex gap="2" justify="end">
+                    <Button size="1" variant="ghost" disabled={clearingLogs} onClick={() => setConfirmClearLogs(false)}>取消</Button>
+                    <Button size="1" color="red" disabled={clearingLogs} onClick={clearLogs}>{clearingLogs ? "清空中…" : "确认清空"}</Button>
+                  </Flex>
+                </Dialog.Content>
+              </Dialog.Root>
               </Flex>
             )}
 

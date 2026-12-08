@@ -29,8 +29,9 @@ type Manager struct {
 	interceptor *intercept.Interceptor // user-configured tool-call interception rules
 	mu          sync.RWMutex           // guards the settings mirrors below
 
-	trafficOn bool // 流量捕获开关（默认关；settings.traffic_capture）
-	llmRecOn  bool // LLM 录制开关（默认关；settings.llm_record）
+	trafficOn  bool // 流量捕获开关（默认关；settings.traffic_capture）
+	llmRecOn   bool // LLM 录制开关（默认关；settings.llm_record）
+	llmUsageOn bool // LLM 用量账本开关（默认开；settings.llm_usage_enabled；会话日志「暂停记录」）
 	// 联网搜索开关与来源（默认关；settings.web_search_*）。brave-free 需要 braveKey；tavily 需要 tavilyKey。
 	// webSearchProxy 是独立出口代理(http/https/socks5)，与记录流量的 MITM 代理无关。
 	webSearchOn      bool
@@ -57,8 +58,9 @@ const (
 	// settingGlobalProxy is the global egress proxy for all target traffic
 	// (http/https/socks5). Empty = direct. Distinct from web_search_proxy (which
 	// only routes the search backend) and the per-profile LLM proxy.
-	settingGlobalProxy = "global_proxy"
-	settingLLMRecord   = "llm_record"
+	settingGlobalProxy     = "global_proxy"
+	settingLLMRecord       = "llm_record"
+	settingLLMUsageEnabled = "llm_usage_enabled"
 	// settingSubagentMax is the per-conversation/task cap on simultaneously
 	// running subagents (delegations). 0/unset = unlimited. Read by the Agent
 	// tool at dispatch time; the model is told to wait when the cap is hit.
@@ -184,6 +186,7 @@ func NewManager(dir, proxyAddr string) (*Manager, error) {
 	m.trafficOn = pg.GetBool(settingTrafficCapture, false)
 	// LLM 录制开关（默认关）。录制器每次调用时读取此标志。
 	m.llmRecOn = pg.GetBool(settingLLMRecord, false)
+	m.llmUsageOn = pg.GetBool(settingLLMUsageEnabled, true)
 	// Load persisted web-search config (default: off, ddgs).
 	m.webSearchOn = pg.GetBool(settingWebSearchOn, false)
 	if v, ok, _ := pg.GetSetting(settingWebSearchBackend); ok && v != "" {
@@ -250,6 +253,26 @@ func (m *Manager) LLMRecordEnabled() bool {
 	m.mu.RLock()
 	defer m.mu.RUnlock()
 	return m.llmRecOn
+}
+
+// LLMUsageEnabled reports whether the lightweight usage ledger is recording
+// (default on; settings.llm_usage_enabled). The recorder consults this per
+// call, so pausing takes effect immediately without rebuilding agents.
+func (m *Manager) LLMUsageEnabled() bool {
+	m.mu.RLock()
+	defer m.mu.RUnlock()
+	return m.llmUsageOn
+}
+
+// SetLLMUsageEnabled persists and applies the usage-ledger toggle.
+func (m *Manager) SetLLMUsageEnabled(on bool) error {
+	if err := m.pg.SetBool(settingLLMUsageEnabled, on); err != nil {
+		return err
+	}
+	m.mu.Lock()
+	m.llmUsageOn = on
+	m.mu.Unlock()
+	return nil
 }
 
 // SetLLMRecordEnabled persists and applies the LLM-record toggle. Effective at

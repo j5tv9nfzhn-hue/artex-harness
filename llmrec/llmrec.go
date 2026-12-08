@@ -71,18 +71,24 @@ type Recorder struct {
 	// CompletionRequest 上,故 Recorder 需在此单独带一份,序列化时写进录制。
 	thinkingType    string
 	reasoningEffort string
-	enabled         func() bool // reports whether recording is currently on; nil = always record
+	enabled         func() bool // reports whether body recording is currently on; nil = always record
+	usageEnabled    func() bool // reports whether the usage ledger is recording; nil = always meter
 }
 
 // Wrap returns a Provider that records calls to pg when enabled() reports true.
 // profName is the LLM profile name (e.g. "default"); may be empty. thinkingType /
 // reasoningEffort are the config-level thinking params actually sent to the API
 // (empty = not sent). A nil enabled predicate records unconditionally.
-func Wrap(inner agentsdk.Provider, pg *db.DB, model, profName, thinkingType, reasoningEffort string, enabled func() bool) *Recorder {
-	return &Recorder{
+func Wrap(inner agentsdk.Provider, pg *db.DB, model, profName, thinkingType, reasoningEffort string, enabled func() bool, usageEnabled ...func() bool) *Recorder {
+	r := &Recorder{
 		inner: inner, pg: pg, model: model, prof: profName,
 		thinkingType: thinkingType, reasoningEffort: reasoningEffort, enabled: enabled,
 	}
+	// Optional usage-ledger gate (会话日志「暂停记录」): nil/absent = always meter.
+	for _, f := range usageEnabled {
+		r.usageEnabled = f
+	}
+	return r
 }
 
 // parseSession extracts task id and worker role from session strings like
@@ -267,6 +273,9 @@ func thinkingText(msg agentsdk.Message) string {
 func (r *Recorder) recordUsage(taskID string, expID int64, worker string, usage agentsdk.Usage, latencyMs int, status string) {
 	if r.pg == nil {
 		return
+	}
+	if r.usageEnabled != nil && !r.usageEnabled() {
+		return // operator paused the usage ledger (会话日志「暂停记录」)
 	}
 	if r.model == "" && usage.InputTokens == 0 && usage.OutputTokens == 0 &&
 		usage.CacheReadTokens == 0 && usage.CacheWriteTokens == 0 {

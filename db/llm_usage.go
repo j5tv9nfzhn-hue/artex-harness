@@ -16,16 +16,16 @@ type LLMUsage struct {
 	ID            int64     `json:"id,omitempty"`
 	Ts            time.Time `json:"ts"`
 	TaskID        string    `json:"task_id"`        // task registry id (matches llm_records.task_id)
-	ExplorationID int64  `json:"exploration_id"` // exploration id parsed from the session (0 = unknown/non-task)
-	Worker        string `json:"worker"`         // agent lane: worker / planner / mainagent / goals
-	Model         string `json:"model"`
-	ProfileName   string `json:"profile_name"`
-	LatencyMs     int    `json:"latency_ms"`
-	InputTokens   int    `json:"input_tokens"`
-	OutputTokens  int    `json:"output_tokens"`
-	CacheRead     int    `json:"cache_read"`
-	CacheWrite    int    `json:"cache_write"`
-	Status        string `json:"status"` // ok | error
+	ExplorationID int64     `json:"exploration_id"` // exploration id parsed from the session (0 = unknown/non-task)
+	Worker        string    `json:"worker"`         // agent lane: worker / planner / mainagent / goals
+	Model         string    `json:"model"`
+	ProfileName   string    `json:"profile_name"`
+	LatencyMs     int       `json:"latency_ms"`
+	InputTokens   int       `json:"input_tokens"`
+	OutputTokens  int       `json:"output_tokens"`
+	CacheRead     int       `json:"cache_read"`
+	CacheWrite    int       `json:"cache_write"`
+	Status        string    `json:"status"` // ok | error
 }
 
 const llmUsageSchema = `
@@ -76,6 +76,17 @@ FROM llm_usage ORDER BY id DESC LIMIT $1`, limit)
 		out = append(out, u)
 	}
 	return out, rows.Err()
+}
+
+// ClearLLMUsage deletes every metering row (会话日志「清空记录」). Returns the
+// number of rows removed. Archived-task aggregates are snapshots in
+// task_archives and are NOT touched (they are historical frozen totals).
+func (d *DB) ClearLLMUsage() (int64, error) {
+	res, err := d.Exec(`DELETE FROM llm_usage`)
+	if err != nil {
+		return 0, err
+	}
+	return res.RowsAffected()
 }
 
 // EnsureLLMUsageTable creates the llm_usage metering table if it does not exist.

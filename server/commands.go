@@ -88,6 +88,20 @@ func (s *Server) pgListLLMUsage(w http.ResponseWriter, r *http.Request) {
 // always-on llm_usage metering ledger. Accurate even with per-agent model bindings,
 // pool rotation/failover, and interrupted runs (every call is metered on success or
 // error). No recording toggle required.
+
+// pgClearLLMUsage deletes the whole metering ledger (会话日志「清空记录」).
+// Deliberately separate from the pause toggle: pausing stops new rows,
+// clearing removes what is already there. Driver writes after a clear
+// start a fresh ledger from the next call.
+func (s *Server) pgClearLLMUsage(w http.ResponseWriter, r *http.Request) {
+	n, err := s.m.PG().ClearLLMUsage()
+	if err != nil {
+		writeErr(w, 500, err.Error())
+		return
+	}
+	writeJSON(w, 200, map[string]any{"deleted": n})
+}
+
 func (s *Server) pgTokenByModel(w http.ResponseWriter, r *http.Request) {
 	id := strings.TrimSpace(r.URL.Query().Get("task"))
 	if id == "" {
