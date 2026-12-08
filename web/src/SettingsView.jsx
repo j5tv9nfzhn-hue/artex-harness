@@ -678,7 +678,7 @@ export default function SettingsView({ open, onOpenChange, initialSection, appea
                   {runSettings?.llm_usage_enabled === false ? <Badge size="1" variant="soft" color="amber">已暂停记录</Badge> : null}
                   <Box style={{ marginLeft: "auto" }} />
                   <Select.Root value={logStatusFilter} onValueChange={setLogStatusFilter} aria-label="状态过滤">
-                    <Select.Trigger placeholder="状态"><Text size="1">{logStatusFilter === "all" ? "全部状态" : logStatusFilter === "ok" ? "成功" : "失败"}</Text></Select.Trigger>
+                    <Select.Trigger placeholder="状态" style={{ width: 130, flex: "none" }}><Text size="1">{logStatusFilter === "all" ? "全部状态" : logStatusFilter === "ok" ? "成功" : "失败"}</Text></Select.Trigger>
                     <Select.Content>
                       <Select.Item value="all">全部状态</Select.Item>
                       <Select.Item value="ok">成功</Select.Item>
@@ -858,7 +858,7 @@ export default function SettingsView({ open, onOpenChange, initialSection, appea
                         </Text>
                       </Box>
                       <Select.Root value={runSettings.subagent_opening_mode || "auto"} onValueChange={(v) => saveOpeningMode(v)} aria-label="开局子代理策略">
-                        <Select.Trigger placeholder="策略">
+                        <Select.Trigger placeholder="策略" style={{ width: 180, flex: "none" }}>
                           <Text size="1">{{ auto: "自主派发", confirm: "开局确认", off: "不主动派发" }[runSettings.subagent_opening_mode || "auto"]}</Text>
                         </Select.Trigger>
                         <Select.Content>
