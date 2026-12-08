@@ -279,6 +279,11 @@ func (h *HarnessAgent) Run(ctx context.Context, req HarnessRunRequest) (string, 
 	}
 	runCfg.ApplyModelDefaults(&opts)
 	TuneHarnessCompaction(opts.Compaction)
+	// 任务级持久 TodoStore（键 = harness 会话 id，与 transcript 同名）：
+	// 跨轮保留同一份计划；WithTodos 只在 nil 时建新 store。
+	if req.Store != nil {
+		opts.Todos = TodoStoreFor(fmt.Sprintf("exp%d-harness", req.Store.ID()))
+	}
 	runCfg.WithTodos(&opts)
 	if h.compactHook != nil && opts.Compaction != nil {
 		cfg := *opts.Compaction

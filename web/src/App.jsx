@@ -16,6 +16,7 @@ import Palette from "./Palette.jsx";
 import { CheckCircle2, ChevronRight, CircleDot, Copy, Globe, Menu, Plus, Search, ShieldAlert, ShieldCheck, Square, Users, Wrench } from "lucide-react";
 import Sidebar from "./Sidebar.jsx";
 import Composer from "./Composer.jsx";
+import TodoStrip from "./TodoStrip.jsx";
 import ThinkingBlock from "./ThinkingBlock.jsx";
 const SettingsView = lazy(() => import("./SettingsView.jsx"));
 const Findings = lazy(() => import("./Findings.jsx"));
@@ -627,6 +628,7 @@ function Console({ theme, onLogout }) {
               回到底部 ↓
             </motion.button>
           ) : null}
+          <TodoStrip convId={convId} generating={conversationRunning} />
           <Composer key={convId ? `conv:${convId}` : "draft"} convId={convId}
                     conversation={currentConversation} archived={!!currentConversation?.archived}
                     profiles={profiles} profilesLoading={modelsLoading} profilesError={modelsError} onReloadModels={reloadModels}

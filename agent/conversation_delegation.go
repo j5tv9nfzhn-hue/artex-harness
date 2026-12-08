@@ -268,6 +268,16 @@ func (d *conversationDelegation) finish(reg *delegation.Registry, id string, res
 	}
 }
 
+// todoSpec is the code-appended TodoWrite discipline for conversational
+// agents (durable across DB-prompt edits, like convSubagentSpec): plan
+// multi-step work as a visible list and keep its statuses honest in
+// real time — the UI renders exactly this store above the composer.
+func todoSpec() string {
+	return "\n\n**待办列表（TodoWrite）**：多步任务（3 步以上）动手前先用 TodoWrite 列出全部步骤；" +
+		"开始一步前把该项标 in_progress，做完立刻标 completed，不要攒到最后批量勾完；计划变化就同步增删改条目。" +
+		"派子代理时在对应条目上体现（派发标 in_progress、回执落地后标 completed），列表要实时等于真实进度。"
+}
+
 // convSubagentSpec explains the Agent capability in the conversation system
 // prompt. It is appended only when the tool is actually wired.
 func convSubagentSpec() string {

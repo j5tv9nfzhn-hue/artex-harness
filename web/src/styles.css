@@ -951,6 +951,34 @@ a { color: var(--c-link); }
   flex: none;
   min-width: 0;
 }
+
+/* ── todo progress strip ───────────────────────────────────────────────────
+ * 待办进度条：贴在输入框正上方，与输入卡同宽居中；无待办时组件不渲染。
+ * 展开列表最高 180px 内滚，不把对话区顶没。 */
+.todo-seat { padding: 8px 24px 0; background: var(--c-canvas); flex: none; min-width: 0; }
+.todo-strip {
+  max-width: var(--w-content); margin: 0 auto;
+  border: 1px solid var(--c-border-1); border-radius: var(--r-row);
+  background: var(--c-surface-1); padding: 5px 10px;
+}
+.todo-head {
+  display: flex; align-items: center; gap: 8px; width: 100%;
+  border: 0; background: transparent; padding: 0;
+  font: inherit; font-size: 12px; color: var(--c-ink-2); cursor: pointer;
+}
+.todo-head__title { flex: none; font-weight: 600; color: var(--c-ink); white-space: nowrap; }
+.todo-bar { flex: none; width: 72px; height: 4px; border-radius: var(--r-pill); background: var(--c-border-1); overflow: hidden; display: inline-block; }
+.todo-bar > i { display: block; height: 100%; border-radius: var(--r-pill); background: var(--c-status-ok); transition: width var(--d-surface) var(--e-standard); }
+.todo-head__current { flex: 1; min-width: 0; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; text-align: left; color: var(--c-ink-3); }
+.todo-head__chev { flex: none; color: var(--c-ink-3); transition: transform var(--d-feedback); }
+.todo-list { list-style: none; margin: 4px 0 0; padding: 4px 0 0; border-top: 0.5px solid var(--c-divider); max-height: 180px; overflow-y: auto; }
+.todo-item { display: flex; align-items: flex-start; gap: 7px; padding: 2.5px 2px; font-size: 12px; line-height: 1.5; color: var(--c-ink-2); }
+.todo-item__icon { flex: none; margin-top: 2px; color: var(--c-ink-4); }
+.todo-item__icon--active { color: var(--c-accent); }
+.todo-item__icon--done { color: var(--c-status-ok); }
+.todo-item--in_progress { color: var(--c-ink); font-weight: 500; }
+.todo-item--completed .todo-item__text { color: var(--c-ink-4); text-decoration: line-through; }
+.todo-item__text { min-width: 0; overflow-wrap: anywhere; }
 .composer {
   width: 100%;
   max-width: var(--w-content);

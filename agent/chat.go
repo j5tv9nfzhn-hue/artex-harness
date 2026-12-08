@@ -195,6 +195,7 @@ func (c *ChatAgent) ChatStream(ctx context.Context, agentKey, sessionID, message
 	defer cleanup()
 
 	sysBody := chatSystem(agentKey, c.workDir, sessionWorkDir)
+	sysBody += todoSpec()
 	if subagents {
 		sysBody += convSubagentSpec()
 	}
@@ -222,6 +223,9 @@ func (c *ChatAgent) ChatStream(ctx context.Context, agentKey, sessionID, message
 	}
 	runCfg.ApplyModelDefaults(&opts)
 	TuneHarnessCompaction(opts.Compaction)
+	// 会话级持久 TodoStore：跨轮保留同一份计划（原来每轮新建、轮间清零，
+	// 进度条无从展示）。WithTodos 只在 nil 时建新 store，故此处先行注入。
+	opts.Todos = TodoStoreFor(sessionID)
 	runCfg.WithTodos(&opts)
 	if c.guard != nil {
 		opts.Hooks = c.guard.Hooks()

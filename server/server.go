@@ -917,6 +917,7 @@ func (s *Server) Handler() http.Handler {
 	mux.HandleFunc("GET /api/harness/file/{id}", s.harnessFileRead)
 	mux.HandleFunc("GET /api/harness/diff/{id}", s.harnessDiff)
 	mux.HandleFunc("GET /api/harness/budget/{id}", s.harnessBudget)
+	mux.HandleFunc("GET /api/tasks/{id}/todos", s.taskTodos)
 	mux.HandleFunc("GET /api/harness/workers/{id}", s.harnessWorkers)
 	mux.HandleFunc("GET /api/harness/subagent/{agent}", s.harnessSubagentDetail)
 	// 委派 API（Sprint 3）：后台委派的权威状态、结果与停止。
@@ -991,6 +992,7 @@ func (s *Server) Handler() http.Handler {
 	mux.HandleFunc("POST /api/conversations/{id}/exec", s.conversationExec)
 	mux.HandleFunc("GET /api/conversations/{id}/search", s.conversationSearch)
 	mux.HandleFunc("GET /api/conversations/{id}/budget", s.conversationBudget)
+	mux.HandleFunc("GET /api/conversations/{id}/todos", s.conversationTodos)
 	mux.HandleFunc("GET /api/conversations/{id}/trajectory", s.conversationTrajectory)
 	mux.HandleFunc("GET /api/conversations/{id}/replay", s.conversationReplay)
 	mux.HandleFunc("GET /api/conversations/{id}/checkpoints", s.conversationCheckpoints)
