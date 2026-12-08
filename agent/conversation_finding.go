@@ -69,3 +69,30 @@ func conversationFindingTool(agentKey string, convID int64, report func(context.
 		},
 	})
 }
+
+// conversationListFindingsTool is the conversation-surface list_findings: the
+// domain variant reads the exploration graph (nil store in chat -> always an
+// error, which sent models into retry loops trying legacy tools). This one
+// reads the conversation's standalone findings directly.
+func conversationListFindingsTool(convID int64, list func(context.Context, int64) ([]*db.DBFinding, error)) actool.CoreTool {
+	return readTool("list_findings",
+		"列出本对话已登记的确认漏洞（仅本对话；上报前先查避免重复登记）。",
+		obj(map[string]any{}),
+		func(ctx context.Context, _ json.RawMessage) (actool.Result, error) {
+			if list == nil {
+				return actool.Errorf("漏洞列表不可用"), nil
+			}
+			fs, err := list(ctx, convID)
+			if err != nil {
+				return actool.Errorf("查询漏洞失败："+err.Error()), nil
+			}
+			out := make([]map[string]any, 0, len(fs))
+			for _, f := range fs {
+				out = append(out, map[string]any{
+					"finding_id": f.ID, "vulnclass": f.VulnClass, "name": f.Name,
+					"severity": f.Severity, "summary": firstLine(f.Summary, 120), "status": f.Status,
+				})
+			}
+			return jsonResult(out)
+		})
+}

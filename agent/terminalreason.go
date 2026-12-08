@@ -57,18 +57,19 @@ func terminalText(ctx context.Context, term *harness.Terminal, tr *runTrace) (st
 
 	var sum string
 	if aborted {
-		_, short, _, ok := AbortReason(ctx)
-		if !ok {
-			short = "未能取得取消原因"
+		code, short, _, ok := AbortReason(ctx)
+		if ok && code == "chat_stopped_by_user" {
+			// 用户主动停止：居中分界提示只说这一句，详情留在 detail 里。
+			sum = "用户暂停了对话"
+		} else {
+			if !ok {
+				short = "未能取得取消原因"
+			}
+			sum = "运行已中断：" + short
 		}
-		stage := "执行过程中"
-		switch reason {
-		case harness.ReasonAbortedStreaming:
-			stage = "模型输出阶段"
-		case harness.ReasonAbortedTools:
-			stage = "工具执行阶段"
-		}
-		sum = "（运行被中断：" + short + "；停在" + stage + progressSuffix(term, tr) + "，未完成）"
+	} else if term.Err != nil {
+		// 调用失败：摘要行动态带上底层错误（截断防刷屏），全文在 detail。
+		sum = "调用失败：" + firstLine(term.Err.Error(), 90)
 	} else if reason == harness.ReasonMaxTurns || reason == harness.ReasonTimeout {
 		sum = "（达到运行预算上限(" + string(reason) + ")，已收尾写回事实" + progressSuffix(term, tr) + "；本次无文字总结）"
 	} else {

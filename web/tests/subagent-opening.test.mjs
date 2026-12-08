@@ -12,6 +12,7 @@ test("casual chat and bare questions do not match", () => {
   assert.equal(looksLikeTaskIntent("明天测试一下这个新功能有没有问题"), false);
   assert.equal(looksLikeTaskIntent("你好，今天天气怎么样"), false);
   assert.equal(looksLikeTaskIntent("扫描这个文件有什么内容"), false);
+  assert.equal(looksLikeTaskIntent("测试一下这个接口返回是否正常"), false);
   assert.equal(looksLikeTaskIntent(""), false);
   assert.equal(looksLikeTaskIntent(null), false);
   assert.equal(looksLikeTaskIntent(undefined), false);

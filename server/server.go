@@ -446,6 +446,7 @@ func (s *Server) applyLLM(cfg agent.Config) error {
 	s.chatAgent.SetNoaEnabled(s.m.NoaCompactionEnabled) // 实验功能:noa 上下文压缩(每 run 读)
 	s.chatAgent.SetDelegationNotifier(s.notifyConversationDelegation)
 	s.chatAgent.SetFindingReporter(s.recordConversationFinding)
+	s.chatAgent.SetFindingLister(s.listConversationFindings)
 	s.chatAgent.SetMaxSubagents(s.m.SubagentMax)
 	s.llmProv = prov
 	s.llmCfg = cfg
@@ -543,6 +544,7 @@ func (s *Server) chatAgentForConversation(c *db.Conversation) *agent.ChatAgent {
 	ca.SetNoaEnabled(s.m.NoaCompactionEnabled)
 	ca.SetDelegationNotifier(s.notifyConversationDelegation)
 	ca.SetFindingReporter(s.recordConversationFinding)
+	ca.SetFindingLister(s.listConversationFindings)
 	ca.SetMaxSubagents(s.m.SubagentMax)
 	return ca
 }
@@ -652,6 +654,7 @@ func (s *Server) chatAgentForProfile(id int64) *agent.ChatAgent {
 	ca.SetNoaEnabled(s.m.NoaCompactionEnabled) // 实验功能:noa 上下文压缩(每 run 读)
 	ca.SetDelegationNotifier(s.notifyConversationDelegation)
 	ca.SetFindingReporter(s.recordConversationFinding)
+	ca.SetFindingLister(s.listConversationFindings)
 	ca.SetMaxSubagents(s.m.SubagentMax)
 	s.profMu.Lock()
 	if ex := s.profChatAgents[id]; ex != nil { // lost the race → keep the winner

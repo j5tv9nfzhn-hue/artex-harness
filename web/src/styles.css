@@ -1473,6 +1473,11 @@ button.chip:hover:not(:disabled) { background: var(--c-hover-plate); color: var(
 
 /* Thinking: a quiet folded block; expanded text keeps the old muted style. */
 .thinking-block { border-left: 2px solid var(--c-border-2); }
+/* 终态通知分界行：左右横线 + 居中单行文字（用户暂停/调用失败等） */
+.notice-divider { display: flex; align-items: center; gap: 12px; margin: 14px 4px; color: var(--c-ink-3); font-size: 11px; }
+.notice-divider__line { flex: 1; border-top: 0.5px solid var(--c-divider); }
+.notice-divider__text { flex: none; max-width: 72%; white-space: nowrap; overflow: hidden; text-overflow: ellipsis; }
+.notice-divider__text.is-error { color: var(--c-status-bad); }
 .thinking-head {
   display: flex; align-items: center; gap: 6px; width: 100%;
   padding: 2px 6px; border: 0; background: transparent; cursor: pointer; text-align: left;

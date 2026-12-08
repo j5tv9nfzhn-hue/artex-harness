@@ -44,6 +44,9 @@ type ChatAgent struct {
 	// findingReporter writes a standalone finding for this conversation. nil =
 	// report_finding is not exposed.
 	findingReporter func(context.Context, db.RecordFindingInput) (int64, error)
+	// findingLister lists this conversation's standalone findings for the
+	// conversation-surface list_findings tool. nil = tool not offered.
+	findingLister func(context.Context, int64) ([]*db.DBFinding, error)
 	// maxSubagents caps simultaneously running delegations (nil/0 = unlimited).
 	maxSubagents func() int
 }
@@ -54,6 +57,11 @@ func (c *ChatAgent) SetMaxSubagents(fn func() int) { c.maxSubagents = fn }
 // SetFindingReporter enables the conversation report_finding tool.
 func (c *ChatAgent) SetFindingReporter(fn func(context.Context, db.RecordFindingInput) (int64, error)) {
 	c.findingReporter = fn
+}
+
+// SetFindingLister wires the conversation-surface list_findings backing query.
+func (c *ChatAgent) SetFindingLister(fn func(context.Context, int64) ([]*db.DBFinding, error)) {
+	c.findingLister = fn
 }
 
 // SetDelegationNotifier enables the conversation Agent tool and wires its
@@ -168,6 +176,10 @@ var conversationExcludedTools = map[string]bool{
 	"set_goals":       true,
 	"set_constraints": true,
 	"record_fact":     true,
+	// list_findings 的域版依赖探索存储（对话恒报错→模型反复试错）：过滤后由
+	// conversationListFindingsTool 补对话面版本。add_task_scope 需要任务行。
+	"list_findings":  true,
+	"add_task_scope": true,
 }
 
 func filterConversationTools(tools []actool.CoreTool) []actool.CoreTool {
@@ -230,6 +242,11 @@ func (c *ChatAgent) ChatStream(ctx context.Context, agentKey, sessionID, message
 	// 探索行，首轮就会被模型误调并把空图灌进上下文（2026-12-08 用户反馈，
 	// 随旧双图一并删除）。任务侧 HarnessAgent 不受此过滤影响。
 	tools = filterConversationTools(tools)
+	// 对话面 list_findings 在过滤之后追加：域版（探索图、必报错）已被滤掉，
+	// 这里补的是读本对话独立发现的可用版本。
+	if c.findingLister != nil {
+		tools = append(tools, conversationListFindingsTool(conversationIDFromSession(sessionID), c.findingLister))
+	}
 
 	sysBody := chatSystem(agentKey, c.workDir, sessionWorkDir)
 	sysBody += todoSpec()

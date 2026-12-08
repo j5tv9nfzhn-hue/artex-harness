@@ -148,6 +148,24 @@ func (d *DB) ListFindings(limit int) ([]*DBFinding, error) {
 	return scanFindings(rows)
 }
 
+// ListConversationFindings returns one conversation's standalone findings,
+// newest first. Powers the chat agent's list_findings tool (the exploration
+// variant needs a task store conversations don't have).
+func (d *DB) ListConversationFindings(convID int64) ([]*DBFinding, error) {
+	rows, err := d.Query(`
+		SELECT `+findingSelectCols+`
+		FROM findings f
+		LEFT JOIN tasks t ON f.task_id = t.id
+		WHERE f.conversation_id = $1
+		ORDER BY f.created_at DESC
+		LIMIT 200`, convID)
+	if err != nil {
+		return nil, err
+	}
+	defer rows.Close()
+	return scanFindings(rows)
+}
+
 // RecordStandaloneFinding records a confirmed finding reported by a
 // conversation's Agent. There is no task or exploration graph behind the
 // conversation, so task_id/node_id stay NULL; conversation_id preserves

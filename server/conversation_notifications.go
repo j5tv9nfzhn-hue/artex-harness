@@ -16,6 +16,11 @@ import (
 	"github.com/Autumn-27/artex/db"
 )
 
+// listConversationFindings backs the chat agent's list_findings tool.
+func (s *Server) listConversationFindings(_ context.Context, convID int64) ([]*db.DBFinding, error) {
+	return s.m.pg.ListConversationFindings(convID)
+}
+
 // recordConversationFinding stores a standalone finding (no task/exploration).
 func (s *Server) recordConversationFinding(ctx context.Context, in db.RecordFindingInput) (int64, error) {
 	return s.m.pg.RecordStandaloneFinding(ctx, in)

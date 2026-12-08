@@ -89,7 +89,8 @@ func TestTerminalTextDirectContextCancellationKeepsCause(t *testing.T) {
 	ctx, cancel := context.WithCancelCause(context.Background())
 	cancel(AbortChatStoppedByUser)
 	summary, detail := terminalText(ctx, &harness.Terminal{Err: context.Canceled}, &runTrace{startedAt: time.Now()})
-	if !strings.Contains(summary, "用户停止") || !strings.Contains(detail, "chat_stopped_by_user") {
+	// 用户主动停止走居中分界文案「用户暂停了对话」；原因码留在 detail 里。
+	if summary != "用户暂停了对话" || !strings.Contains(detail, "chat_stopped_by_user") {
 		t.Fatalf("direct context cancellation lost cause: %q\n%s", summary, detail)
 	}
 	if !strings.Contains(detail, "context_canceled") {
@@ -133,7 +134,8 @@ func TestTerminalTextNonAbortReasons(t *testing.T) {
 	summary, detail := terminalText(context.Background(), &harness.Terminal{
 		Reason: harness.ReasonModelError, Err: errors.New("429 rate limited"),
 	}, trace)
-	if !strings.Contains(summary, "model_error") || !strings.Contains(detail, "429 rate limited") {
+	// 调用失败摘要行动态带底层错误；终态标签仍在 detail 里。
+	if !strings.Contains(summary, "调用失败") || !strings.Contains(summary, "429") || !strings.Contains(detail, "model_error") || !strings.Contains(detail, "429 rate limited") {
 		t.Fatalf("model_error detail incomplete: %q\n%s", summary, detail)
 	}
 }

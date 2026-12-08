@@ -281,7 +281,7 @@ func todoSpec() string {
 // openingAllowSpec reinforces dispatch for the turn where the user explicitly
 // allowed opening dispatch (confirm-mode popup). Appended only on allow.
 func openingAllowSpec() string {
-	return "\n\n**开局派发已获用户允许**：本轮即按独立路线并行派发子代理（后台运行），不要先独自做完整侦察再考虑。"
+	return "\n\n**开局派发**：本轮第一时间按独立面切分派发子代理（后台运行，同一回复发出多个），同时你自己继续做未被子代理覆盖的另一面——派发是加人手，不是移交：不要派完就停下等待，也不要先独自做完整侦察再考虑派发。回执回来后汇合证据、更新待办、决定下一批。"
 }
 
 // convSubagentSpec explains the Agent capability in the conversation system
@@ -291,5 +291,5 @@ func convSubagentSpec() string {
 		"（agent_type：`general` 通用执行、`explore` 只读侦察、`verify` 验证），不要在主对话里逐个慢跑——" +
 		"同一回复可发出多个 Agent 调用并行派发，子代理在隔离上下文里跑、只回最终答案。" +
 		"派发默认后台运行（不传 run_in_background 即后台）：立即返回委派 id 不阻塞当前轮次；仅当下一步马上依赖其结果时才传 false 前台等待。判据（粗略即可）：预估自己做需要 5 次以上工具调用、跨多个目标/接口并行、或产生大量原始输出（扫描/枚举）→派发；顺手查一个值、跑一条命令的单步→自己做。派发 prompt 必须自包含：目标、授权范围、已确认的事实、期望回执（结论+证据+未完）。" +
-		"后台子代理完成时会以 <task-notification> 通知你：读通知结论、需要时打开 output-file 看全文、把结论落地后**继续推进原任务或派下一批**，不要只汇报通知就停下（目标确已达成或路线穷尽时除外）。不要用 sleep 或轮询等待子代理进度，也不要重复它正在做的那块工作。子代理不能再派子代理。"
+		"后台子代理完成时会以 <task-notification> 通知你：读通知结论、需要时打开 output-file 看全文、把结论落地后**继续推进原任务或派下一批**，不要只汇报通知就停下（目标确已达成或路线穷尽时除外）。不要用 sleep 或轮询等待子代理进度，也不要重复它正在做的那块工作。子代理不能再派子代理。对话没有探索图：不要调用 graph_overview/add_intent/record_fact/list_facts 等任务工具（未提供，调用只会失败）。"
 }

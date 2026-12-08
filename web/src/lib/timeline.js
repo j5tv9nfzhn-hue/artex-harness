@@ -59,8 +59,14 @@ export function applyActivity(rows, a) {
   const callId = a.tool_use_id || key;
   const body = a.detail && String(a.detail).trim() ? a.detail : (a.summary || "");
   switch (a.kind) {
-    case "text": case "result": case "user": case "thinking":
+    case "text": case "result": case "user": case "thinking": {
+      // 终态通知（用户暂停/运行中断/调用失败/达上限）渲染为居中分界行：
+      // 只取摘要首行（含动态错误内容），完整诊断留在 detail 里可展开看。
+      if (a.kind === "result" && /^(用户暂停了对话|运行已中断|调用失败|已达运行上限)/.test(a.summary || "")) {
+        return [...rows, { type: "msg", key, role: "notice", text: (a.summary || "").split("\n")[0], isError: !!a.is_error }];
+      }
       return [...rows, { type: "msg", key, role: a.kind === "user" ? "user" : a.kind === "thinking" ? "thinking" : "assistant", text: body, isError: !!a.is_error }];
+    }
     case "tool_use": return [...rows, { type: "tool", key, callId, name: a.tool || "工具", args: body, done: false }];
     case "tool_result": {
       const i = lastIndex(rows, r => r.type === "tool" && r.callId === callId);

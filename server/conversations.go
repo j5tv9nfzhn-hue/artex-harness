@@ -791,6 +791,12 @@ func (s *Server) runConversationTurn(ctx context.Context, cancel context.CancelC
 			ctx = agent.WithSubagentOpening(ctx, false)
 		case hasFlag:
 			ctx = agent.WithSubagentOpening(ctx, flag)
+		case s.m != nil && s.m.SubagentOpeningMode() == "auto":
+			// 首轮自动强化：对话的第一条用户消息即按开局派发处理（spec 注入，
+			// 工具面不变，模型仍按判据决定是否真派）。判定成本：数一次 user 行。
+			if n, err := s.m.pg.ConvUserActivityCount(c.ID); err == nil && n <= 1 {
+				ctx = agent.WithSubagentOpening(ctx, true)
+			}
 		}
 	}
 	// Only the first turn executes a historical retest. Follow-up conversation

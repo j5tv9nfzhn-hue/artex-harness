@@ -700,6 +700,16 @@ function Row({ row, thinkingOpen = true }) {
 
   if (row.role === "thinking") return <ThinkingBlock text={row.text} defaultOpen={thinkingOpen} />;
 
+  if (row.role === "notice")
+    return (
+      <motion.div initial={{ opacity: 0 }} animate={{ opacity: 1 }} transition={{ duration: 0.16 }}
+                  className="notice-divider" role="status">
+        <span className="notice-divider__line" aria-hidden="true" />
+        <span className={"notice-divider__text" + (row.isError ? " is-error" : "")}>{row.text}</span>
+        <span className="notice-divider__line" aria-hidden="true" />
+      </motion.div>
+    );
+
   if (row.type === "tool") return <ToolCall row={row} />;
 
   if (row.role === "user" && String(row.text || "").trimStart().startsWith("<task-notification>")) {

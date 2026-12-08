@@ -365,6 +365,14 @@ func (d *DB) ConvActivityDetail(convID, id int64) (string, error) {
 	return s.String, err
 }
 
+// ConvUserActivityCount counts human (kind='user') activities in a
+// conversation — used to detect the first turn for opening-dispatch policy.
+func (d *DB) ConvUserActivityCount(convID int64) (int, error) {
+	var n int
+	err := d.QueryRow(`SELECT count(*) FROM conversation_activities WHERE conversation_id=$1 AND kind='user'`, convID).Scan(&n)
+	return n, err
+}
+
 // UnansweredTurn is one conversation whose latest human message never got a
 // terminal result step — the signature of a process crash/kill mid-turn (a
 // graceful drain lets the turn finish and write its result row). HasSteps

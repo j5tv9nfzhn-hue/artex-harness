@@ -6,7 +6,7 @@
  * testing ("明天测试一下这个功能") rarely has both.
  */
 const TASK_VERB = /(扫描|渗透|侦察|枚举|爆破|入侵|利用|漏洞挖掘|安全测试|安全评估|红队|钓鱼|提权|横向移动)/;
-const TARGET = /(https?:\/\/|\b\d{1,3}(?:\.\d{1,3}){3}\b|\b(?:[a-zA-Z0-9-]+\.)+(?:com|cn|net|org|io|local|internal|test|corp)\b|目标|站点|网站|域名|主机|端口|接口|应用|系统)/i;
+const TARGET = /(https?:\/\/|\b\d{1,3}(?:\.\d{1,3}){3}\b|\b(?:[a-zA-Z0-9-]+\.)+(?:com|cn|net|org|io|local|internal|test|corp)\b|目标|站点|网站|域名|主机|端口)/i;
 
 export function looksLikeTaskIntent(text) {
   if (!text || typeof text !== "string") return false;
