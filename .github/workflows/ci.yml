@@ -423,6 +423,12 @@ jobs:
     permissions:
       contents: write
     steps:
+      # release-notes.md 模板在仓库里、本 job 无 checkout 时 sed 找不到文件
+      # （2026-12-08 v0.2.0 实测失败）。浅检出只为取模板，不拉历史。
+      - uses: actions/checkout@v4
+        with:
+          fetch-depth: 1
+
       - name: 取回 ACTION 产物
         uses: actions/download-artifact@v4
         with:
