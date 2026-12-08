@@ -153,6 +153,33 @@ func (c *ChatAgent) Chat(ctx context.Context, agentKey, sessionID, message strin
 // ChatStream is Chat plus an optional partial-text preview callback (see
 // captureRunStream). The preview is not persisted; the transcript still records
 // the finished message once.
+// conversationExcludedTools are the exploration-graph (双图) tools that must
+// never reach a conversational agent: conversations have no task/exploration
+// graph (standalone findings and the asset store are theirs), so these reads
+// can only return empty/wrong content and their writes have no graph to land
+// in. Enforced at the ChatStream boundary regardless of tools-table bindings
+// (a stale DB binding can otherwise inject them via AugmentTools).
+var conversationExcludedTools = map[string]bool{
+	"graph_overview":  true,
+	"list_facts":      true,
+	"node_detail":     true,
+	"expand_digest":   true,
+	"add_hint":        true,
+	"set_goals":       true,
+	"set_constraints": true,
+	"record_fact":     true,
+}
+
+func filterConversationTools(tools []actool.CoreTool) []actool.CoreTool {
+	out := tools[:0:0]
+	for _, t := range tools {
+		if !conversationExcludedTools[t.Name()] {
+			out = append(out, t)
+		}
+	}
+	return out
+}
+
 func (c *ChatAgent) ChatStream(ctx context.Context, agentKey, sessionID, message string, maxTurns int, maxDuration time.Duration, webSearch bool, emit func(db.Activity), onDelta func(kind, text string)) (string, error) {
 	// S4: model/runtime defaults come from ONE place (ModelRunConfig); the
 	// per-request web-search gate is expressed by the config, not by inlining the
@@ -193,6 +220,12 @@ func (c *ChatAgent) ChatStream(ctx context.Context, agentKey, sessionID, message
 	ctx = WithRunInfo(ctx, RunInfo{SessionID: sessionID})
 	tools, def, cleanup := AugmentTools(ctx, agentKey, base)
 	defer cleanup()
+	// 对话没有探索图：双图时代的探索图谱工具（graph_overview/list_facts/
+	// node_detail/expand_digest 及任务专属的 hints/goals/约束/record_fact）
+	// 即使被工具表绑定到该 agent 也绝不进对话工具面——它们读的是不存在的
+	// 探索行，首轮就会被模型误调并把空图灌进上下文（2026-12-08 用户反馈，
+	// 随旧双图一并删除）。任务侧 HarnessAgent 不受此过滤影响。
+	tools = filterConversationTools(tools)
 
 	sysBody := chatSystem(agentKey, c.workDir, sessionWorkDir)
 	sysBody += todoSpec()
