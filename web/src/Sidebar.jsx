@@ -200,6 +200,9 @@ export default function Sidebar({
     estimateSize: (i) => (flat[i].kind === "conv" ? ROW_H : HEAD_H),
     overscan: 12,
     getItemKey: i => flat[i]?.key ?? i,
+    // RO 回调合进动画帧：虚拟行边测边渲染时同步回调会触发
+    // "ResizeObserver loop completed with undelivered notifications"。
+    useAnimationFrameWithResizeObserver: true,
   });
 
   return (

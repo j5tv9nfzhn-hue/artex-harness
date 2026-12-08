@@ -13,6 +13,13 @@
         document.body.appendChild(d);
       }
       window.addEventListener('error',function(e){
+        // Chrome 在布局循环时以 error 事件派发这条已知良性警告（跳过该帧
+        // 通知、下一帧恢复），不是真异常；全屏错误框只会把可恢复的抖动
+        // 放大成白屏。仅记录到控制台，放行真错误。
+        if (e.message && e.message.indexOf('ResizeObserver loop') !== -1) {
+          if (window.console && console.warn) console.warn('[errbox] ignored benign ResizeObserver loop warning');
+          return;
+        }
         show('RUNTIME ERROR: '+(e.message||''), (e.filename||'')+':'+(e.lineno||'')+'\n'+((e.error&&e.error.stack)||''));
       });
       window.addEventListener('unhandledrejection',function(e){

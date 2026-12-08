@@ -177,6 +177,9 @@ function Console({ theme, onLogout }) {
     estimateSize: () => 96,
     overscan: 10,
     getItemKey: (index) => displayRows[index]?.key ?? index,
+    // RO 回调合进动画帧：虚拟行边测边渲染时同步回调会触发
+    // "ResizeObserver loop completed with undelivered notifications"。
+    useAnimationFrameWithResizeObserver: true,
   });
   const [showJump, setShowJump] = useState(false);
   const [stale, setStale] = useState(false);       // 页面跑的是旧包 → 提示刷新

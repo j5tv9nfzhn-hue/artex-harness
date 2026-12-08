@@ -70,6 +70,9 @@ export default function Trajectory({ taskId, convId, onClose, onLocate }) {
     getItemKey: (i) => flat[i]?.key ?? i,
     estimateSize: (i) => flat[i].kind === "head" ? 34 : 30,
     overscan: 16,
+    // RO 回调合进动画帧：虚拟行边测边渲染时同步回调会触发
+    // "ResizeObserver loop completed with undelivered notifications"。
+    useAnimationFrameWithResizeObserver: true,
   });
 
   const minimap = data?.view?.minimap || [];
