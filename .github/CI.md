@@ -32,7 +32,7 @@ go test -json -p 1 ./db ./server ./agent -count=1 -timeout=10m
 `-p 1` 将三个包串行运行，避免重建 schema 互相干扰。测试 JSON 临时输出保存在 `$RUNNER_TEMP/postgres-tests.jsonl`。命令失败直接阻断；成功后还检查以下用例产生 `pass` 事件，防止数据库不可用、库名守卫或 `t.Skip` 导致整个集成门槛被误判通过：
 
 - `db.TestOpenSeed`：建表与种子数据，重复打开幂等性。
-- `server.TestCoreTaskLifecyclePG`：HTTP 创建、列表与删除任务。
+- `server.TestFindingWorkflowReporterBindsBeforeWritingReport`：发现流量绑定与报告写入全链路（ADR-0007 后任务网关已删，此门槛改挂发现工作流）。
 - `server.TestConversationListRunningState`：对话运行状态。
 - `agent.TestCaptureApprovalLifecycle`：假 provider 的审批、执行与结果留痕。
 

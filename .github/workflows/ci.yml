@@ -192,7 +192,7 @@ jobs:
           module = next(line.split()[1] for line in Path("go.mod").read_text().splitlines() if line.startswith("module "))
           required = {
               (module + "/db", "TestOpenSeed"),
-              (module + "/server", "TestCoreTaskLifecyclePG"),
+              (module + "/server", "TestFindingWorkflowReporterBindsBeforeWritingReport"),
               (module + "/server", "TestConversationListRunningState"),
               (module + "/agent", "TestCaptureApprovalLifecycle"),
           }
@@ -204,7 +204,7 @@ jobs:
           missing = required - passed
           if missing:
               raise SystemExit("数据库门槛未执行或被跳过：" + ", ".join(test for _, test in sorted(missing)))
-          print("PostgreSQL 集成测试完成，建表、任务生命周期、对话状态与审批用例均未跳过")
+          print("PostgreSQL 集成测试完成，建表、发现工作流、对话状态与审批用例均未跳过")
           PY
 
       - name: 写入跨 workflow 缓存（Go）
