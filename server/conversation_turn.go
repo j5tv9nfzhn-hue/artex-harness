@@ -2,7 +2,8 @@ package server
 
 // Conversation turns: the conversation is the task, so a chat turn gets the same
 // revision + workspace-snapshot machinery HARNESS tasks use. This is the seam
-// that makes 轨迹 / 检查点 real for conversations instead of a disabled control.
+// that makes 轨迹 / 回放 real for conversations; the same snapshot is the file
+// half of turn rollback (ADR-0011), not an independent checkpoint view.
 
 import (
 	"context"

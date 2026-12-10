@@ -46,6 +46,7 @@ func (s *Server) harnessWorkers(w http.ResponseWriter, r *http.Request) {
 			Result: rec.Result, StartedAt: rec.StartedAt, DurationMS: rec.DurationMS,
 			AgentID: agentID, DelegationID: rec.ID, Background: rec.Background,
 			Live: rec.Live, LiveTool: rec.LiveTool, LiveKind: rec.LiveKind,
+			PendingNotes: reg.PendingNoteCount(rec.ID),
 		})
 	}
 	writeJSON(w, http.StatusOK, map[string]any{"delegations": rows})
@@ -106,6 +107,9 @@ type delegationRow struct {
 	Live     string `json:"live,omitempty"`
 	LiveTool string `json:"live_tool,omitempty"`
 	LiveKind string `json:"live_kind,omitempty"`
+	// PendingNotes counts user inserts queued for this child and not yet
+	// delivered at a tool boundary (0 when nothing is waiting).
+	PendingNotes int `json:"pending_notes,omitempty"`
 }
 
 // maxDiffFileBytes caps a single file read on the conversation workspace

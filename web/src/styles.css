@@ -1385,7 +1385,11 @@ button.chip:hover:not(:disabled) { background: var(--c-hover-plate); color: var(
 .tool-chip .ui-select { min-width: 0; max-width: 100%; }
 .composer-send__busy { animation: sending-pulse 1s var(--e-standard) infinite alternate; }
 @keyframes sending-pulse { from { opacity: .4; } to { opacity: 1; } }
-.user-row { display: flex; justify-content: flex-end; padding-block: 8px; overflow-wrap: anywhere; }
+.user-row { display: flex; flex-direction: column; align-items: flex-end; gap: 2px; padding-block: 8px; overflow-wrap: anywhere; }
+/* 气泡动作（复制/回滚）：气泡右下方一行，悬停或聚焦时出现，不遮挡正文。 */
+.user-row__actions { display: flex; gap: 2px; opacity: 0; transition: opacity .12s; }
+.user-row:hover .user-row__actions, .user-row:focus-within .user-row__actions { opacity: 1; }
+@media (hover: none) { .user-row__actions { opacity: 1; } }
 .user-row > .ui-card { border-color: transparent; border-radius: 12px 12px 4px 12px; padding: 9px 12px; }
 .msg-wrap { min-width: 0; }
 .msg-wrap > .ui-card { background: var(--c-surface-1); }
@@ -1401,38 +1405,50 @@ button.chip:hover:not(:disabled) { background: var(--c-hover-plate); color: var(
 .toolgroup-head > svg { flex: none; }
 .toolgroup-head + div .ui-code { padding: 8px 12px; line-height: 1.65; overflow-wrap: anywhere; }
 
-/* ── tool calls: folded by default ───────────────────────────────────────────
- * Long runs emit dozens of steps. The closed bar stays at 28px; details open on
- * demand. This is a fold, not a truncation — the full input/output is retained. */
+/* ── tool calls: borderless process rows (Codex-Nex `.proc-line`) ────────────
+ * No card box, no rounded surface: a single 30px text row separated by the same
+ * hairline as the thinking lines. Long runs emit dozens of steps; the detail
+ * opens on demand and stays plain text (no inner code cards either). */
 .tool-call-wrap { width: 100%; min-width: 0; }
 .tool-call {
-  border: 1px solid var(--c-border-1);
-  border-radius: var(--r-2);
-  background: var(--c-surface-1);
-  overflow: hidden;
+  border: 0;
+  border-bottom: 0.5px solid var(--c-divider);
+  border-radius: 0;
+  background: transparent;
+  overflow: visible;
 }
-.tool-call--error { border-color: color-mix(in srgb, var(--c-status-bad) 32%, var(--c-border-1)); }
+.tool-call--error { border-color: var(--c-divider); }
 .tool-call__head {
-  display: flex; align-items: center; gap: 6px;
-  width: 100%; min-height: 28px; padding: 3px 8px;
+  display: flex; align-items: center; gap: 7px;
+  width: 100%; min-height: 30px; padding: 5px 0;
   border: 0; background: transparent; text-align: left; cursor: pointer;
+  color: var(--c-ink-3); font: inherit; font-size: 12px;
 }
-.tool-call__head:hover { background: var(--c-hover-plate); }
-.tool-call__chev { flex: none; transition: transform .12s; }
-.tool-call__name { flex: none; }
+.tool-call__head:hover { background: transparent; color: var(--c-ink-2); }
+.tool-call__chev { flex: none; transition: transform .12s; color: var(--c-ink-3); }
+.tool-call__name { flex: none; color: var(--c-ink-2); font-weight: 500; }
 .tool-call__arg, .tool-call__err {
   min-width: 0; overflow: hidden; text-overflow: ellipsis; white-space: nowrap;
 }
-.tool-call__err { color: var(--c-status-bad); }
+.tool-call__err, .tool-call--error .tool-call__name { color: var(--c-status-bad); }
+.tool-call__state { flex: none; display: inline-flex; align-items: center; gap: 5px; font-size: 11px; color: var(--c-ink-3); }
+.tool-call__state.is-error { color: var(--c-status-bad); }
+.tool-call__dot {
+  width: 6px; height: 6px; border-radius: 50%;
+  background: var(--c-status-running, var(--c-accent));
+  animation: think-breathe 1.4s ease-in-out infinite;
+}
 .tool-call__body {
   display: flex; flex-direction: column; gap: 3px;
-  padding: 6px 8px 8px;
-  border-top: 1px solid var(--c-divider);
+  padding: 0 0 9px 18px;
 }
+/* Expanded data is plain text: no code card, no border, no surface. */
 .tool-call__body .ui-code {
-  display: block; padding: 6px 8px; line-height: 1.55;
-  max-height: 160px; overflow: auto;
+  display: block; padding: 0; line-height: 1.55;
+  max-height: 200px; overflow: auto;
   white-space: pre-wrap; overflow-wrap: anywhere;
+  background: transparent; border: 0; border-radius: 0;
+  color: var(--c-ink-2);
 }
 .approval-card { padding: 10px 12px !important; }
 
@@ -1471,20 +1487,44 @@ button.chip:hover:not(:disabled) { background: var(--c-hover-plate); color: var(
 .task-note__summary { min-width: 0; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; flex: 1; }
 .task-note__body { display: block; padding: 6px 8px; white-space: pre-wrap; overflow-wrap: anywhere; }
 
-/* Thinking: a quiet folded block; expanded text keeps the old muted style. */
-.thinking-block { border-left: 2px solid var(--c-border-2); }
+/* Thinking: one process line, no card/border (Codex-Nex live-thinking idiom).
+ * Live = latest streamed line + breathing dot; finished = first line, expands
+ * to plain indented text. */
+.think-line {
+  margin: 0;
+  border-bottom: 0.5px solid var(--c-divider);
+  background: transparent;
+}
+.think-line__head {
+  display: flex; align-items: center; gap: 7px;
+  width: 100%; min-height: 28px; padding: 4px 0;
+  border: 0; background: transparent; text-align: left; cursor: pointer;
+  color: var(--c-ink-3); font: inherit; font-size: 12px;
+}
+.think-line__head:disabled { cursor: default; }
+.think-line__head:hover:not(:disabled) { color: var(--c-ink-2); }
+.think-line__label { flex: none; color: var(--c-ink-3); }
+.think-line__snippet {
+  flex: 1; min-width: 0;
+  overflow: hidden; text-overflow: ellipsis; white-space: nowrap;
+  color: var(--c-ink-3);
+}
+.think-line.is-live .think-line__snippet { color: var(--c-ink-2); }
+.think-line__dot {
+  flex: none; width: 6px; height: 6px; border-radius: 50%;
+  background: var(--c-status-running, var(--c-accent));
+  animation: think-breathe 1.4s ease-in-out infinite;
+}
+@keyframes think-breathe { 0%, 100% { opacity: .25; } 50% { opacity: 1; } }
+.think-line__chev { flex: none; color: var(--c-ink-3); transition: transform .12s; }
+.think-line__chev.is-open { transform: rotate(90deg); }
+.think-line__body { padding: 0 0 8px 13px; color: var(--c-ink-3); font-size: var(--fs-ui); }
+.think-line__body .md p { margin: 4px 0; }
 /* 终态通知分界行：左右横线 + 居中单行文字（用户暂停/调用失败等） */
 .notice-divider { display: flex; align-items: center; gap: 12px; margin: 14px 4px; color: var(--c-ink-3); font-size: 11px; }
 .notice-divider__line { flex: 1; border-top: 0.5px solid var(--c-divider); }
 .notice-divider__text { flex: none; max-width: 72%; white-space: nowrap; overflow: hidden; text-overflow: ellipsis; }
 .notice-divider__text.is-error { color: var(--c-status-bad); }
-.thinking-head {
-  display: flex; align-items: center; gap: 6px; width: 100%;
-  padding: 2px 6px; border: 0; background: transparent; cursor: pointer; text-align: left;
-}
-.thinking-head:hover { color: var(--c-ink-2); }
-.thinking-preview { min-width: 0; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
-.thinking-block .md.thinking { padding-top: 2px; }
 .ghost-btn { border: 1px solid var(--c-border-1); border-radius: var(--r-2); padding: 6px 12px; background: transparent; cursor: pointer; }
 .ghost-btn:hover { background: var(--c-hover-plate); }
 .empty-state {
@@ -1782,3 +1822,175 @@ button.chip:hover:not(:disabled) { background: var(--c-hover-plate); color: var(
 .provider-card__heading .provider-protocol { color: var(--c-ink-3); font-size: 12px; }
 .provider-model-subtitle { display: block; color: var(--c-ink-3); font-size: 11px; margin-top: 3px; }
 @media (max-width: 600px) { .theme-select-option { min-height: 40px; } }
+
+/* ── 标签页系统 ──────────────────────────────────────────────────────────────
+ * 右侧面板的多标签页支持 */
+.tab-bar {
+  border-bottom: 1px solid var(--c-border-1);
+  background: var(--c-canvas);
+  overflow-x: auto;
+  overflow-y: hidden;
+  flex-shrink: 0;
+  scrollbar-width: thin;
+  scrollbar-color: var(--c-border-1) transparent;
+}
+
+.tab-bar::-webkit-scrollbar {
+  height: 4px;
+}
+
+.tab-bar::-webkit-scrollbar-track {
+  background: transparent;
+}
+
+.tab-bar::-webkit-scrollbar-thumb {
+  background: var(--c-border-1);
+  border-radius: 2px;
+}
+
+.tab-content {
+  flex: 1;
+  min-height: 0;
+  overflow-y: auto;
+}
+
+/* 面板组件（根元素 .subpanel）自带一个内部的 .ui-scroll；若 .tab-content 继续
+ * 当滚动容器，内层 flex:1 的滚动区在 auto 高度下永不滚动——明细的贴底/跟随
+ * 全部失效（scrollTop 打在一个不可滚的 div 上）。让这类标签页由组件内部滚动。 */
+.tab-content:has(> .subpanel) {
+  display: flex;
+  flex-direction: column;
+  overflow: hidden;
+}
+.tab-content > .subpanel {
+  flex: 1 1 auto;
+  min-height: 0;
+  border-left: 0;
+}
+
+/* 子代理详情视图样式 */
+.subagent-detail-tool {
+  border: 1px solid var(--c-border-1);
+  border-radius: var(--r-row);
+  padding: 8px;
+  margin-bottom: 8px;
+  background: var(--c-surface-1);
+}
+
+.subagent-detail-tool--error {
+  border-color: var(--c-status-bad);
+  background: var(--c-status-bad-tint);
+}
+
+.subagent-detail-tool__head {
+  display: flex;
+  align-items: center;
+  gap: 6px;
+  width: 100%;
+  padding: 4px 0;
+  background: none;
+  border: none;
+  cursor: pointer;
+  font: inherit;
+  color: inherit;
+  text-align: left;
+}
+
+.subagent-detail-tool__chev {
+  transition: transform var(--d-feedback) var(--e-standard);
+}
+
+.subagent-detail-tool__body {
+  padding: 8px 0 0 0;
+  border-top: 1px solid var(--c-border-1);
+  margin-top: 8px;
+}
+
+/* 标签页按钮样式优化 */
+.tab-button {
+  padding: 0 8px 0 6px;
+  border-radius: 6px;
+  font-size: var(--fs-ui-1);
+  font-weight: 400;
+  min-width: 0;
+  white-space: nowrap;
+  overflow: hidden;
+  text-overflow: ellipsis;
+}
+
+.tab-button[data-active="true"] {
+  font-weight: 500;
+  background: var(--c-hover-plate);
+}
+
+/* 标签页关闭按钮 */
+.tab-close-button {
+  margin-left: 4px;
+  padding: 0;
+  width: 16px;
+  height: 16px;
+  min-width: 16px;
+  min-height: 16px;
+  opacity: 0.6;
+}
+
+.tab-close-button:hover {
+  opacity: 1;
+  background: var(--c-hover-plate);
+}
+
+/* 性能优化：虚拟列表容器 */
+.virtual-list-container {
+  overflow-y: auto;
+  contain: strict;
+  will-change: transform;
+}
+
+.virtual-list-item {
+  position: absolute;
+  width: 100%;
+  will-change: transform, opacity;
+}
+
+/* 标签页过渡动画 */
+.tab-transition-enter {
+  opacity: 0;
+  transform: translateY(4px);
+}
+
+.tab-transition-enter-active {
+  opacity: 1;
+  transform: translateY(0);
+  transition: opacity var(--d-feedback) var(--e-standard),
+              transform var(--d-feedback) var(--e-standard);
+}
+
+.tab-transition-exit {
+  opacity: 1;
+}
+
+.tab-transition-exit-active {
+  opacity: 0;
+  transform: translateY(-4px);
+  transition: opacity var(--d-feedback) var(--e-standard),
+              transform var(--d-feedback) var(--e-standard);
+}
+
+/* 附件（用户气泡与输入区共用视觉）：图片缩略、文件卡片、移除按钮。 */
+.user-atts { display: flex; flex-wrap: wrap; gap: 6px; margin-top: 6px; }
+.user-att { display: inline-flex; align-items: center; gap: 4px; text-decoration: none; color: inherit; }
+.user-att--file { font-size: 12px; border: 1px solid var(--c-border-1); border-radius: 8px; padding: 3px 8px; }
+.user-att__img { max-height: 200px; max-width: 100%; border-radius: 8px; display: block; }
+.composer-atts { display: flex; flex-wrap: wrap; gap: 6px; padding: 8px 10px 0; }
+.composer-att { display: inline-flex; align-items: center; gap: 5px; background: var(--c-surface-2); border: 1px solid var(--c-border-1); border-radius: 8px; padding: 3px 6px; font-size: 12px; max-width: 220px; }
+.composer-att__img { width: 44px; height: 44px; object-fit: cover; border-radius: 5px; }
+.composer-att__name { overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
+.composer-att__x { border: 0; background: none; color: var(--c-text-3); cursor: pointer; display: inline-flex; padding: 2px; }
+
+/* Subagent insert bar: a one-line instruction queued for the child's next
+ * tool boundary. Sits below the scroll area like the main composer, so the
+ * panel never jumps when it appears. */
+.subpanel-insert { display: flex; gap: 6px; align-items: center; padding: 8px 12px; border-top: 1px solid var(--c-divider); background: var(--c-surface-1); }
+.subpanel-insert input { flex: 1; min-width: 0; height: 30px; padding: 0 10px; border: 1px solid var(--c-divider); border-radius: var(--r-row); background: var(--c-surface-2); color: var(--c-ink); font: inherit; font-size: 12px; }
+.subpanel-insert input::placeholder { color: var(--c-ink-3); }
+.subpanel-insert input:focus-visible { outline: 2px solid var(--c-focus); outline-offset: 0; }

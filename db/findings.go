@@ -16,6 +16,7 @@ import (
 // deletion unless the caller explicitly requests related finding cleanup.
 type DBFinding struct {
 	TrafficCount          int
+	RetestReproduced      bool // 存在已完成且 verdict=reproduced 的复测（报告门的历史信号，见 ADR-0009）
 	EvidenceVersion       int64
 	ReportEvidenceVersion int64
 	TrafficBindings       []FindingTrafficBinding // populated only for export
@@ -102,12 +103,19 @@ func (d *DB) AddFinding(taskID, nodeID int64, vulnclass, name, severity, summary
 	return id, err
 }
 
+// findingVerifiedExpr 是报告门「已验证」谓词的 SQL 形态（别名恒为 f）：绑有流量
+// 证据，或存在已完成且 verdict=reproduced 的复测。列表投影列、统计计数与筛选共用
+// 这一个表达式，语义与 harness/verify.EvidenceStatus 一一对应（改一处必须两边同步）。
+const findingVerifiedExpr = `(EXISTS (SELECT 1 FROM finding_traffic_bindings b WHERE b.finding_id = f.id) OR EXISTS (SELECT 1 FROM finding_retests r WHERE r.finding_id = f.id AND r.status = 'completed' AND r.verdict = 'reproduced'))`
+
 // findingSelectCols is the column list (with task_description join) every finding
-// list query selects, so scanFinding stays in sync across callers.
+// list query selects, so scanFinding stays in sync across callers. 末两列依次为
+// 流量绑定计数与「有 reproduced 复测」布尔（报告门信号）。
 const findingSelectCols = `f.id, f.task_id, f.node_id, f.vulnclass, COALESCE(f.name, ''), f.severity, f.summary,
 	       f.evidence, f.worker, f.asset_ids, COALESCE(f.status, 'pending'), f.created_at,
 	       COALESCE(t.description, '') AS task_description, f.conversation_id, f.evidence_version, f.report_evidence_version,
- (SELECT count(*) FROM finding_traffic_bindings b WHERE b.finding_id=f.id)`
+ (SELECT count(*) FROM finding_traffic_bindings b WHERE b.finding_id=f.id),
+ (EXISTS (SELECT 1 FROM finding_retests r WHERE r.finding_id = f.id AND r.status = 'completed' AND r.verdict = 'reproduced'))`
 
 // scanFindings materializes rows selected via findingSelectCols.
 func scanFindings(rows interface {
@@ -120,7 +128,7 @@ func scanFindings(rows interface {
 		f := &DBFinding{}
 		var aidsJSON string
 		if err := rows.Scan(&f.ID, &f.TaskID, &f.NodeID, &f.VulnClass, &f.Name, &f.Severity,
-			&f.Summary, &f.Evidence, &f.Worker, &aidsJSON, &f.Status, &f.CreatedAt, &f.TaskDescription, &f.ConversationID, &f.EvidenceVersion, &f.ReportEvidenceVersion, &f.TrafficCount); err != nil {
+			&f.Summary, &f.Evidence, &f.Worker, &aidsJSON, &f.Status, &f.CreatedAt, &f.TaskDescription, &f.ConversationID, &f.EvidenceVersion, &f.ReportEvidenceVersion, &f.TrafficCount, &f.RetestReproduced); err != nil {
 			return nil, err
 		}
 		_ = json.Unmarshal([]byte(aidsJSON), &f.AssetIDs)
@@ -206,6 +214,10 @@ type FindingFilter struct {
 	assetIDs  []int64 // 子树里所有资产 id
 	assetNone bool    // 只要「未关联资产」的发现
 	assetMiss bool    // 选中的节点在当前筛选下不存在 → 结果恒空
+
+	// Verified 按报告门（ADR-0009）筛选：nil 不滤；true 只要已验证（绑流量证据
+	// 或有 reproduced 复测）；false 只要待验证候选。谓词与 findingVerifiedExpr 同源。
+	Verified *bool
 }
 
 // FindingUnassignedTask is the task filter sentinel for findings whose task is
@@ -229,6 +241,14 @@ func (f FindingFilter) where() (string, []any) {
 	add("severity", f.Severity)
 	add("status", f.Status)
 	add("vulnclass", f.VulnClass)
+	// 报告门筛选（ADR-0009）：谓词复用 findingVerifiedExpr，不另写一份。
+	if f.Verified != nil {
+		if *f.Verified {
+			conds = append(conds, findingVerifiedExpr)
+		} else {
+			conds = append(conds, "NOT "+findingVerifiedExpr)
+		}
+	}
 	// task_id 是 bigint 列,按整数比较(不能走上面的文本 add);空/非法值忽略。
 	if f.TaskID == FindingUnassignedTask {
 		conds = append(conds, "(f.task_id IS NULL OR t.id IS NULL)")
@@ -553,7 +573,7 @@ func (d *DB) ListFindingsForExport(f FindingFilter, ids []int64) ([]*DBFinding, 
 		var aidsJSON string
 		if err := rows.Scan(&f.ID, &f.TaskID, &f.NodeID, &f.VulnClass, &f.Name, &f.Severity,
 			&f.Summary, &f.Evidence, &f.Worker, &aidsJSON, &f.Status, &f.CreatedAt,
-			&f.TaskDescription, &f.ConversationID, &f.EvidenceVersion, &f.ReportEvidenceVersion, &f.TrafficCount, &f.Report); err != nil {
+			&f.TaskDescription, &f.ConversationID, &f.EvidenceVersion, &f.ReportEvidenceVersion, &f.TrafficCount, &f.RetestReproduced, &f.Report); err != nil {
 			return nil, err
 		}
 		_ = json.Unmarshal([]byte(aidsJSON), &f.AssetIDs)
@@ -582,12 +602,17 @@ func (d *DB) FindingCountsForTask(taskID int64) (FindingSeverityCounts, error) {
 // and vuln-class filter — computed server-side so it stays exact regardless of
 // pagination.
 type FindingStats struct {
-	Total       int                 `json:"total"`
-	Pending     int                 `json:"pending"`
-	Critical    int                 `json:"critical"`
-	High        int                 `json:"high"`
-	Medium      int                 `json:"medium"`
-	Low         int                 `json:"low"`
+	Total    int `json:"total"`
+	Pending  int `json:"pending"`
+	Critical int `json:"critical"`
+	High     int `json:"high"`
+	Medium   int `json:"medium"`
+	Low      int `json:"low"`
+	// Verified/Unverified 是报告门（ADR-0009）口径：已验证=绑流量证据或有 reproduced
+	// 复测。只统计活行；归档聚合（archivedTaskAggregates）没有这个维度，不并入，
+	// 界面展示时与含归档的 Total 不是同一分母，注释里写明即可，不强凑。
+	Verified    int                 `json:"verified"`
+	Unverified  int                 `json:"unverified"`
 	VulnClasses []string            `json:"vulnclasses"`
 	Tasks       []FindingTaskOption `json:"tasks"` // 有漏洞的任务(供「按任务」下拉)
 }
@@ -613,8 +638,8 @@ func (d *DB) FindingStats() (*FindingStats, error) {
 		COUNT(*) FILTER (WHERE severity = 'critical'),
 		COUNT(*) FILTER (WHERE severity = 'high'),
 		COUNT(*) FILTER (WHERE severity = 'medium'),
-		COUNT(*) FILTER (WHERE severity = 'low')
-		FROM findings`).Scan(&st.Total, &st.Pending, &st.Critical, &st.High, &st.Medium, &st.Low)
+		COUNT(*) FILTER (WHERE severity = 'low'), COUNT(*) FILTER (WHERE `+findingVerifiedExpr+`), COUNT(*) FILTER (WHERE NOT `+findingVerifiedExpr+`)
+		FROM findings f`).Scan(&st.Total, &st.Pending, &st.Critical, &st.High, &st.Medium, &st.Low, &st.Verified, &st.Unverified)
 	if err != nil {
 		return nil, err
 	}
@@ -697,7 +722,7 @@ func (d *DB) GetFinding(id int64) (*DBFinding, error) {
 		WHERE f.id = $1`, id).Scan(
 		&f.ID, &f.TaskID, &f.NodeID, &f.VulnClass, &f.Name, &f.Severity,
 		&f.Summary, &f.Evidence, &f.Worker, &aidsJSON, &f.Status, &f.CreatedAt,
-		&f.TaskDescription, &f.ConversationID, &f.EvidenceVersion, &f.ReportEvidenceVersion, &f.TrafficCount, &f.Report)
+		&f.TaskDescription, &f.ConversationID, &f.EvidenceVersion, &f.ReportEvidenceVersion, &f.TrafficCount, &f.RetestReproduced, &f.Report)
 	if err == sql.ErrNoRows {
 		return nil, nil
 	}
@@ -810,7 +835,8 @@ func (d *DB) SetFindingVulnClass(id int64, vulnclass string) (int64, error) {
 // FindingMeta is the standalone-row data (id, triage state, anchored assets) the
 // per-task view grafts onto its exploration-node findings.
 type FindingMeta struct {
-	TrafficCount int
+	TrafficCount     int
+	RetestReproduced bool
 
 	ID       int64
 	Status   string
@@ -832,7 +858,7 @@ func (d *DB) FindingMetaByNodeID(taskID int64) (map[int64]FindingMeta, error) {
 	if taskID <= 0 {
 		return out, nil
 	}
-	rows, err := d.Query(`SELECT node_id, id, COALESCE(status,'pending'), asset_ids, (SELECT count(*) FROM finding_traffic_bindings b WHERE b.finding_id=findings.id) FROM findings
+	rows, err := d.Query(`SELECT node_id, id, COALESCE(status,'pending'), asset_ids, (SELECT count(*) FROM finding_traffic_bindings b WHERE b.finding_id=findings.id), EXISTS (SELECT 1 FROM finding_retests r WHERE r.finding_id = findings.id AND r.status = 'completed' AND r.verdict = 'reproduced') FROM findings
 		WHERE task_id=$1 AND node_id IS NOT NULL`, taskID)
 	if err != nil {
 		return out, err
@@ -842,7 +868,7 @@ func (d *DB) FindingMetaByNodeID(taskID int64) (map[int64]FindingMeta, error) {
 		var nid int64
 		var m FindingMeta
 		var aidsJSON string
-		if err := rows.Scan(&nid, &m.ID, &m.Status, &aidsJSON, &m.TrafficCount); err != nil {
+		if err := rows.Scan(&nid, &m.ID, &m.Status, &aidsJSON, &m.TrafficCount, &m.RetestReproduced); err != nil {
 			return out, err
 		}
 		_ = json.Unmarshal([]byte(aidsJSON), &m.AssetIDs)

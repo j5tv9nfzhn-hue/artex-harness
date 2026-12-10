@@ -71,3 +71,70 @@ func TestRecursionDepthGuard(t *testing.T) {
 		t.Fatalf("expected depth guard, got %q", res.Flatten())
 	}
 }
+
+// noteProvider records every user message the child sends to the model, so the
+// test can prove a host-owned PendingNotes block reached the child's context.
+type noteProvider struct {
+	calls    int
+	userText strings.Builder
+}
+
+func (p *noteProvider) Stream(_ context.Context, req llm.CompletionRequest) iter.Seq2[llm.StreamEvent, error] {
+	p.calls++
+	for _, m := range req.Messages {
+		if m.Role != llm.RoleUser {
+			continue
+		}
+		for _, b := range m.Content {
+			if b.Type == llm.BlockText {
+				p.userText.WriteString(b.Text + "\n")
+			}
+		}
+	}
+	return func(yield func(llm.StreamEvent, error) bool) {
+		yield(llm.StreamEvent{Type: llm.SETextDelta, Text: "answer"}, nil)
+		yield(llm.StreamEvent{Type: llm.SEMessageDelta, StopReason: "end_turn"}, nil)
+		yield(llm.StreamEvent{Type: llm.SEMessageStop}, nil)
+	}
+}
+
+func (p *noteProvider) Complete(ctx context.Context, req llm.CompletionRequest) (llm.Message, string, llm.Usage, error) {
+	acc := llm.NewAccumulator()
+	for ev, err := range p.Stream(ctx, req) {
+		if err != nil {
+			return llm.Message{}, "", llm.Usage{}, err
+		}
+		acc.Add(ev)
+	}
+	return acc.Message(), acc.StopReason, acc.Usage, nil
+}
+
+// The child must take another turn with the inserted instruction: the host's
+// PendingNotes is passed through Config into harness.QueryInput, which polls it
+// before ending a natural (no-tool) turn.
+func TestPendingNotesReachChild(t *testing.T) {
+	prov := &noteProvider{}
+	queued := []string{"用户插队：先停掉扫描，改为只测 /login"}
+	agentTool := NewTool(Config{
+		Provider:    prov,
+		ParentTools: tool.NewRegistry(tool.DefaultTools()...),
+		Agents: map[string]Definition{
+			"a": {Prompt: []string{"p"}, PermissionMode: permission.ModeBypass},
+		},
+		PendingNotes: func() []string {
+			out := queued
+			queued = nil
+			return out
+		},
+	})
+	res, err := agentTool.Call(context.Background(), []byte(`{"agent_type":"a","prompt":"scan"}`), &tool.ToolContext{})
+	if err != nil || res.IsError {
+		t.Fatalf("call err=%v res=%q", err, res.Flatten())
+	}
+	if prov.calls < 2 {
+		t.Fatalf("child turns=%d; the note must force another turn", prov.calls)
+	}
+	if !strings.Contains(prov.userText.String(), "只测 /login") {
+		t.Fatalf("inserted note missing from child context: %q", prov.userText.String())
+	}
+}

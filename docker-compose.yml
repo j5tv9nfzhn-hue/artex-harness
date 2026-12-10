@@ -40,6 +40,10 @@ services:
     ports:
       - "8797:8797"
       - "127.0.0.1:8798:8798"
+    # 让容器能以 host.docker.internal 访问宿主机上的本地模型网关（Ollama/LiteLLM 等）：
+    # Linux Docker 无此行不解析该名；Docker Desktop 原生解析，加了也无害。
+    extra_hosts:
+      - "host.docker.internal:host-gateway"
     volumes:
       # 把数据目录（含 SQLite 等）绑定到项目根目录的 data-harness/，
       # 方便在宿主机直接查看/备份，容器重建也不丢。

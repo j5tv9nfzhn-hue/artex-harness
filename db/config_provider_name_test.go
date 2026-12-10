@@ -15,17 +15,19 @@ func TestProfileProviderNameRoundTrip(t *testing.T) {
 	}
 	defer d.Close()
 
-	p := &LLMProfile{
-		Name:         fmt.Sprintf("t-provider-name-%d", time.Now().UnixNano()),
-		ProviderName: "自定义供应商", Format: "openai", Model: "model-display-independent",
-		APIKey: "test-key-1234", PoolExclude: true,
-	}
-	id, err := d.SaveProfile(p)
+	providerName := fmt.Sprintf("t-provider-name-%d", time.Now().UnixNano())
+	pid, err := d.SaveProvider(&LLMProvider{Name: providerName, Format: "openai", BaseURL: "https://provider.invalid/v1"}, "test-key-1234")
 	if err != nil {
 		t.Fatal(err)
 	}
-	defer d.Exec(`DELETE FROM llm_profiles WHERE id=$1`, id)
-	p.ID = id
+	id, err := d.SaveProfile(&LLMProfile{ProviderID: pid, Name: "model-display-independent", Model: "model-display-independent"})
+	if err != nil {
+		t.Fatal(err)
+	}
+	t.Cleanup(func() {
+		d.Exec(`DELETE FROM llm_profiles WHERE id=$1`, id)
+		d.Exec(`DELETE FROM llm_providers WHERE id=$1`, pid)
+	})
 
 	check := func(wantProvider, wantKey string) {
 		t.Helper()
@@ -33,7 +35,7 @@ func TestProfileProviderNameRoundTrip(t *testing.T) {
 		if err != nil || got == nil {
 			t.Fatalf("ProfileByID: %v, %v", got, err)
 		}
-		if got.ProviderName != wantProvider || got.Name != p.Name || got.APIKey != wantKey {
+		if got.ProviderName != wantProvider || got.Name != "model-display-independent" || got.APIKey != wantKey {
 			t.Fatalf("round trip: provider=%q name=%q key matches=%v", got.ProviderName, got.Name, got.APIKey == wantKey)
 		}
 		profiles, err := d.ListProfiles()
@@ -50,28 +52,18 @@ func TestProfileProviderNameRoundTrip(t *testing.T) {
 		}
 		t.Fatal("profile absent from list")
 	}
-	check("自定义供应商", "test-key-1234")
+	check(providerName, "test-key-1234")
 
-	p.APIKey = ""
-	p.ProviderName = "renamed provider"
-	if _, err := d.SaveProfile(p); err != nil {
+	// Renaming/rotating the provider updates the model's copied connection fields.
+	renamed := providerName + "-renamed"
+	if _, err := d.SaveProvider(&LLMProvider{ID: pid, Name: renamed, Format: "openai", BaseURL: "https://provider.invalid/v1"}, ""); err != nil {
 		t.Fatal(err)
 	}
-	check("renamed provider", "test-key-1234")
-
-	p.APIKey = "replacement-5678"
-	p.ProviderName = "replacement provider"
-	if _, err := d.SaveProfile(p); err != nil {
+	check(renamed, "test-key-1234")
+	if _, err := d.SaveProvider(&LLMProvider{ID: pid, Name: renamed, Format: "openai", BaseURL: "https://provider.invalid/v1"}, "replacement-5678"); err != nil {
 		t.Fatal(err)
 	}
-	check("replacement provider", "replacement-5678")
-
-	p.APIKey = ""
-	p.ProviderName = ""
-	if _, err := d.SaveProfile(p); err != nil {
-		t.Fatal(err)
-	}
-	check("", "replacement-5678")
+	check(renamed, "replacement-5678")
 }
 
 func TestProfileProviderNameScopesKeyInheritance(t *testing.T) {
@@ -88,12 +80,12 @@ func TestProfileProviderNameScopesKeyInheritance(t *testing.T) {
 		for _, id := range ids {
 			d.Exec(`DELETE FROM llm_profiles WHERE id=$1`, id)
 		}
+		d.Exec(`DELETE FROM llm_providers WHERE base_url LIKE $1`, "%"+prefix+"%")
 	}()
 	save := func(p *LLMProfile) *LLMProfile {
 		t.Helper()
 		p.Name = fmt.Sprintf("%s-%d", prefix, len(ids))
 		p.Model = "test-model"
-		p.PoolExclude = true
 		id, err := d.SaveProfile(p)
 		if err != nil {
 			t.Fatal(err)

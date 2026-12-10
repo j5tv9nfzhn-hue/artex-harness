@@ -2,8 +2,9 @@ import { cloneElement, useEffect, useId, useRef, useState } from "react";
 import { Check, Cpu, Globe, KeyRound, RefreshCw, Search, Server, Wand2, X, Zap } from "lucide-react";
 import { Badge, Button, Dialog, IconButton } from "./ui.jsx";
 import { requestJSON } from "./lib/request.js";
+import { normalizeMaxTokens } from "./lib/models.js";
 import ThemeSelect from "./ThemeSelect.jsx";
-import { formatLabel, providerLabel } from "./lib/providers.js";
+import { formatLabel, providerDisplayName } from "./lib/providers.js";
 export { formatLabel } from "./lib/providers.js";
 
 function Field({ label, hint, children, wide = false }) {
@@ -62,7 +63,7 @@ export function ProviderDialog({ open, seed, onClose, onSave }) {
   useEffect(() => {
     discovery.current?.abort();
     if (!open) return;
-    setProviderName(seed?.provider_name || "");
+    setProviderName(seed?.name || "");
     setFormat(seed?.format || "openai"); setBaseURL(seed?.base_url || "");
     setAPIKey(""); setProxy(seed?.proxy || ""); setManual(""); setList(null); setPicked({});
     setProbe(null); setQuery(""); setError(""); setDiscovering(false); setTesting(false); setTestResult(null);
@@ -77,7 +78,7 @@ export function ProviderDialog({ open, seed, onClose, onSave }) {
     try {
       const result = await requestJSON("/api/llm/models", { method: "POST", signal: ac.signal, body: JSON.stringify({
         provider: format, base_url: baseURL.trim(), api_key: apiKey, proxy: proxy.trim(),
-        profile_id: seed?.id || seed?.models?.[0]?.id,
+        profile_id: seed?.models?.[0]?.id, provider_id: seed?.id,
       }) });
       if (ac.signal.aborted) return;
       if (!result?.ok) throw new Error(result?.error || "未获取到模型列表");
@@ -102,7 +103,7 @@ export function ProviderDialog({ open, seed, onClose, onSave }) {
     try {
       const result = await requestJSON("/api/llm/test", { method: "POST", body: JSON.stringify({
         provider: format, model, base_url: baseURL.trim(), api_key: apiKey, proxy: proxy.trim(),
-        profile_id: seed?.id || seed?.models?.[0]?.id,
+        profile_id: seed?.models?.[0]?.id, provider_id: seed?.id,
       }) });
       if (!result?.ok) throw new Error(result?.error || "连接测试失败");
       setTestResult({ ok: true, latencyMs: result.latency_ms, reply: result.reply || "" });
@@ -112,7 +113,7 @@ export function ProviderDialog({ open, seed, onClose, onSave }) {
   async function save() {
     if (operation.current || discovering || !valid) return;
     operation.current = true; setSaving(true); setError("");
-    try { await onSave({ name: rows[0].model, provider_name: providerName.trim(), format, base_url: baseURL.trim(), api_key: apiKey, proxy: proxy.trim(), models: rows.map(detail => ({
+    try { await onSave({ provider_name: providerName.trim(), format, base_url: baseURL.trim(), api_key: apiKey, proxy: proxy.trim(), models: rows.map(detail => ({
       model: detail.model, context_window_k: detail.context_window_k || 0,
       thinking_type: detail.thinking_type || "", reasoning_effort: detail.reasoning_effort || "",
     })) }); } catch (e) { setError(e.message); }
@@ -133,7 +134,7 @@ export function ProviderDialog({ open, seed, onClose, onSave }) {
         </div>
       </Section> : null}
       <Section step={isNew ? "02" : undefined} title="选择模型" description="可从端点获取模型，也可直接填写供应商的模型 ID。">
-        {!isNew ? <div className="provider-connection-summary"><Globe size={16} /><div><strong>{providerLabel(seed)}</strong><span>{formatLabel(format)} · {baseURL || "默认端点"}</span></div><Badge color="green"><KeyRound size={11} />使用已保存密钥</Badge></div> : null}
+        {!isNew ? <div className="provider-connection-summary"><Globe size={16} /><div><strong>{providerDisplayName(seed)}</strong><span>{formatLabel(format)} · {baseURL || "默认端点"}</span></div><Badge color="green"><KeyRound size={11} />使用已保存密钥</Badge></div> : null}
         <div className="provider-discovery-bar"><Button variant="soft" onClick={discover} disabled={discovering || saving || testing || !baseURL || (isNew && !apiKey)}><RefreshCw size={14} className={discovering ? "spin" : ""} />{discovering ? "正在获取…" : "获取可用模型"}</Button>{probe?.ok ? <span role="status">发现 {probe.count} 个模型</span> : null}<Button variant="ghost" onClick={testConnection} disabled={testing || discovering || saving || !(chosen[0]?.model || manual.trim() || seed?.models?.[0]?.model)}><Zap size={14} className={testing ? "spin" : ""} />{testing ? "测试中…" : "测试连接"}</Button>{testResult?.ok ? <span role="status">连接成功（{testResult.latencyMs}ms）{testResult.reply ? `：${testResult.reply}` : ""}</span> : null}</div>
         <ErrorMessage>{testResult?.error ? `连接测试失败：${testResult.error}` : ""}</ErrorMessage>
         <ErrorMessage>{probe?.error ? `获取失败：${probe.error}。可检查连接后重试，或手动输入模型 ID。` : ""}</ErrorMessage>
@@ -164,11 +165,11 @@ export function EditProviderDialog({ pv, onClose, onSave }) {
   const [saving, setSaving] = useState(false);
   const [error, setError] = useState("");
   const lock = useRef(false);
-  useEffect(() => { if (pv) { setProviderName(pv.provider_name || ""); setBaseURL(pv.base_url || ""); setProxy(pv.proxy || ""); setAPIKey(""); setError(""); } }, [pv]);
+  useEffect(() => { if (pv) { setProviderName(pv.name || ""); setBaseURL(pv.base_url || ""); setProxy(pv.proxy || ""); setAPIKey(""); setError(""); } }, [pv]);
   async function save() {
     if (lock.current) return;
     lock.current = true; setSaving(true); setError("");
-    try { await onSave({ provider_name: providerName.trim(), base_url: baseURL.trim(), api_key: apiKey, proxy: proxy.trim() }); }
+    try { await onSave({ name: providerName.trim(), base_url: baseURL.trim(), api_key: apiKey, proxy: proxy.trim() }); }
     catch (e) { setError(e.message); }
     finally { lock.current = false; setSaving(false); }
   }
@@ -189,6 +190,8 @@ export function EditModelDialog({ model, onClose, onSave }) {
   const [effort, setEffort] = useState("");
   const [rps, setRps] = useState("");
   const [rpm, setRpm] = useState("");
+  const [maxTokens, setMaxTokens] = useState("");
+  const [maxTokensField, setMaxTokensField] = useState("");
   const [notice, setNotice] = useState("");
   const [error, setError] = useState("");
   const [saving, setSaving] = useState(false);
@@ -198,6 +201,7 @@ export function EditModelDialog({ model, onClose, onSave }) {
     setContext(model.context_window_k ? String(model.context_window_k) : "");
     setThinking(model.thinking_type || ""); setEffort(model.reasoning_effort || "");
     setRps(model.rate_per_second ? String(model.rate_per_second) : ""); setRpm(model.rate_per_minute ? String(model.rate_per_minute) : "");
+    setMaxTokens(model.max_tokens ? String(model.max_tokens) : ""); setMaxTokensField(model.max_tokens_field || "");
     setNotice(""); setError("");
   }, [model]);
   async function fill() {
@@ -217,7 +221,9 @@ export function EditModelDialog({ model, onClose, onSave }) {
   async function save() {
     if (lock.current || filling) return;
     lock.current = true; setSaving(true); setError("");
-    try { await onSave({ ...model, context_window_k: Number(context) || 0, thinking_type: thinking, reasoning_effort: effort, rate_per_second: Number(rps) || 0, rate_per_minute: Number(rpm) || 0 }); }
+    // 0 = 不发送上限，由供应商默认值决定；负数/非数字归零，与后端校验一致。
+    const cap = normalizeMaxTokens(maxTokens);
+    try { await onSave({ ...model, context_window_k: Number(context) || 0, thinking_type: thinking, reasoning_effort: effort, rate_per_second: Number(rps) || 0, rate_per_minute: Number(rpm) || 0, max_tokens: cap, max_tokens_field: model?.format === "openai" ? maxTokensField : "" }); }
     catch (e) { setError(e.message); }
     finally { lock.current = false; setSaving(false); }
   }
@@ -230,6 +236,20 @@ export function EditModelDialog({ model, onClose, onSave }) {
       <Field label="每秒请求数"><input type="number" min="0" step="any" value={rps} onChange={e => setRps(e.target.value)} placeholder="不限" disabled={saving || filling} /></Field>
       <Field label="每分钟请求数"><input type="number" min="0" step="1" value={rpm} onChange={e => setRpm(e.target.value)} placeholder="不限" disabled={saving || filling} /></Field>
     </div></Section>
+    <Section title="输出上限" description="控制单次回复的最大输出 token；推理模型的思考 token 也计入。">
+      <div className="provider-fields-grid">
+        <Field label="最大输出 Token 数" hint={model?.format === "anthropic"
+          ? "留空 = 使用平台默认 8192：Anthropic 的 max_tokens 是必填字段，无法省略。"
+          : "留空 = 不强制限制：请求不携带上限参数，由供应商默认值决定；填写后随每次请求发出。"}>
+          <input type="number" min="0" step="1" value={maxTokens} onChange={e => setMaxTokens(e.target.value)} placeholder="不限制（服务端默认）" disabled={saving || filling} />
+        </Field>
+        {model?.format === "openai" ? <Field label="请求字段名" hint="推理模型（o 系列 / GPT-5）只认 max_completion_tokens，收到 max_tokens 会直接报错。">
+          <ThemeSelect value={maxTokensField || "max_tokens"} onValueChange={v => setMaxTokensField(v === "max_tokens" ? "" : v)} disabled={saving || filling}
+            options={[{ value: "max_tokens", label: "max_tokens（默认）" }, { value: "max_completion_tokens", label: "max_completion_tokens（推理模型）" }]} />
+        </Field> : null}
+      </div>
+      {model?.format !== "openai" ? <p className="provider-field__hint">该协议使用固定字段名（Anthropic：max_tokens；Responses：max_output_tokens），只需填写数值。</p> : null}
+    </Section>
     <Section title="思考配置" description="仅在模型和协议支持时发送这些参数。"><div className="provider-fields-grid">
       <Field label="思考开关"><ThemeSelect value={thinking || "none"} onValueChange={value => setThinking(value === "none" ? "" : value)} disabled={saving || filling} options={[{ value: "none", label: "不发送" }, { value: "enabled", label: "开启" }, { value: "disabled", label: "关闭" }]} /></Field>
       <Field label="思考强度"><ThemeSelect value={effort || "none"} onValueChange={value => setEffort(value === "none" ? "" : value)} disabled={saving || filling} options={[{ value: "none", label: "不发送" }, ...[["minimal", "极低"], ["low", "低"], ["medium", "中"], ["high", "高"], ["xhigh", "极高"], ["max", "最高"]].map(([value, label]) => ({ value, label }))]} /></Field>

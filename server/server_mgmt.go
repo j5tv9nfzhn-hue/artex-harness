@@ -227,8 +227,9 @@ func (s *Server) agentByKey(w http.ResponseWriter, r *http.Request) (*db.DB, *db
 	return pg, a, true
 }
 
-// pgSaveAgentConfig updates an agent's runtime config (currently max_turns) and
-// re-applies the live LLM so the change takes effect immediately.
+// pgSaveAgentConfig updates an agent's runtime config (max_turns and bindings)
+// and re-applies the live LLM so the change takes effect immediately. There is no
+// wall-clock budget to update: turns run until completion, explicit stop, or shutdown.
 func (s *Server) pgSaveAgentConfig(w http.ResponseWriter, r *http.Request) {
 	pg, a, ok := s.agentByKey(w, r)
 	if !ok {
@@ -236,10 +237,9 @@ func (s *Server) pgSaveAgentConfig(w http.ResponseWriter, r *http.Request) {
 	}
 	// All fields optional (pointers) so a partial patch (e.g. the triggers tab sending
 	// only trigger_* fields) leaves the untouched settings alone instead of resetting
-	// max_turns/run_seconds to 0.
+	// max_turns to 0.
 	var req struct {
 		MaxTurns         *int  `json:"max_turns"`
-		RunSeconds       *int  `json:"run_seconds"`
 		WebSearch        *bool `json:"web_search"`
 		InteractiveShell *bool `json:"interactive_shell"`
 		// llm_profile_id 三态:字段缺省=不动;显式 null=解绑(跟随任务/全局);数字=绑定该 profile。
@@ -282,16 +282,6 @@ func (s *Server) pgSaveAgentConfig(w http.ResponseWriter, r *http.Request) {
 			return
 		}
 	}
-	if req.RunSeconds != nil {
-		rs := *req.RunSeconds
-		if rs < 0 {
-			rs = 0
-		}
-		if err := pg.SetAgentRunSeconds(a.Key, rs); err != nil {
-			writeErr(w, 500, err.Error())
-			return
-		}
-	}
 	if req.WebSearch != nil {
 		if err := pg.SetAgentWebSearch(a.Key, *req.WebSearch); err != nil {
 			writeErr(w, 500, err.Error())
@@ -327,7 +317,7 @@ func (s *Server) pgSaveAgentConfig(w http.ResponseWriter, r *http.Request) {
 	if profileChanged {
 		s.invalidateProfileAgents()
 	}
-	// rebuild the live agents so the new max_turns/run_seconds/binding apply without a restart.
+	// rebuild the live agents so the new max_turns/binding apply without a restart.
 	s.cfgMu.Lock()
 	cfg, on := s.llmCfg, s.llmOn
 	s.cfgMu.Unlock()
@@ -337,9 +327,6 @@ func (s *Server) pgSaveAgentConfig(w http.ResponseWriter, r *http.Request) {
 	resp := map[string]any{"ok": true}
 	if req.MaxTurns != nil {
 		resp["max_turns"] = *req.MaxTurns
-	}
-	if req.RunSeconds != nil {
-		resp["run_seconds"] = *req.RunSeconds
 	}
 	writeJSON(w, 200, resp)
 }
@@ -378,12 +365,6 @@ func (s *Server) pgGetAgent(w http.ResponseWriter, r *http.Request) {
 		"wrapup_default":           agent.WrapupDefault(a.Key),      // 内置默认(供占位/恢复默认)
 		"wrapup_max_turns":         a.WrapupMaxTurns,                // 已保存的收尾轮数(0=用内置默认)
 		"wrapup_max_turns_default": agent.WrapupTurnsDefault(a.Key), // 内置默认轮数(供 "0=默认N" 提示)
-		// 任务级超时收尾词(仅 worker/planner 有内置默认;task_timeout_supported 供前端决定是否显示该分区)
-		"task_timeout_wrapup_supported":         agent.TaskTimeoutWrapupDefault(a.Key) != "",
-		"task_timeout_wrapup_prompt":            a.TaskTimeoutWrapupPrompt,
-		"task_timeout_wrapup_default":           agent.TaskTimeoutWrapupDefault(a.Key),
-		"task_timeout_wrapup_max_turns":         a.TaskTimeoutWrapupMaxTurns,
-		"task_timeout_wrapup_max_turns_default": agent.WrapupTurnsDefault(a.Key),
 	})
 }
 
@@ -482,52 +463,6 @@ func (s *Server) pgResetWrapup(w http.ResponseWriter, r *http.Request) {
 		"ok":                       true,
 		"wrapup_default":           agent.WrapupDefault(a.Key),
 		"wrapup_max_turns_default": agent.WrapupTurnsDefault(a.Key),
-	})
-}
-
-// pgSaveTaskTimeoutWrapup stores an agent's TASK-TIMEOUT wrap-up prompt + turn budget
-// (worker/planner only). Empty prompt / 0 turns clear the override → built-in default.
-func (s *Server) pgSaveTaskTimeoutWrapup(w http.ResponseWriter, r *http.Request) {
-	pg, a, ok := s.agentByKey(w, r)
-	if !ok {
-		return
-	}
-	var body struct {
-		Prompt   string `json:"prompt"`
-		MaxTurns *int   `json:"max_turns"`
-	}
-	if err := decode(r, &body); err != nil {
-		writeErr(w, 400, err.Error())
-		return
-	}
-	turns := a.TaskTimeoutWrapupMaxTurns // 未传则保留原值
-	if body.MaxTurns != nil {
-		turns = *body.MaxTurns
-		if turns < 0 {
-			turns = 0
-		}
-	}
-	if err := pg.SetAgentTaskTimeoutWrapup(a.Key, body.Prompt, turns); err != nil {
-		writeErr(w, 500, err.Error())
-		return
-	}
-	writeJSON(w, 200, map[string]any{"ok": true})
-}
-
-// pgResetTaskTimeoutWrapup clears the task-timeout wrap-up override → built-in default.
-func (s *Server) pgResetTaskTimeoutWrapup(w http.ResponseWriter, r *http.Request) {
-	pg, a, ok := s.agentByKey(w, r)
-	if !ok {
-		return
-	}
-	if err := pg.SetAgentTaskTimeoutWrapup(a.Key, "", 0); err != nil {
-		writeErr(w, 500, err.Error())
-		return
-	}
-	writeJSON(w, 200, map[string]any{
-		"ok":                                    true,
-		"task_timeout_wrapup_default":           agent.TaskTimeoutWrapupDefault(a.Key),
-		"task_timeout_wrapup_max_turns_default": agent.WrapupTurnsDefault(a.Key),
 	})
 }
 
@@ -1690,9 +1625,10 @@ func (id *profileID) UnmarshalJSON(data []byte) error {
 type saveProfileRequest struct {
 	db.LLMProfile
 	ID           profileID `json:"id"`
+	ProviderID   profileID `json:"provider_id"` // connection container; 0 = legacy create
 	APIKey       string    `json:"api_key"`
 	Streaming    *bool     `json:"streaming"`
-	ProviderName *string   `json:"provider_name"` // omitted/null preserves the existing name
+	ProviderName *string   `json:"provider_name"` // legacy create only; providers own the name now
 }
 
 func resolveProfileProviderName(requested *string, existing string) (string, error) {
@@ -1723,24 +1659,64 @@ func (s *Server) pgSaveProfile(w http.ResponseWriter, r *http.Request) {
 	}
 	p := body.LLMProfile
 	p.ID = int64(body.ID)
+	p.ProviderID = int64(body.ProviderID)
 	p.APIKey = body.APIKey
 	p.Streaming = body.Streaming == nil || *body.Streaming
-	if body.ProviderName == nil && p.ID != 0 {
+
+	// A model with a provider_id takes its connection fields from the provider;
+	// only the legacy "no provider_id" create path needs the body's values.
+	var prov *db.LLMProvider
+	if p.ProviderID != 0 {
+		prov, _ = pg.ProviderByID(p.ProviderID)
+		if prov == nil {
+			writeErr(w, 404, "供应商不存在或已删除")
+			return
+		}
+	} else if p.ID != 0 {
 		existing, err := pg.ProfileByID(p.ID)
 		if err != nil {
 			writeErr(w, 500, err.Error())
 			return
 		}
 		if existing != nil {
-			p.ProviderName = existing.ProviderName
+			p.ProviderID = existing.ProviderID
+			if body.ProviderName == nil {
+				p.ProviderName = existing.ProviderName
+			}
+			if p.ProviderID != 0 {
+				prov, _ = pg.ProviderByID(p.ProviderID)
+				if prov == nil {
+					writeErr(w, 409, "模型所属供应商已不存在，请刷新后重试")
+					return
+				}
+			}
 		}
 	}
-	providerName, err := resolveProfileProviderName(body.ProviderName, p.ProviderName)
-	if err != nil {
-		writeErr(w, 400, err.Error())
-		return
+	if prov != nil {
+		p.ProviderName = prov.Name
+		p.Format = prov.Format
+		p.BaseURL = prov.BaseURL
+		p.Proxy = prov.Proxy
+		p.APIKey = prov.APIKey
+	} else {
+		switch p.Format {
+		case "openai", "anthropic", "openai-responses":
+		default:
+			writeErr(w, 400, "format 必须是 openai / anthropic / openai-responses")
+			return
+		}
+		providerName, err := resolveProfileProviderName(body.ProviderName, p.ProviderName)
+		if err != nil {
+			writeErr(w, 400, err.Error())
+			return
+		}
+		p.ProviderName = providerName
+		// base_url/proxy 在保存时归一化并回存：补缺失 scheme（127.0.0.1:5000/v1 →
+		// http://…；api.example.com → https://…）、剥完整端点后缀、anthropic 剥尾随 /v1。
+		normalized := agent.ConfigFrom(p.Format, p.Model, p.BaseURL, p.APIKey, p.Proxy)
+		p.BaseURL = normalized.BaseURL
+		p.Proxy = normalized.Proxy
 	}
-	p.ProviderName = providerName
 	// 输出上限:负数无意义,归零(= 不发送该字段)。字段名开关只有 Chat Completions
 	// 用得上——anthropic 与 openai-responses 各自定死了字段名,存下来只会误导后续读者,
 	// 故非 openai 格式一律清空。未知取值同样清空,避免把 DB CHECK 的报错甩给用户。
@@ -1750,12 +1726,6 @@ func (s *Server) pgSaveProfile(w http.ResponseWriter, r *http.Request) {
 	if p.Format != "openai" || p.MaxTokensField != agentsdk.MaxTokensFieldCompletion {
 		p.MaxTokensField = ""
 	}
-	// base_url/proxy 在保存时归一化并回存：补缺失 scheme（127.0.0.1:5000/v1 →
-	// http://…；api.example.com → https://…）、剥完整端点后缀、anthropic 剥尾随 /v1。
-	// 历史上原样存入、调用时才现拼，拼错表现为运行期「连接失败」而非保存时报错。
-	normalized := agent.ConfigFrom(p.Format, p.Model, p.BaseURL, p.APIKey, p.Proxy)
-	p.BaseURL = normalized.BaseURL
-	p.Proxy = normalized.Proxy
 	if p.BaseURL != "" {
 		if u, err := url.Parse(p.BaseURL); err != nil || u.Host == "" {
 			writeErr(w, 400, fmt.Sprintf("base_url 不合法: %q（请带 scheme，如 http://127.0.0.1:5000/v1）", p.BaseURL))
@@ -1767,13 +1737,9 @@ func (s *Server) pgSaveProfile(w http.ResponseWriter, r *http.Request) {
 		writeErr(w, 500, err.Error())
 		return
 	}
-	// Editing a profile rebuilds any task pinned to it on its next round. Reapply
-	// the active profile too: the global fallback and explicit task chains must
-	// repopulate the same provider-cache entry and therefore share one limiter.
+	// Editing a model rebuilds its cached provider and ChatAgent; reapply the
+	// active profile so the global fallback uses the same cache entry (one limiter).
 	s.invalidateProfileAgents()
-	// Hot-apply. Not just when the ACTIVE profile changed: with failover on, any
-	// profile's key/model/priority/pool_exclude edit reshapes the chain, so the
-	// engine's provider has to be rebuilt either way.
 	s.reapplyActiveProfile()
 	writeJSON(w, 200, map[string]any{"id": id})
 }
@@ -1805,7 +1771,6 @@ func (s *Server) pgSaveLLMRetryPolicy(w http.ResponseWriter, r *http.Request) {
 		writeErr(w, 500, err.Error())
 		return
 	}
-	s.applyRetryPolicy()
 	s.invalidateProfileAgents()
 	s.reapplyActiveProfile()
 	writeJSON(w, 200, pg.LLMRetryPolicy())
@@ -1819,8 +1784,6 @@ func (s *Server) pgDeleteProfile(w http.ResponseWriter, r *http.Request) {
 	id, _ := pathInt(r, "id")
 	if err := pg.DeleteProfileContext(r.Context(), id); err != nil {
 		switch {
-		case errors.Is(err, db.ErrActiveLLMProfileDelete):
-			writeErr(w, 409, "当前激活的 LLM 配置不能删除，请先激活其他配置")
 		case errors.Is(err, db.ErrLLMProfileReferencesChanged):
 			writeErr(w, 409, "LLM 配置正在被任务或会话修改，请重试")
 		case errors.Is(err, context.DeadlineExceeded):
@@ -1832,10 +1795,9 @@ func (s *Server) pgDeleteProfile(w http.ResponseWriter, r *http.Request) {
 		}
 		return
 	}
-	s.invalidateProfileAgents() // drop cached agents for the removed profile
-	s.llmHealth.Reset(id)       // its breaker state is meaningless now (row is FK-cascaded away)
-	// Cache invalidation also removed the active profile's shared provider entry.
-	// Reapply after task-state sync so the wake-up observes the post-delete chain.
+	s.invalidateProfileAgents() // drop cached agents for the removed model
+	// Deleting the active model promotes a survivor in the DB; reapply so the
+	// global runner follows. When it was the last model this clears the runner.
 	s.reapplyActiveProfile()
 	writeJSON(w, 200, map[string]any{"deleted": id})
 }
@@ -1861,38 +1823,144 @@ func (s *Server) pgActivateProfile(w http.ResponseWriter, r *http.Request) {
 	writeJSON(w, 200, map[string]any{"ok": true})
 }
 
-// pgLLMPoolStatus reports the failover ("轮询") switches, the resolved chain order
-// and every profile's circuit-breaker state — what the LLM page renders as the
-// "轮询顺序" strip and the per-card health badges.
-func (s *Server) pgLLMPoolStatus(w http.ResponseWriter, r *http.Request) {
-	if s.pg(w) == nil {
+// pgListProviders returns providers with their models embedded. Empty providers
+// are included on purpose: they are the persistent connection containers that
+// survive deleting their last model.
+func (s *Server) pgListProviders(w http.ResponseWriter, r *http.Request) {
+	pg := s.pg(w)
+	if pg == nil {
 		return
 	}
-	writeJSON(w, 200, s.llmPoolStatus())
+	provs, err := pg.ListProviders()
+	if err != nil {
+		writeErr(w, 500, err.Error())
+		return
+	}
+	profiles, err := pg.ListProfiles()
+	if err != nil {
+		writeErr(w, 500, err.Error())
+		return
+	}
+	out := make([]LLMProviderDTO, 0, len(provs))
+	index := make(map[int64]int, len(provs))
+	for _, p := range provs {
+		index[p.ID] = len(out)
+		out = append(out, LLMProviderDTO{
+			ID: i64s(p.ID), Name: p.Name, Format: p.Format,
+			BaseURL: p.BaseURL, Proxy: p.Proxy, APIKeyHint: p.APIKeyHint,
+			Models: []LLMProfileDTO{},
+		})
+	}
+	for _, p := range profiles {
+		if i, ok := index[p.ProviderID]; ok {
+			out[i].Models = append(out[i].Models, llmProfileDTO(p))
+			continue
+		}
+		// Defensive: a model whose provider row is missing (pre-migration data)
+		// still has to render. It is not deletable as a provider.
+		out = append(out, LLMProviderDTO{
+			Name: p.ProviderName, Format: p.Format, BaseURL: p.BaseURL,
+			Proxy: p.Proxy, APIKeyHint: p.APIKeyHint,
+			Models: []LLMProfileDTO{llmProfileDTO(p)},
+		})
+	}
+	writeJSON(w, 200, map[string]any{"providers": out})
 }
 
-// pgLLMPoolReset clears a tripped profile's circuit breaker so the next call
-// tries it again immediately ("立即恢复"). id=0 clears every profile.
-func (s *Server) pgLLMPoolReset(w http.ResponseWriter, r *http.Request) {
+// pgSaveProvider creates or edits a connection container. Editing propagates
+// the endpoint/key/format to every model row in the same DB transaction.
+func (s *Server) pgSaveProvider(w http.ResponseWriter, r *http.Request) {
 	pg := s.pg(w)
 	if pg == nil {
 		return
 	}
 	var body struct {
-		ID int64 `json:"id"` // 0 / omitted = all
+		ID      profileID `json:"id"`
+		Name    string    `json:"name"`
+		Format  string    `json:"format"`
+		BaseURL string    `json:"base_url"`
+		Proxy   string    `json:"proxy"`
+		APIKey  string    `json:"api_key"`
 	}
 	if err := decode(r, &body); err != nil {
 		writeErr(w, 400, err.Error())
 		return
 	}
-	if body.ID > 0 {
-		s.llmHealth.Reset(body.ID)
-	} else {
-		for id := range s.llmHealth.Snapshot() {
-			s.llmHealth.Reset(id)
+	name := strings.TrimSpace(body.Name)
+	if utf8.RuneCountInString(name) > 120 {
+		writeErr(w, 400, "provider name must be at most 120 characters")
+		return
+	}
+	format := body.Format
+	if body.ID != 0 {
+		existing, err := pg.ProviderByID(int64(body.ID))
+		if err != nil {
+			writeErr(w, 500, err.Error())
+			return
+		}
+		if existing == nil {
+			writeErr(w, 404, "供应商不存在或已删除")
+			return
+		}
+		if format == "" {
+			format = existing.Format
 		}
 	}
-	writeJSON(w, 200, s.llmPoolStatus())
+	switch format {
+	case "openai", "anthropic", "openai-responses":
+	case "":
+		format = "openai"
+	default:
+		writeErr(w, 400, "format 必须是 openai / anthropic / openai-responses")
+		return
+	}
+	// Same scheme normalization the profile save path uses, so provider edits
+	// cannot reintroduce the "configured but unreachable" URL class.
+	normalized := agent.ConfigFrom(format, "", body.BaseURL, body.APIKey, body.Proxy)
+	if normalized.BaseURL != "" {
+		if u, err := url.Parse(normalized.BaseURL); err != nil || u.Host == "" {
+			writeErr(w, 400, fmt.Sprintf("base_url 不合法: %q（请带 scheme，如 http://127.0.0.1:5000/v1）", normalized.BaseURL))
+			return
+		}
+	}
+	id, err := pg.SaveProvider(&db.LLMProvider{
+		ID: int64(body.ID), Name: name, Format: format,
+		BaseURL: normalized.BaseURL, Proxy: normalized.Proxy,
+	}, body.APIKey)
+	if err != nil {
+		if strings.Contains(err.Error(), "uq_llm_provider_identity") {
+			writeErr(w, 409, "相同名称、端点与密钥的供应商已存在")
+			return
+		}
+		writeErr(w, 500, err.Error())
+		return
+	}
+	s.invalidateProfileAgents()
+	s.reapplyActiveProfile()
+	writeJSON(w, 200, map[string]any{"id": i64s(id)})
+}
+
+// pgDeleteProvider removes an empty provider. Providers that still own models
+// are refused (delete the models first), so "delete model" can never cascade
+// into "delete provider".
+func (s *Server) pgDeleteProvider(w http.ResponseWriter, r *http.Request) {
+	pg := s.pg(w)
+	if pg == nil {
+		return
+	}
+	id, _ := pathInt(r, "id")
+	if err := pg.DeleteProvider(id); err != nil {
+		switch {
+		case errors.Is(err, db.ErrLLMProviderNotEmpty):
+			writeErr(w, 409, "供应商下仍有模型，请先删除模型")
+		case errors.Is(err, db.ErrLLMProviderNotFound):
+			writeErr(w, 404, err.Error())
+		default:
+			writeErr(w, 500, err.Error())
+		}
+		return
+	}
+	writeJSON(w, 200, map[string]any{"deleted": id})
 }
 
 // pgListModels fetches available models from the provider's API endpoint.
@@ -1913,6 +1981,7 @@ func (s *Server) pgTestLLM(w http.ResponseWriter, r *http.Request) {
 		ThinkingType    string `json:"thinking_type"`
 		ReasoningEffort string `json:"reasoning_effort"`
 		ProfileID       *int64 `json:"profile_id"`
+		ProviderID      *int64 `json:"provider_id"`
 		Streaming       *bool  `json:"streaming"`
 	}
 	if err := decode(r, &req); err != nil {
@@ -1924,6 +1993,18 @@ func (s *Server) pgTestLLM(w http.ResponseWriter, r *http.Request) {
 	if req.ProfileID != nil && *req.ProfileID > 0 {
 		if c, ok := s.loadProfileConfig(*req.ProfileID); ok {
 			cfg, haveCfg = c, true
+		}
+	}
+	if !haveCfg && req.ProviderID != nil && *req.ProviderID > 0 {
+		if p, err := s.m.pg.ProviderByID(*req.ProviderID); err == nil && p != nil {
+			proxy := strings.TrimSpace(p.Proxy)
+			if proxy == "" {
+				proxy = s.m.GlobalProxy()
+			}
+			cfg = agent.ConfigFrom(p.Format, req.Model, p.BaseURL, p.APIKey, proxy)
+			cfg.ThinkingType = req.ThinkingType
+			cfg.ReasoningEffort = req.ReasoningEffort
+			haveCfg = true
 		}
 	}
 	if !haveCfg {
@@ -1942,7 +2023,11 @@ func (s *Server) pgTestLLM(w http.ResponseWriter, r *http.Request) {
 			cfg.Model = strings.TrimSpace(req.Model)
 		}
 		if strings.TrimSpace(req.BaseURL) != "" {
-			cfg = agent.ConfigFrom(cfg.Provider(), cfg.Model, req.BaseURL, req.APIKey, cfg.Proxy)
+			key := strings.TrimSpace(req.APIKey)
+			if key == "" {
+				key = cfg.APIKey // a blank form key must not wipe the stored/provider key
+			}
+			cfg = agent.ConfigFrom(cfg.Provider(), cfg.Model, req.BaseURL, key, cfg.Proxy)
 			// ConfigFrom 不带 profile 的其余参数，需逐项带回。
 			cfg.ThinkingType = req.ThinkingType
 			cfg.ReasoningEffort = req.ReasoningEffort
@@ -1976,9 +2061,10 @@ func (s *Server) pgListModels(w http.ResponseWriter, r *http.Request) {
 	var req struct {
 		Provider  string `json:"provider"` // "openai" | "anthropic"
 		BaseURL   string `json:"base_url"`
-		APIKey    string `json:"api_key"`
-		Proxy     string `json:"proxy"`
-		ProfileID *int64 `json:"profile_id"` // fallback: use stored key from this profile
+		APIKey     string `json:"api_key"`
+		Proxy      string `json:"proxy"`
+		ProfileID  *int64 `json:"profile_id"`  // fallback: use stored key from this profile
+		ProviderID *int64 `json:"provider_id"` // fallback for an empty provider (no model row)
 	}
 	if err := decode(r, &req); err != nil {
 		writeErr(w, 400, err.Error())
@@ -1988,6 +2074,11 @@ func (s *Server) pgListModels(w http.ResponseWriter, r *http.Request) {
 	apiKey := strings.TrimSpace(req.APIKey)
 	if apiKey == "" && req.ProfileID != nil {
 		if p, err := s.m.pg.ProfileByID(*req.ProfileID); err == nil && p != nil {
+			apiKey = p.APIKey
+		}
+	}
+	if apiKey == "" && req.ProviderID != nil {
+		if p, err := s.m.pg.ProviderByID(*req.ProviderID); err == nil && p != nil {
 			apiKey = p.APIKey
 		}
 	}

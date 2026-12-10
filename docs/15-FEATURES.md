@@ -6,6 +6,8 @@
 > 约定：入口路径以控制台为准（`http://<host>:8797/app/`）。`⌘` 在 Windows/Linux 上按 `Ctrl`。
 > 所有 API 都需要 `Authorization: Bearer <token>`（登录后自动带上）。
 >
+> **适用性**：经公开靶场测试验证，本项目已可替代原双图项目（上游 ARTEX 的资产图 + 探索图任务运行时）承担常规的、已获授权的网站渗透测试任务；使用范围仍严格限于明确授权的目标。
+>
 > **配套**：模块划分 / 依赖 / 数据流 → [`16-ARCHITECTURE-DETAIL.md`](16-ARCHITECTURE-DETAIL.md)；
 > 参考界面截图逐项对照 → [`17-REFERENCE-UI-MAPPING.md`](17-REFERENCE-UI-MAPPING.md)；
 > **每一节的真实截图** → [`screenshots/harness/`](screenshots/harness/)（索引见
@@ -21,7 +23,7 @@
 | 登录 | `/app/` 登录门 | `POST /api/auth/login` → 拿 JWT 存 `localStorage`。错误密码显示服务端原话（"用户名或密码错误"），不是原始 JSON。 |
 | 数据库不可用时的表现 | 同上 | 服务端回 503 而不是 `initialized:false`——界面显示"无法读取登录状态 + 原因"，**不会**谎称"还没设密码"而让人去覆盖已有密码。 |
 | 令牌失效自动回登录 | 任意请求返回 401 | 全局事件 `artex:unauthorized` → 卸载控制台、回到登录门。不在每个面板各报一遍。 |
-| 改密码 | 控制台没有改密码入口 | 在服务器上运行 `./reset-password.sh`（改 `settings` 表的 `auth.password_hash`；`POST /api/auth/change-password` 已在 S6-TRIM 删除）。 |
+| 改密码 | 「设置 → 账户安全」 | `POST /api/auth/change-password`（当前密码 + 新密码 ≥8 位且 ≤72 字节）；成功后轮换 JWT 密钥，旧会话立即失效，下次登录用新密码。忘记密码时在服务器运行 `./reset-password.sh`（直接改 `settings` 表的 `auth.password_hash`）。 |
 
 ## 二、产品面：对话即任务
 
@@ -35,21 +37,22 @@
 | 事件通道 | 轮询 `GET /api/conversations/{id}/messages?since=N` |
 | 上下文与预算 | 每次模型轮次后记录 usage；窗口按所选模型配置解析，80% 自动压缩并无感续聊 |
 | 子代理 / 工作台 / 浏览器 / 系统面板 | 全部可用（均按对话 id 解析） |
-| 轨迹 / 检查点 / 回放 | 均可用：每轮 `openConversationTurn` 分配 revision 并做文件快照，`GET /api/conversations/{id}/trajectory|replay|checkpoints` |
+| 轨迹 / 回放 | 均可用：每轮 `openConversationTurn` 分配 revision 并做文件快照；端点 `GET /api/conversations/{id}/trajectory`、`/replay`。检查点没有独立页面，快照供气泡回滚使用（ADR-0011） |
 
-历史「任务」表与 planner/worker 管线保留在后端，仅为旧数据服务，控制台默认不展示。
+历史「任务」表与 db 层保留（发现仍带 `task_id` 归属、归档聚合与复测快照仍 JOIN 这些表）；
+任务运行时与 `/api/tasks*` 已在 ADR-0007 删除，控制台不创建、不展示任务。
 
-## 三、左栏（会话与运行）
+## 三、左栏（会话）
 
 | 功能 | 入口 | 行为 |
 |---|---|---|
 | 新建对话 | 侧栏顶部「新对话」 | 创建空对话并选中；不发消息就不跑。`POST /api/conversations`。 |
 | 对话列表 | 侧栏「对话」分组 | 列出全部已存在的对话（`GET /api/conversations`），点击打开、`Enter` 同效；行尾显示相对时间。**这一条是修出来的**：此前 `convs` 只用于算高亮、从不进列表，标签页又是内存态，刷新后已有对话在界面上再也打不开——接口一直有返回，是界面漏了。 |
-| 历史运行 | 不展示 | 旧 planner/worker 任务只保留在后端与历史数据中；当前侧栏没有「HARNESS 运行」分组，也不再提供新建任务入口。 |
+| 历史运行 | 不展示 | 旧任务只保留在数据库与历史数据中；侧栏没有「HARNESS 运行」分组，也没有新建任务入口。 |
 | 会话列表 | 侧栏「会话」分组 | 列出对话：状态点、标题、相对时间（`date-fns` zhCN）。虚拟化渲染，上百条只画可见十几行。列表常驻轮询，删除/切换/后台运行状态原地更新，不需刷新。 |
 | 状态分组 | 侧栏分组标题 | 按运行状态分组；折叠侧栏时分组标题与行内文字隐藏，只留图标。 |
 | 筛选 | 侧栏「筛选」按钮 | 过滤列表。 |
-| 重命名 / 置顶 / 归档 / 分支 / 删除 | 行内菜单或右键 | `PATCH/DELETE /api/conversations/{id}`、`POST /api/conversations/{id}/fork`。 |
+| 重命名 / 置顶 / 归档 / 分支 / 删除 | 行内菜单或右键 | `PATCH/DELETE /api/conversations/{id}`、`POST /api/conversations/{id}/fork`；归档对话在「已归档对话」分组里可恢复。 |
 | 待审批提示 | 侧栏行尾 + 顶栏盾牌徽标 | 轮询 `GET /api/intercept/pending`；有等待项时显示计数，点开可就地允许/拒绝。 |
 | 折叠 / 展开侧栏 | 侧栏顶部折叠按钮 | 折叠到 56px（只留图标）。**宽度 ≤900px 时侧栏整个隐藏**，见 §九。 |
 | 侧栏宽度 | 左右栏之间可拖动的分隔条 | 左侧栏与右侧面板宽度可拖动调整，宽度持久化（`artex.railW` / `artex.panelW`）。 |
@@ -60,13 +63,15 @@
 |---|---|
 | 标题 | 当前对话标题。 |
 | 连接状态 | `就绪 / 连接中 / 生成中 / 重连中 / 会话已删除`，带颜色与文字（颜色不是唯一信号）。 |
-| 视图页签：**对话 / 用量 / 发现 / 轨迹 / 检查点** | 切换中栏内容。对话=事件流；用量=上下文预算 + 近 26 周 token 热力图；轨迹=按轮次的行模型表；检查点=每轮快照与预览回滚；发现=全局漏洞列表。 |
+| 视图页签：**对话 / 用量 / 发现 / 轨迹** | 切换中栏内容。对话=事件流；用量=上下文预算 + 近 26 周 token 热力图；轨迹=按轮次的行模型表；发现=全局漏洞列表。 |
 | 搜索 | 在对话正文里检索（`GET /api/conversations/{id}/search`）。 |
 | 子代理 | 右栏切到子代理面板（见 §六）。 |
 | 工作台 | 右栏切到工作台（见 §七）。 |
 | 浏览器 | 右栏切到浏览器面板（见 §八）。 |
 | 系统 | 右栏切到系统面板（见 §八）。 |
 | 停止生成 | `POST /api/conversations/{id}/stop`，只停止当前回复，草稿保留。 |
+| 运行中插队 / 立即打断 | 生成中仍可输入：Enter 或「插队」按钮把当前草稿作为高优先级指令，**在下一个工具边界**送达（不打断在跑的工具与当前生成）；「立即打断」先取消当前生成，再把指令作为新一轮执行（弹确认框声明副作用风险）。若正在执行**不可安全取消**的工具（Bash / 写入 / 编辑 / 子代理 / MCP），服务端会自动降级为插队并在该工具结束后送达，界面以提示说明、气泡记录实际生效模式，不会静默杀掉有副作用的工具。送达后出现「插队指令已送达（工具边界 / 新一轮）」分界行（ADR-0013）。 |
+| 回滚到某条消息之前 | 任一用户气泡悬停出现回滚图标；`POST /api/conversations/{id}/rollback {activity_id, restore_files}`：撤回该条及其后全部回复，该条文本放回输入框；`restore_files=true` 同时把会话目录恢复到该条消息之前（新增文件会删，界面对话框先声明）；运行中禁用。发现/用量/审批记录保留（ADR-0011）。 |
 | 审批徽标 | 等待中的审批数量，点开就地处理。 |
 | 四个右栏按钮互斥 | 任一时刻最多一个面板；再点同一个关闭。由单一状态保证，不靠每个按钮记得关别人。 |
 
@@ -75,46 +80,48 @@
 | 功能 | 行为 |
 |---|---|
 | 轮次时间线 | 每轮一张块：`rev` / 类型 / 摘要 / 步数 · 错误 · 令牌。长列表虚拟化，几千条事件不卡。 |
-| 思考块 | 折叠块，标题为大脑图标 + 「思考过程」；默认展开状态可在「设置 → 外观」切换，收起时不显示正文以避免换行标签。 |
-| 工具调用 ↔ 结果 | 按 `tool_use_id` 配对成**一张折叠卡**（名字/单行参数/状态），点击展开完整输入/输出；不是两行互不相干，也不是截断。 |
+| 思考过程（单行流式，可展开） | 生成中只显示**一行**最新思考（灰字 + 呼吸点，无卡片/边框，行高不随 token 跳动），点击即可展开**完整的当前思考**（随流式继续增长）；结束后收成一行摘要，同样点击展开完整正文（默认收起；「设置 → 外观」可改为默认展开）。 |
+| 工具调用 ↔ 结果 | 按 `tool_use_id` 配对成**一条无边框过程行**（细线分隔、无卡片；名字/单行参数/状态），点击展开完整输入/输出（展开体也是纯文本，无内嵌卡片）；不是两行互不相干，也不是截断。 |
 | 连续同类工具合并 | 显示「Bash × 6」，展开逐条。 |
 | 子代理完成通知 | 后台子代理完成后以紧凑「子代理完成通知」卡片回到对话，原始内容可展开。 |
 | 正文取自 `detail` | `activity.summary` 只是首行索引（200/400 字截断），展示必须取 `detail`——否则用户看到的是被砍掉第一行之后的内容。这是 `ARCHITECTURE.md` 里写明的不变量。 |
-| 断线续传 | SSE `?since=<seq>` 断点续传 + 15s 心跳；重连不重放、不丢事件。 |
+| 断线续传 | 轮询 `?since=<seq>` 断点续传；生成中 400ms、空闲 1200ms，失败按 1.2s 起退避重试；重连不重放、不丢事件（404 视为会话已删除，停止重试）。 |
 | Markdown | `react-markdown` + `remark-gfm`；代码块带复制按钮。 |
-| 就地审批卡片 | AG-UI `INTERCEPT_REQUEST` → 事件流内卡片，允许/拒绝直接调 `POST /api/intercept/pending/{id}/decide`。前端词汇 `allow/deny` 映射到后端 `allowed/denied`（写错就是永远 400）。 |
+| 就地审批卡片 | `intercept_request` 活动 → 事件流内卡片，允许/拒绝直接调 `POST /api/intercept/pending/{id}/decide`。前端词汇 `allow/deny` 映射到后端 `allowed/denied`（写错就是永远 400）。 |
 | 输入框 | 占位随状态变：「今天要我做什么？」/「先新建一个对话，或在左侧选择会话」。`Enter` 发送。 |
 | 模型选择 | 对话级覆盖，不改全局配置。`PATCH /api/conversations/{id}/profile`。未配置时下拉禁用并写「未配置模型」。 |
 | 思考深度 | 只作用于本对话，`跟随模型` 为默认。`PATCH /api/conversations/{id}` 的 `reasoning_effort`。 |
 | 权限模式 | **只读事实**：后端没有会话级权限开关，控件禁用并写「由平台管控规则与审批门决定」——不做假开关。 |
-| 插入文件 | `@` 引用会话目录文件。 |
+| 上传文件 | 「+」打开文件选择（多选，10 个/次、20MB/个），落会话目录 `uploads/`，发送时随消息提交；输入 `@` 引用会话已有文件。附件以绝对路径清单拼进用户消息，模型用 Read/Bash 读取；图片同为普通文件（输入区有缩略图），**不做视觉/多模态内联**（ADR-0012）。 |
 | 上下文占用 | 输入框右侧实时百分比 + `实测 N tok/s` 或流式估算 `≈N tok/s`；≥70% 琥珀、≥90% 红。取最近一次与前一条不同的 usage 采样（跳过结束行重复），跨轮不混算。 |
+| 上下文压缩 | 对话窗口用到 80% 时自动压缩并继续（微压缩清过期工具结果 / 自动摘要较早对话，可用 `HARNESS_COMPACT_AUTO_RATIO`、`HARNESS_COMPACT_MICRO_RATIO` 调整）；SDK 在历史**真的变化后**回调，对话里出现一条居中过程行「上下文已压缩（…约 N tokens）」，不是静默丢历史。压缩后主机会自动回填工作集：当前 TodoWrite 计划 + 最近读写的至多 5 个会话文件（每个 6KB、总 24KB，限定在会话目录内），避免模型忘记刚看过的 recon/报告。 |
 | 生成速度 | 流式中按字符数估算（约 3.5 字符/token、带平滑），回合结束后切换为实测值。 |
 | 发送 / 停止 | `POST /api/conversations/{id}/messages`；停止走 `POST /api/conversations/{id}/stop`。 |
 | 跳到最新 | 向上翻阅时不打扰；出现「↓ 跳到最新」按钮。 |
 
-### 五之二、用量页（「对话 / 用量 / 发现 / 轨迹 / 检查点」里的用量页）
+### 五之二、用量页（「对话 / 用量 / 发现 / 轨迹」里的用量页）
 
 | 数值 | 来源 | 口径 |
 |---|---|---|
 | 上下文占用 % | `GET /api/conversations/{id}/budget` → `pct` | 最近一次与前一条不同的 usage 采样（跳过结束行重复），跨轮不混算 |
 | 最近输入 / 输出 | 同上 | 该次模型轮次的真实 token |
 | 输出速度 | 同上 → `tps` | 相邻两次不同采样之差 ÷ 时间差；流式中另由前端按字符数估算 `≈N tok/s` |
-| **日历热力格（实时）** | `GET /api/tokens/daily?days=182` | 按 **UTC 日历日**聚合**全部任务与对话**的 `kind='result'` token（输入+输出+缓存读）；五档色阶，悬停显示当天数值 |
-| 压缩与窗口 | budget 接口 | 窗口按所选模型配置解析（pin/绑定 → 全局激活 → 默认 200K）；HARNESS 侧 80% 自动压缩无感续聊 |
+| **日历热力格（实时）** | `GET /api/tokens/daily?days=182` | 按 **UTC 日历日**聚合**全部对话（及历史任务）**的 `kind='result'` token（输入+输出+缓存读）；五档色阶，悬停显示当天数值 |
+| 压缩与窗口 | budget 接口 | 窗口按所选模型配置解析（pin/绑定 → 全局激活 → 默认 200K）；对话侧 80% 自动压缩无感续聊 |
 
-说明：用量页只展示实测数值，不显示原始窗口数字；旧口径里的"按任务分"已改为"任务+对话合并"。截图属历史版本，见 [截图索引](screenshots/README.md)。
+说明：用量页只展示实测数值，不显示原始窗口数字；热力格已把历史任务的 `activity` 与 `conversation_activities` 合并统计。截图属历史版本，见 [截图索引](screenshots/README.md)。
 
 ## 六、右栏 ①：子代理
 
 | 功能 | 行为 |
 |---|---|
-| 委派列表 | `GET /api/harness/workers/{id}`（去重后的委派）；状态 `运行中/已完成/失败`，带耗时与「后台」徽标。 |
-| 点进去看明细 | `GET /api/harness/subagent/{agent}?task=N[&delegation=]`，消费方与任务或**对话** id 皆可；运行中合并 registry 的实时预览（当前工具 + 流式文本），每 1.5s 静默刷新，无需刷新页面。工具调用折叠、回复按 Markdown 渲染。 |
+| 委派列表 | `GET /api/harness/workers/{对话id}`（去重后的委派）；状态 `运行中/已完成/失败`，带耗时与「后台」徽标。 |
+| 点进去看明细 | `GET /api/harness/subagent/{agent}?task=<对话id>[&delegation=]`（参数名仍叫 `task`，值传对话 id）；运行中合并 registry 的实时预览（当前工具 + 流式文本），每 1.5s 静默刷新，无需刷新页面。工具调用折叠、回复按 Markdown 渲染。 |
 | 子代理类型 | 对话侧：`general` 通用 / `explore` 只读侦察 / `verify` 验证；由模型自行决定是否派发。 |
 | 停止后台委派 | `POST /api/harness/delegations/{id}/{did}/stop`。只对**运行中**的委派有效；重启后的历史委派不能再停（返回 400 并说明）。 |
-| 委派结果正文 | `GET /api/harness/delegations/{id}/{did}`，内容寻址的结果文件。 |
-| 为什么子代理不会被父轮次杀掉 | 子代理用 `context.WithoutCancel(parent)`；**默认不限时**（模型自主观察进度），可用 `HARNESS_SUBAGENT_TIMEOUT` 设上限（如 `30m`，`off`/`0` 不限）——旧的 10 分钟静默截止会无结果地杀掉长任务，已移除。父轮次结束只拒绝**新开**子代理。 |
+| 向运行中的子代理插队 | 明细底部输入框：指令在子代理的**下一个工具边界**送达（`POST /api/harness/delegations/{id}/{did}/insert`），不重启它、不改它的工具集；头部显示「待送达 N」。子代理结束仍未送达的指令会转投父对话并标注「未送达」，不会静默丢弃（ADR-0013）。 |
+| 委派结果正文 | 委派列表接口 `GET /api/harness/workers/{id}` 已返回结果摘要；`GET /api/harness/delegations/{id}/{did}` 读取端点已在 S6-TRIM 删除。 |
+| 为什么子代理不会被父轮次杀掉 | 子代理用 `context.WithoutCancel(parent)`；**不设任何时长预算**（模型自主观察进度），运行到完成，只有显式停止或服务关闭会取消；旧的 10 分钟静默截止与 `HARNESS_SUBAGENT_TIMEOUT` 均已移除（ADR-0014）。父轮次结束只拒绝**新开**子代理。 |
 | 并发上限 | 「设置 → 运行开关 → 子代理最大并发数量」`subagent_max_parallel`（0=不限），达上限时模型收到"等待已有子代理完成"。 |
 | 独立上下文 | 子代理有自己的 transcript 与上下文窗口，不占父对话的上下文；其 LLM 用量单独计（`worker="subagent"`）。 |
 | 为什么不能递归 | 子代理定义的工具白名单不含 `Agent` 工具。 |
@@ -126,34 +133,28 @@
 | 页签 | 功能 | 端点 |
 |---|---|---|
 | **文件** | 文件树 + 大小；点击预览 | `GET /api/conversations/{id}/files`、`GET /api/conversations/{id}/file?path=` |
-| **DIFF** | 对话没有基线，明确提示"不提供 DIFF"（历史任务仍保留） | — |
-| **终端** | 在会话目录执行 shell，60s 超时（可调 ≤300s），输出截断；可勾选「交给 agent」把输出注入会话 | `POST /api/conversations/{id}/exec` |
+| **终端** | 在会话目录执行 shell，60s 超时（接口允许 ≤300s），输出截断；可勾选「交给 agent」把输出注入会话 | `POST /api/conversations/{id}/exec` |
 
 要点：
 
-- **项目目录互斥**（后端能力，控制台不再提供改绑入口）：一个目录同一时刻只归一个活任务，冲突返回 409 并点名占用者。
-- **基线位置**：运行默认使用任务自有目录；若通过 API 绑定项目目录，基线不写进该目录，改放 `<data>/baselines/<taskID>`。
-- **路径校验**：必须绝对路径、必须存在且是目录、不能含 `..`。
-- **没有基线时**：DIFF 明确显示 `baseline=false` 并说明原因，不假装"没有变更"。
+- **对话没有项目目录概念**：界面不提供目录选择或改绑入口，工作目录固定为 `<data>/sessions/conv-<id>/`。
+- **不提供 DIFF 页签**：对话没有基线，工作台只保留文件与终端；不要把它写成"暂时没有变更"。
 - **文件预览**：1 MiB 上限、二进制拒绝、`safeJoin` 防路径穿越。超大/二进制不内联，直接说明。
-- **人执行的命令**以 `worker=human`、`tool=human.sh` 写两条活动，事件流与回放里能区分"人做的"。
-- **检查点目录** `.harness-checkpoints` 在 sidecar 名单里，不出现在文件树/DIFF/基线。
+- **人执行的命令**以 `worker=human`、`tool=Bash` 写 tool_use / tool_result 两条活动，事件流与回放里能区分"人做的"。
+- **检查点目录** `.harness-checkpoints` 在 sidecar 名单里，不出现在文件树。
 
 ## 八、右栏 ③④：浏览器 与 系统
 
 ### 浏览器
 
-| 页签 | 功能 | 端点 |
+| 区块 | 功能 | 端点 |
 |---|---|---|
-| 会话 | 两个 MCP 服务器状态（Playwright / DevTools）、重建会话（返回耗时）、标签开/关 | `GET /api/harness/browser/sessions`、`POST …/restart`、`GET|POST …/tabs` |
-| F12 | DevTools 的 console 错误（按 error/warn 分级）+ 最近 `mcp__browser__*` / `mcp__chrome-devtools__*` 动作 | `GET /api/harness/browser?task=N` |
-| 截图 | 最近一张浏览器截图，点击看原图 | `GET /api/harness/shot/{hash}` |
+| MCP 服务器 | Playwright（browser）与 DevTools（F12）两个 MCP 服务器：是否配置、是否启用、已缓存工具数、`npx` 是否可用 | `GET /api/harness/browser` |
+| DevTools（F12） | DevTools 的 console 错误（按 error/warn 分级）+ 最近 `mcp__browser__*` / `mcp__chrome-devtools__*` 动作 | 同上（`console_errors` / `recent`） |
 
-- **一任务一会话**：Playwright 与 chrome-devtools 共用同一会话条目，所以 F12 连的是同一个浏览器上下文。
-- **崩溃恢复**：某服务器失败 → `MarkBroken` → 下次 `Ensure` 只重建那一个，互不牵连。
-- **回收**：会话空闲 30 分钟回收；截图 TTL 24h + 上限 2000 张。
-- **诚实的边界**：**network 面板没有**。后端只把 chrome-devtools 输出按 console 级别解析，没有请求/响应表。界面直接写明"不在此版本"，**不画空表格**。
-- 截图契约只有一条：工具结果摘要里的 `[thumb] <sha256>`。没有截图就说"还没有截图"，不显示破图。
+- **工具走 MCP 面**：对话的浏览器工具由 agent 直接调用 `mcp__browser__*`；服务端断线时下一次工具调用会自动重连。
+- **诚实的边界**：**没有控制台侧的会话/标签/截图页**。会话管理器随 ADR-0007 的任务运行时移除，截图经 MCP 工具结果回传，不再有内容寻址图床。
+- **network 面板没有**。后端只把 chrome-devtools 输出按 console 级别解析，没有请求/响应表。界面直接写明"不在此版本"，**不画空表格**。
 
 ### 系统
 
@@ -161,10 +162,12 @@
 |---|---|---|
 | 就绪 | 数据库 / 模型 / 技能 / 浏览器 MCP **四项分别**给 ok + detail + hint | `GET /api/harness/ready` |
 | 能力 | 全部供给面：`surface`、`exec`（可执行）、`concurrency_safe`（并行安全）、`deferred`（延迟解锁）、启用状态 | `GET /api/harness/capabilities` |
-| 回放 | 指纹、轮次/条目/拒绝事件计数、工具分布、Markdown 原文展开 | `GET /api/harness/replay?task=N` |
-| 取证 | 有绑定 / 无绑定的发现逐条列出（**只报告，不阻止**提交或导出） | `GET /api/harness/evidence-integrity?task=N` |
+| 回放 | 指纹、轮次/条目/拒绝事件计数、工具分布、Markdown 原文展开 | `GET /api/conversations/{id}/replay` |
+| 流量 | F12 流量表（host / 方法 / 状态 / 关键字过滤），点开看请求与响应正文 | `GET /api/traffic`、`GET /api/traffic/exchange?id=` |
+| 日志 | 内存环最近日志 + 已落库更早日志，翻页加载 | `GET /api/logs`、`GET /api/logs/history?before=`、`GET /api/stats` |
 
 - 四项独立失败：缺模型="引擎 idle"，缺技能只是少一层领域知识，缺浏览器只影响浏览器工具。**不把四种原因合并成"卡住了"**。
+- 回放是只读投影，读的是该对话的 `conversation_activities` + revision；被截断时界面明说"不能据此判定一致性"。
 - 能力里的 `exec` / `concurrency_safe` 是**事实描述，不是风险评分**。判据留在操作者手里（ADR-0005）。
 
 ## 九、布局与响应式（含刚修的两个缺陷）
@@ -191,17 +194,17 @@
 
 | 子页 | 能做什么 |
 |---|---|
-| 供应商与模型 | 增删改 LLM 端点（格式/密钥/模型/上下文窗口）；发现模型清单；激活某个配置作为默认；测试连通性。**仓库不带任何预设供应商**。 |
+| 供应商与模型 | 供应商是持久化的连接容器（名称/协议/端点/代理/密钥）；模型在其下自由增删，删除模型不会删除供应商，删除空供应商才会移除连接配置。编辑模型参数：**最大输出 Token 数**（留空 = 不强制限制，请求不带上限；Anthropic 因字段必填回退平台默认 8192）、OpenAI 的 `max_tokens` / `max_completion_tokens` 字段选择、思考配置与重试覆盖；发现模型清单；激活某个模型作为全局默认（删除默认模型时自动改选下一个）；测试连通性。模型表列出「输出上限」列。**仓库不带任何预设供应商**。 |
 | 插件 · MCP | 增删改 MCP 服务器（名称、传输方式、启用状态）；刷新工具列表。 |
-| 技能 | 列出 `skills/` 下的技能；上传、文件树、单个文件读写、未命中统计。 |
+| 技能 | 列出 `skills/` 下的技能；上传、文件树、单个文件读写、未命中统计。内置黑盒技能库（侦察/各类漏洞验证/证据标准/报告写作，ADR-0010）默认绑定对话 agent（harness/渗透测试），对话中按 description 自动触发；系统提示带阶段路由段与分流表（侦察→分流→验证→证据→报告，含本轮流量/浏览器能力事实），保证在对的时机用对的技能；单 agent 可见性经 `/api/visibility/skill/*` 开关（界面暂无入口）。 |
 | 权限与审批 | 审批规则（`allow`/`ask`/`deny`）分组为内置/自定义，规则默认单行省略、点开看完整正则；增删改、开关、LLM judge 配置。**审批门是唯一否决点**，前端只是它的入口。 |
-| 会话日志 | 读 `/api/llm/usage`（**始终记录**的用量账本）：每次 LLM 调用的模型、输入/输出 token、耗时与状态，最近 60 条。正文录制是可选的 `llm_record` 开关。 |
-| 运行环境 | 只读展示服务、版本、监听地址、运行期预算；**工具执行器**（Windows 默认优先 Git Bash，可自动检测 / 原生资源管理器选择 / 站内浏览并保存）；**全局出口代理**（目标流量、LLM、搜索在未单独配代理时统一走它，保存即生效）。 |
-| 运行开关 | 流量捕获、Agent 自动绑定流量、LLM 轮询（故障转移）、LLM 正文录制、**子代理最大并发数量**（0=不限）。 |
-| 存储管理 | 数据目录占用分布（按分类）与时间线；批量永久删除 / 移入垃圾桶 / 复制 / 移动到指定目录；垃圾桶可恢复、可清空。 |
+| 会话日志 | 读 `/api/llm/usage`（**始终记录**的用量账本）：每次 LLM 调用的模型、输入/输出 token、耗时与状态，最近 60 条；对话轮次带 `task_id=conv-<id>`（子代理继承），取消记为 `canceled` 而不是 `error`。正文录制是可选的 `llm_record` 开关。 |
+| 运行环境 | 只读展示服务、版本、监听地址、**运行时长**（不设墙钟预算：主对话与子代理运行到完成，仅显式停止/关闭服务会取消）与 agent 步数上限；**工具执行器**（Windows 默认优先 Git Bash，可自动检测 / 原生资源管理器选择 / 站内浏览并保存）；**全局出口代理**（目标流量、LLM、搜索在未单独配代理时统一走它，保存即生效）。 |
+| 运行开关 | 流量捕获、Agent 自动绑定流量、LLM 正文录制、AI 自动命名标题、**子代理最大并发数量**（0=不限）、**开局子代理策略**（自主 / 确认 / 不主动）。LLM 路由轮询/故障转移已移除（ADR-0015）。 |
+| 存储管理 | 数据目录占用分布（按分类）与时间线；批量永久删除 / 移入垃圾桶 / 复制 / 移动到指定目录；垃圾桶可恢复、可清空。删除/移动/复制/恢复 **流量记录** 条目前会自动暂停内嵌录制代理并关闭其 SQLite 索引（Windows 文件句柄会挡住 `_index` 删除），操作后自动重建并重启录制；重启失败会在界面提示并以 `warning` 返回，不会静默关闭流量捕获。 |
 | 更新 | 检查并应用服务端更新（应用后守护脚本重启）。 |
-| 账户安全 | 改管理密码用服务器上的 `./reset-password.sh`。 |
-| 外观 | 亮/暗/跟随系统（首帧前应用）；**思考过程默认展开**开关。 |
+| 账户安全 | 在当前密码验证后改管理密码（`POST /api/auth/change-password`，新密码 ≥8 位、≤72 字节）；忘记密码才用服务器上的 `./reset-password.sh`。 |
+| 外观 | 亮/暗/跟随系统（首帧前应用）；**思考详情默认展开**开关（关闭时思考只显示单行概要）。 |
 
 ## 十一、命令面板与快捷键
 
@@ -217,36 +220,42 @@
 > 侧栏折叠、打开终端等**目前只有按钮入口，没有键盘快捷键**——不要以为有。
 > 新增快捷键前先在这个表里登记。
 
-命令面板的分组：**操作**（新建对话 / 新建运行）、**任务**（每个运行，显示 `#id · status`）。过滤是大小写不敏感子串，**不做模糊打分**——错误排序会在用户按方向键时把行换掉。关键词可命中标签之外的词（如 `new chat` 命中「新建对话」）。
+命令面板只有一个分组 **操作**：新建对话、发现列表。过滤是大小写不敏感子串，**不做模糊打分**——错误排序会在用户按方向键时把行换掉。关键词可命中标签之外的词（如 `new chat` 命中「新建对话」）。
 
-## 十二、浏览器的存储与运行期
+## 十二、存储与运行期
+
+（数据目录顶层分类与「设置 → 存储管理」一致：`sessions` / `tasks` / `transcripts` / `browser` / `delegations` / `traffic` / `evidence` / `checkpoints` / `baselines`。）
 
 | 项 | 位置 |
 |---|---|
-| 任务目录（默认） | `<data>/tasks/<id>` |
-| 项目目录（仅 API 绑定后） | 用户指定目录；基线改放 `<data>/baselines/<taskID>`，控制台不提供入口 |
+| 会话工作区 | `<data>/sessions/conv-<id>/`（文件树、终端、检查点都在这里） |
 | transcript | `<data>/transcripts/<session>.jsonl`，子代理在 `<data>/transcripts/<session>/subagents` |
-| 浏览器截图 | `<data>/browser/<sha256>.png`（内容寻址，同图只存一份） |
-| 委派结果 / 隔离目录 / journal | `<data>/delegations/<taskID>/<did>/`、`delegations.jsonl` |
-| 检查点 | `<data>/checkpoints/<taskID>` |
+| 委派隔离目录 / journal | `<data>/delegations/conv-<id>/<did>/`、`delegations.jsonl` |
+| 检查点 | `<data>/sessions/conv-<id>/.harness-checkpoints`（随会话工作区） |
 | 流量证据 blob | `<data>/evidence/blobs/<hash前2位>/<hash>.bin` |
 | 流量记录（mitmproxy） | `<data>/traffic`（`-proxy` 端口，默认 `127.0.0.1:8798`，`-proxy ""` 关闭） |
+| 历史任务（只读） | `<data>/tasks/<id>/`、`<data>/baselines/<taskID>/`，仅旧数据 |
 
 **进程内状态**（重启即失，已知边界）：
 
-- 委派注册表：记录落 journal，**重启后仍可审计**（历史委派变 `failed` 并写明原因，不能再 stop）。
-- 浏览器会话：纯内存，重启即失；下次工具调用重建。
+- 委派注册表：记录落 journal；**重启后仍可审计**，`running` 的后台委派恢复为 `interrupted` 并在同一记录上重派，前台委派封为失败（不能再 stop）。
+- 对话运行态（`chatBusy`/`chatCancel`/流式草稿）：纯内存；重启后未完成轮次由 `resumeInterruptedConversations` 重驱动，但已生成的 token 流本身不可恢复。
+- 插队队列（父对话与子代理）：纯内存；用户气泡与 `steer_ack` 送达审计已落库，但重启会丢失尚未送达的实时队列（ADR-0013 已写明）。
 - 事件流游标：客户端持有 `since`，服务端不存。
 
 ## 十三、明确没有的功能（不写"即将支持"）
 
 | 没有 | 原因 |
 |---|---|
+| 任务入口 / 任务列表 | ADR-0007 删除任务运行时；旧任务只在数据库里，作为历史数据 |
 | F12 的 network 结构化面板 | 后端未建模请求/响应表 |
-| DIFF 的行级评论、逐 hunk stage | 需要 VCS 语义；本项目 DIFF 是与基线对比，不引入 git 依赖 |
-| 终端多标签 / 分屏 | 一任务一终端足够；多标签增加会话生命周期管理面 |
+| 工作台 DIFF | 对话没有基线；当前工作台只有文件与终端，不提供 DIFF 页签（任务时代遗留的 DIFF 视图已随 ADR-0007 下线） |
+| 终端多标签 / 分屏 | 一对话一终端足够；多标签增加会话生命周期管理面 |
 | 语法高亮文件预览 | 只做纯文本预读，避免新增前端依赖 |
 | 任务级权限开关 | 后端没有这个能力；界面禁用并写明 |
+| 视觉 / 多模态（图片内联给模型） | 业主 2026-12-09 裁定不做（ADR-0012）：图片按普通文件上传，模型用 Read/Bash 读取；没有 image 块与模型视觉能力位 |
+| 中途真抢占模型流（含工具在跑时立即注入） | 本 SDK 在流式期间执行工具，取消模型流会连带中断工具；只提供边界插队与显式「立即打断」（ADR-0013） |
+| 运行时长预算 / 超时上限 | **没有**：主对话与子代理都不设墙钟预算，也不会因定时器中断正在执行的工具；只有显式停止或服务关闭会取消（ADR-0014） |
 | 跨进程停止委派 | 需要另一个 ADR；ADR-0005 不做跨会话编排 |
 | Agent Teams / leader-member 邮箱 | 与 ADR-0005「单 agent 决策权」冲突 |
 
@@ -257,10 +266,8 @@
 | 端点 | 为什么还没接 |
 |---|---|
 | `GET/PUT/POST /api/harness/permission*` | 权限替换/授权属危险操作，需要单独设计确认流程 |
-| `POST /api/harness/consistency` | 双跑对比，CLI 门禁已在用；控制台需要"选两个任务"的交互 |
-| `GET /api/harness/scenarios` | 场景集只读元信息，单独一页价值不大 |
-| `GET /api/harness/interventions` | S2 干预原语的只读索引，轨迹页已能覆盖日常使用 |
-| `/api/exploration/*` 大部分 | 旧 planner/worker 管线的视图；控制台默认不展示那条产品线 |
+| `/api/agents`、`/api/tools`、`/api/triggers`、`/api/visibility` | 历史任务运行时的管理面（agent 配置/工具覆盖/触发器），随 ADR-0007 不再有控制台入口 |
+| `/api/exploration/*` 大部分 | 旧探索图谱的视图；控制台默认不展示那条产品线（发现列表用的是 `/api/exploration/findings*`） |
 
 调用示例（都需要 Bearer token）：
 
@@ -269,9 +276,8 @@
 curl -s -H "Authorization: Bearer $TOK" localhost:8797/api/harness/ready | jq .
 # 能力清单
 curl -s -H "Authorization: Bearer $TOK" localhost:8797/api/harness/capabilities | jq '.summary'
-# 回放指纹
-curl -s -H "Authorization: Bearer $TOK" "localhost:8797/api/harness/replay?task=1" | jq '{hash,fingerprint}'
-# 绑定项目目录（后端能力；控制台已移除该入口，不再调用）
-curl -s -X PUT localhost:8797/api/tasks/1/project -H "Authorization: Bearer $TOK" \
-  -H 'Content-Type: application/json' -d '{"project_dir":"/home/user/project"}'
+# 回放指纹（按对话）
+curl -s -H "Authorization: Bearer $TOK" "localhost:8797/api/conversations/1/replay" | jq '{hash,fingerprint}'
+# 子代理委派列表（按对话）
+curl -s -H "Authorization: Bearer $TOK" "localhost:8797/api/harness/workers/1" | jq '.delegations'
 ```

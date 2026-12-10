@@ -31,6 +31,22 @@ func findingFilterFromQuery(q url.Values) db.FindingFilter {
 		Query:      q.Get("q"),
 		Sort:       q.Get("sort"),
 		AssetScope: strings.TrimSpace(q.Get("asset_scope")),
+		Verified:   verifiedFilterParam(q.Get("verified")),
+	}
+}
+
+// verifiedFilterParam 解析报告门筛选参数（ADR-0009）：1/true 只要已验证，
+// 0/false 只要待验证，其余（空/未知）不筛。
+func verifiedFilterParam(raw string) *bool {
+	switch strings.ToLower(strings.TrimSpace(raw)) {
+	case "1", "true":
+		v := true
+		return &v
+	case "0", "false":
+		v := false
+		return &v
+	default:
+		return nil
 	}
 }
 

@@ -31,10 +31,15 @@ export function conversationIsRunning(conversation, feedRunning) {
 
 export function conversationControls({ selected, archived = false, running = false, sending = false, stopping = false }) {
   const active = !!selected && !archived;
+  const idle = active && !sending && !stopping;
   return {
-    canSend: active && !running && !sending && !stopping,
-    canStop: active && running && !sending && !stopping,
+    canSend: idle && !running,
+    canStop: idle && running,
     canEdit: active,
+    // Mid-turn insertion: offered only while a turn actually runs. "steer"
+    // lands at the next tool boundary; "interrupt" aborts the generation first.
+    canInsert: idle && running,
+    canInterrupt: idle && running,
   };
 }
 

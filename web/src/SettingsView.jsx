@@ -3,7 +3,7 @@ import { requestJSON } from "./lib/request.js";
 import { defaultProfileId, firstNewDefaultId, profileList } from "./lib/models.js";
 import { ConnectionNotice } from "./WorkspaceFeedback.jsx";
 import { ProviderDialog, EditProviderDialog, EditModelDialog } from "./ModelProviderPanels.jsx";
-import { formatLabel as fmtLabel, groupProviders, providerLabel } from "./lib/providers.js";
+import { formatLabel as fmtLabel, providerDisplayName, providerList } from "./lib/providers.js";
 import { useEffect, useRef, useState } from "react";import { Badge, Box, Button, Card, Checkbox, Code, Flex, Heading, IconButton, ScrollArea, Separator, Dialog, Select, Switch, Table, Text, TextArea, TextField, Tooltip } from "./ui.jsx";
 import { ArrowLeft, ArrowUpCircle, Check, ChevronRight, Cpu, FileText, FolderOpen, HardDrive, KeyRound, Palette, Pencil, Plug, Plus, RefreshCw, Shield, SlidersHorizontal, Sparkles, Terminal, Trash2, Undo2 } from "lucide-react";
 import StorageManager from "./StorageManager.jsx";
@@ -47,12 +47,12 @@ const SECTIONS = [
   { id: "look", label: "外观", icon: Palette },
 ];
 
-export default function SettingsView({ open, onOpenChange, initialSection, appearance, onAppearance, thinkingOpen = true, onThinkingOpen, version, health, toast, onProfilesChange }) {
+export default function SettingsView({ open, onOpenChange, initialSection, appearance, onAppearance, thinkingOpen = false, onThinkingOpen, version, health, toast, onProfilesChange }) {
   const [section, setSection] = useState("models");
   // 每次打开都定位到调用方指定的分区（默认 models；输入框的权限芯片会指定 perm）。
   // 只在 open 翻转时重置，打开后用户自己切分区不受影响。
   useEffect(() => { if (open) setSection(initialSection || "models"); }, [open]); // eslint-disable-line react-hooks/exhaustive-deps
-  const [profiles, setProfiles] = useState([]);
+  const [providers, setProviders] = useState([]);
   const [mcps, setMcps] = useState([]);
   const [skills, setSkills] = useState([]);
   const [rules, setRules] = useState([]);
@@ -83,6 +83,7 @@ export default function SettingsView({ open, onOpenChange, initialSection, appea
   const [addModelFor, setAddModelFor] = useState(null);     // 给某供应商加模型
   const [editProvider, setEditProvider] = useState(null);   // 编辑供应商端点
   const [editModel, setEditModel] = useState(null);         // 编辑模型参数
+  const [deleteProviderTarget, setDeleteProviderTarget] = useState(null); // 空供应商删除确认
   const [modelsBusy, setModelsBusy] = useState(false);
   const modelMutation = useRef(false);
   const profileReload = useRef(null);
@@ -91,7 +92,7 @@ export default function SettingsView({ open, onOpenChange, initialSection, appea
 
   useEffect(() => {
     const resource = {
-      models: ["/api/llm/profiles", "profiles", setProfiles],
+      models: ["/api/llm/providers", "providers", setProviders],
       mcp: ["/api/mcp", "servers", setMcps],
       skills: ["/api/skills", "skills", setSkills],
       perm: ["/api/intercept/rules", "rules", setRules],
@@ -111,7 +112,7 @@ export default function SettingsView({ open, onOpenChange, initialSection, appea
       const items = Array.isArray(data) ? data : data?.[field];
       if (!Array.isArray(items)) throw new Error("列表数据格式无效，请重试");
       update(items);
-      if (section === "models") onProfilesChange?.(items);
+      if (section === "models") onProfilesChange?.(items.flatMap(p => p.models || []));
     }).catch(e => { if (!ac.signal.aborted && (section !== "models" || generation === profileGeneration.current)) setLoadError(e.message); })
       .finally(() => { if (!ac.signal.aborted) setSettingsLoading(false); });
     return () => ac.abort();
@@ -192,14 +193,16 @@ export default function SettingsView({ open, onOpenChange, initialSection, appea
     } finally { setShellBusy(""); }
   }
 
-  async function reloadProfiles() {
+  async function reloadProviders() {
     profileReload.current?.abort();
     const ac = new AbortController(); profileReload.current = ac;
     const generation = ++profileGeneration.current;
     try {
-      const list = profileList(await jfetch("/api/llm/profiles", { signal: ac.signal }));
+      const list = providerList(await jfetch("/api/llm/providers", { signal: ac.signal }));
       if (ac.signal.aborted || generation !== profileGeneration.current) return;
-      setProfiles(list); onProfilesChange?.(list); setLoadError("");
+      setProviders(list);
+      onProfilesChange?.(list.flatMap(p => p.models || []));
+      setLoadError("");
       return list;
     } catch (e) { if (!ac.signal.aborted && generation === profileGeneration.current) setLoadError(e.message); }
   }
@@ -210,13 +213,22 @@ export default function SettingsView({ open, onOpenChange, initialSection, appea
     ++profileGeneration.current; profileReload.current?.abort();
     try {
       const before = profileList(await jfetch("/api/llm/profiles"));
+      // A provider is created first and persists even if a model save below fails:
+      // that is the user-visible contract (deleting the last model keeps it).
+      let providerID = seed?.id;
+      if (!providerID) {
+        const created = await jfetch("/api/llm/providers", { method: "POST", body: JSON.stringify({
+          name: body.provider_name || "", format: body.format, base_url: body.base_url,
+          proxy: body.proxy, api_key: body.api_key,
+        }) });
+        providerID = created?.id;
+        if (!providerID) throw new Error("供应商创建失败，请重试");
+      }
       const created = [];
       let activated = !!defaultProfileId(before);
       for (const model of body.models) {
-        const provider = seed || body;
         const saved = await jfetch("/api/llm/profiles", { method: "POST", body: JSON.stringify({
-          ...model, name: model.model, provider_name: provider.provider_name || "", format: provider.format,
-          base_url: provider.base_url, proxy: provider.proxy, api_key: seed ? "" : body.api_key,
+          ...model, provider_id: providerID, name: model.model,
         }) });
         created.push(saved?.id);
         const id = firstNewDefaultId(before, created);
@@ -226,7 +238,7 @@ export default function SettingsView({ open, onOpenChange, initialSection, appea
         }
       }
     } finally {
-      await reloadProfiles();
+      await reloadProviders();
       modelMutation.current = false; setModelsBusy(false);
     }
   }
@@ -237,16 +249,25 @@ export default function SettingsView({ open, onOpenChange, initialSection, appea
     try {
       await jfetch("/api/llm/profiles/active", { method: "POST", body: JSON.stringify({ id: Number(id) }) });
       toast.success("已切换默认模型");
-      await reloadProfiles();
+      await reloadProviders();
     } catch (e) { toast.error(e.message); }
     finally { modelMutation.current = false; setModelsBusy(false); }
   }
   async function remove(profile) {
-    if (modelMutation.current || profile.is_default) return;
+    if (modelMutation.current) return;
     modelMutation.current = true; setModelsBusy(true);
     try {
       await jfetch(`/api/llm/profiles/${profile.id}`, { method: "DELETE" });
-      toast.success("已删除"); await reloadProfiles();
+      toast.success("已删除模型"); await reloadProviders();
+    } catch (e) { toast.error(e.message); }
+    finally { modelMutation.current = false; setModelsBusy(false); }
+  }
+  async function removeProvider(provider) {
+    if (modelMutation.current || !provider || (provider.models || []).length) return;
+    modelMutation.current = true; setModelsBusy(true);
+    try {
+      await jfetch(`/api/llm/providers/${provider.id}`, { method: "DELETE" });
+      toast.success("已删除供应商"); setDeleteProviderTarget(null); await reloadProviders();
     } catch (e) { toast.error(e.message); }
     finally { modelMutation.current = false; setModelsBusy(false); }
   }
@@ -482,7 +503,7 @@ export default function SettingsView({ open, onOpenChange, initialSection, appea
     finally { setPwBusy(false); }
   }
 
-  const providers = groupProviders(profiles);
+  const modelCount = providers.reduce((n, pv) => n + (pv.models?.length || 0), 0);
 
   return (
     <Dialog.Root open={open} onOpenChange={onOpenChange}>
@@ -519,7 +540,7 @@ export default function SettingsView({ open, onOpenChange, initialSection, appea
       <div className="settings-main">
         <div className="settings-section-header">
           <Text size="3" weight="medium">{SECTIONS.find((s) => s.id === section)?.label}</Text>
-          {section === "models" ? <Text size="1" color="gray">{providers.length} 个供应商 · {profiles.length} 个模型</Text> : null}
+          {section === "models" ? <Text size="1" color="gray">{providers.length} 个供应商 · {modelCount} 个模型</Text> : null}
         </div>
         <ScrollArea style={{ flex: 1 }}>
           <Box className={section === "models" ? "model-settings-content" : undefined} px="5" py="4" style={{ maxWidth: section === "models" ? "none" : 900 }}>
@@ -535,37 +556,40 @@ export default function SettingsView({ open, onOpenChange, initialSection, appea
                   <Button variant="solid" disabled={modelsBusy} onClick={() => setAddProvider(true)}><Plus size={15} />添加供应商</Button>
                 </div>
                 {providers.map((pv) => (
-                  <section key={pv.key} className="provider-card" aria-label={`${providerLabel(pv)} 供应商`}>
+                  <section key={pv.id} className="provider-card" aria-label={`${providerDisplayName(pv)} 供应商`}>
                     <header className="provider-card__header">
                       <span className="provider-card__icon"><Cpu size={21} /></span>
-                      <div className="provider-card__heading"><h3>{providerLabel(pv)}</h3><span className="provider-protocol">{fmtLabel(pv.format)} · {pv.models.length} 个模型{pv.provider_name ? "" : " · 未命名"}</span></div>
+                      <div className="provider-card__heading"><h3>{providerDisplayName(pv)}</h3><span className="provider-protocol">{fmtLabel(pv.format)} · {pv.models.length} 个模型{pv.name ? "" : " · 未命名"}</span></div>
                       <Badge color={pv.api_key_hint ? "green" : "gray"}>{pv.api_key_hint ? "已配置密钥" : "未配置密钥"}</Badge>
                       <div className="provider-card__actions">
-                        <Button size="1" variant={pv.provider_name ? "ghost" : "soft"} onClick={() => setEditProvider(pv)}><Pencil size={13} />{pv.provider_name ? "编辑供应商" : "命名供应商"}</Button>
+                        <Button size="1" variant={pv.name ? "ghost" : "soft"} onClick={() => setEditProvider(pv)}><Pencil size={13} />{pv.name ? "编辑供应商" : "命名供应商"}</Button>
                         <Button size="1" variant="soft" onClick={() => setAddModelFor(pv)}><Plus size={13} />添加模型</Button>
+                        {!pv.models.length ? <Tooltip content="删除空供应商"><IconButton color="red" aria-label={`删除供应商：${providerDisplayName(pv)}`} disabled={modelsBusy} onClick={() => setDeleteProviderTarget(pv)}><Trash2 size={14} /></IconButton></Tooltip> : null}
                       </div>
                     </header>
                     <div className="provider-card__connection"><span>API 端点</span><code title={pv.base_url || "默认端点"}>{pv.base_url || "默认端点"}</code></div>
                     {pv.proxy ? <div className="provider-card__connection"><span>出站代理</span><code>{pv.proxy}</code></div> : null}
-                    <div className="provider-model-table-wrap">
+                    {!pv.models.length ? <p className="provider-picker-empty">暂无模型；供应商连接配置会保留，可随时继续添加模型。</p> : null}
+                    {pv.models.length ? <div className="provider-model-table-wrap">
                       <table className="provider-model-table">
-                        <colgroup><col className="provider-model-column" /><col /><col /><col /><col className="provider-actions-column" /></colgroup>
-                        <thead><tr><th scope="col">模型</th><th scope="col">上下文</th><th scope="col">思考</th><th scope="col">速率</th><th scope="col"><span className="visually-hidden">模型操作</span></th></tr></thead>
+                        <colgroup><col className="provider-model-column" /><col /><col /><col /><col /><col className="provider-actions-column" /></colgroup>
+                        <thead><tr><th scope="col">模型</th><th scope="col">上下文</th><th scope="col">输出上限</th><th scope="col">思考</th><th scope="col">速率</th><th scope="col"><span className="visually-hidden">模型操作</span></th></tr></thead>
                         <tbody>{pv.models.map(m => (
                           <tr key={m.id}>
                             <td><div className="provider-model-name"><span title={m.model}>{m.model}</span>{m.is_default ? <Badge color="green">全局默认</Badge> : null}</div></td>
                             <td>{m.context_window_k ? `${m.context_window_k}K` : "默认"}</td>
+                            <td>{m.max_tokens ? `${m.max_tokens} tok` : "不限"}</td>
                             <td>{[m.thinking_type, m.reasoning_effort].filter(Boolean).join(" / ") || "默认"}</td>
                             <td>{m.rate_per_second ? `${m.rate_per_second}/s` : m.rate_per_minute ? `${m.rate_per_minute}/min` : "不限"}</td>
                             <td><div className="provider-model-actions">
                               <Tooltip content="编辑模型参数"><IconButton aria-label={`编辑模型：${m.model}`} onClick={() => setEditModel(m)}><Pencil size={14} /></IconButton></Tooltip>
                               {!m.is_default ? <Tooltip content="设为全局默认模型"><IconButton aria-label={`设为默认模型：${m.model}`} disabled={modelsBusy} onClick={() => activate(m.id)}><Check size={14} /></IconButton></Tooltip> : null}
-                              <Tooltip content="删除模型"><IconButton color="red" aria-label={`删除模型：${m.model}`} disabled={modelsBusy || m.is_default} onClick={() => remove(m)}><Trash2 size={14} /></IconButton></Tooltip>
+                              <Tooltip content="删除模型"><IconButton color="red" aria-label={`删除模型：${m.model}`} disabled={modelsBusy} onClick={() => remove(m)}><Trash2 size={14} /></IconButton></Tooltip>
                             </div></td>
                           </tr>
                         ))}</tbody>
                       </table>
-                    </div>
+                    </div> : null}
                   </section>
                 ))}
                 {!providers.length ? <div className="provider-settings-empty"><Cpu size={28} /><h3>添加第一个供应商</h3><p>配置 API 端点与模型后，即可在会话中选择并使用。</p></div> : null}
@@ -604,7 +628,7 @@ export default function SettingsView({ open, onOpenChange, initialSection, appea
 
             {section === "skills" && (
               <Flex direction="column" gap="3">
-                <SectionIntro>技能是 agent 可调用的能力包，存在服务端的 skills/ 目录；调用次数来自实际使用记录。</SectionIntro>
+                <SectionIntro>技能是 agent 可调用的能力包，存在服务端的 skills/ 目录；调用次数来自实际使用记录。内置黑盒技能库（侦察、各类漏洞验证、证据标准、报告写作）默认绑定对话 agent（harness/渗透测试），无需配置即可触发；单 agent 的可见技能目前经 `/api/visibility/skill/*` 接口开关，界面暂未提供入口。</SectionIntro>
                 {skills.map((s) => (
                   <Card key={s.name || s} size="1">
                     <Flex direction="column" gap="2">
@@ -734,10 +758,9 @@ export default function SettingsView({ open, onOpenChange, initialSection, appea
                 <Row k="服务" v={health?.service || "artex-harness"} />
                 <Row k="版本" v={health?.version || version || "—"} />
                 <Row k="监听" v={window.location.host} />
-                <Row k="事件协议" v="AG-UI（SSE）" />
-                <Row k="单轮墙钟预算" v="20 分钟（HARNESS_RUN_BUDGET）" />
-                <Row k="最大轮次" v="40（agents.max_turns）" />
-                <Row k="子代理运行时长" v="默认不限（模型自主观察进度）；HARNESS_SUBAGENT_TIMEOUT 可设上限" />
+                <Row k="消息同步" v="轮询（since 游标，运行中 400ms / 空闲 1.2s）" />
+                <Row k="运行时长" v="不设预算：主对话与子代理都运行到完成；仅显式停止或服务关闭会取消" />
+                <Row k="最大轮次" v="按 agent 配置（agents.max_turns，0 = 不限）" />
 
                 <Separator size="4" />
                 <Flex align="center" gap="2">
@@ -819,7 +842,7 @@ export default function SettingsView({ open, onOpenChange, initialSection, appea
 
             {section === "run" && (
               <Flex direction="column" gap="3">
-                <SectionIntro>开关即时保存；流量捕获与 LLM 轮询切换后，后台会重建 agent 以使新状态生效。</SectionIntro>
+                <SectionIntro>开关即时保存；流量捕获切换后，后台会重建 agent 以使新状态生效。</SectionIntro>
                 {runErr ? (
                   <Card size="1"><Text size="1" color="red">{runErr} <Button size="1" variant="soft" onClick={loadRunSettings}>重试</Button></Text></Card>
                 ) : !runSettings ? (
@@ -969,10 +992,10 @@ export default function SettingsView({ open, onOpenChange, initialSection, appea
                 </Flex>
                 <Flex align="center" gap="3">
                   <Box style={{ flex: 1 }}>
-                    <Text size="2">思考过程默认展开</Text>
-                    <Text size="1" color="gray" as="div">关闭后每段思考默认折叠，仍可在消息里单独展开。</Text>
+                    <Text size="2">思考详情默认展开</Text>
+                    <Text size="1" color="gray" as="div">关闭时思考只显示单行概要（生成中显示最新一行）；开启后历史思考默认展开完整正文。</Text>
                   </Box>
-                  <Switch checked={!!thinkingOpen} onCheckedChange={onThinkingOpen} aria-label="思考过程默认展开" />
+                  <Switch checked={!!thinkingOpen} onCheckedChange={onThinkingOpen} aria-label="思考详情默认展开" />
                 </Flex>
               </Flex>
             )}
@@ -982,6 +1005,16 @@ export default function SettingsView({ open, onOpenChange, initialSection, appea
       </div>
       </div>
 
+      <Dialog.Root open={!!deleteProviderTarget} onOpenChange={(o) => !o && setDeleteProviderTarget(null)}>
+        <Dialog.Content maxWidth={420}>
+          <Dialog.Title>删除供应商？</Dialog.Title>
+          <Dialog.Description>「{providerDisplayName(deleteProviderTarget)}」下已没有模型；删除后其端点与密钥配置将一并移除，不可恢复。</Dialog.Description>
+          <Flex gap="2" justify="end">
+            <Button size="1" variant="ghost" disabled={modelsBusy} onClick={() => setDeleteProviderTarget(null)}>取消</Button>
+            <Button size="1" color="red" disabled={modelsBusy} onClick={() => removeProvider(deleteProviderTarget)}>{modelsBusy ? "删除中…" : "确认删除"}</Button>
+          </Flex>
+        </Dialog.Content>
+      </Dialog.Root>
       <ProviderDialog open={addProvider} onClose={() => setAddProvider(false)}
         onSave={async (body) => { try {
           await createModels(body);
@@ -995,11 +1028,11 @@ export default function SettingsView({ open, onOpenChange, initialSection, appea
         } catch (e) { toast.error(e.message); throw e; } }} />
       <EditProviderDialog pv={editProvider} onClose={() => setEditProvider(null)}
         onSave={async (patch) => { try {
-          for (const m of editProvider.models) await jfetch("/api/llm/profiles", { method: "POST", body: JSON.stringify({ ...m, id: Number(m.id), provider_name: patch.provider_name, api_key: patch.api_key || "", base_url: patch.base_url, proxy: patch.proxy }) });
-          toast.success("供应商已更新"); setEditProvider(null); reloadProfiles();
+          await jfetch("/api/llm/providers", { method: "POST", body: JSON.stringify({ ...patch, id: Number(editProvider.id) }) });
+          toast.success("供应商已更新"); setEditProvider(null); reloadProviders();
         } catch (e) { toast.error(e.message); throw e; } }} />
       <EditModelDialog model={editModel} onClose={() => setEditModel(null)}
-        onSave={async (b) => { try { await jfetch("/api/llm/profiles", { method: "POST", body: JSON.stringify({ ...b, id: Number(b.id) }) }); toast.success("模型已更新"); setEditModel(null); reloadProfiles(); } catch (e) { toast.error(e.message); throw e; } }} />
+        onSave={async (b) => { try { await jfetch("/api/llm/profiles", { method: "POST", body: JSON.stringify({ ...b, id: Number(b.id) }) }); toast.success("模型已更新"); setEditModel(null); reloadProviders(); } catch (e) { toast.error(e.message); throw e; } }} />
       <MCPDialog server={mcpDialog} onClose={() => setMcpDialog(null)} onSave={saveMCP} />
       <RuleDialog rule={ruleDialog} onClose={() => setRuleDialog(null)} onSave={saveRule} />
       <SkillDialog open={skillDialog} onClose={() => setSkillDialog(false)} onSave={saveSkill} />
@@ -1060,7 +1093,6 @@ const Row = ({ k, v }) => (
 const RUN_TOGGLES = [
   { key: "traffic_capture", label: "流量捕获", hint: "开启后 agent 流量经录制代理，可绑定到发现做证据；关闭后 agent 不再挂代理、不再有流量工具。" },
   { key: "agent_traffic_binding", label: "Agent 自动绑定流量", hint: "登记漏洞时自动把录到的流量绑定到该发现（手动绑定始终可用）。" },
-  { key: "llm_pool_enabled", label: "LLM 轮询（故障转移）", hint: "当前模型配置不可用时，自动切到下一个已配置的模型。" },
   { key: "llm_record", label: "LLM 调用正文录制", hint: "额外保存完整的请求/响应正文用于排查；会话日志的 token 用量无需开启此项。" },
   { key: "conversation_ai_title", label: "AI 自动命名标题", hint: "新会话首条消息后由模型生成简短标题并替换到侧栏与页签；关闭时沿用截取首行 40 字的标题。" },
 ];

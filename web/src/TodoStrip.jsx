@@ -6,7 +6,7 @@ import { summarizeTodos } from "./lib/todos.js";
 /* 待办进度条：贴在输入框上方，实时反映模型 TodoWrite 维护的计划。
  * 无待办时整条隐藏（不占视觉空间）；有待办时默认展开，可折叠（记忆在本地）。
  * 状态图标与主对话流一致：未开始=空心圆、进行中=转圈、完成=绿勾+删除线。 */
-export default function TodoStrip({ convId, taskId, generating = false }) {
+export default function TodoStrip({ convId, generating = false }) {
   const [items, setItems] = useState([]);
   const [open, setOpen] = useState(() => {
     try { return localStorage.getItem("artex.todoOpen") !== "collapsed"; } catch { return true; }

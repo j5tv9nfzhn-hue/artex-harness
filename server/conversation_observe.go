@@ -1,10 +1,10 @@
 package server
 
-// Conversation observation surface: 轨迹 (trajectory) and 检查点 (checkpoints).
+// Conversation observation surface: 轨迹 (trajectory). 检查点没有独立页面——
+// 文件和消息的回滚合并在气泡回滚里（ADR-0011），快照仍由 openConversationTurn 拍。
 //
 // These reuse the exact HARNESS primitives tasks use — revisioned turns →
-// replay.Run → trajectory.View, and per-turn workspace snapshots via
-// harness/checkpoint — but keyed by conversation. The data comes from
+// replay.Run → trajectory.View — keyed by conversation. The data comes from
 // conversation_activities (stamped with revision) and conversation_revisions.
 
 import (
@@ -81,7 +81,7 @@ func (s *Server) conversationTrajectory(w http.ResponseWriter, r *http.Request) 
 		"view":            view,
 		"system_versions": trajectory.SystemPromptVersions(run),
 		"subagents":       trajectory.Subagents(run),
-		"note": "轨迹是对话各轮次活动的只读投影（与任务轨迹同源：revision 分轮）。未知 kind 一律保留。",
+		"note":            "轨迹是对话各轮次活动的只读投影（与任务轨迹同源：revision 分轮）。未知 kind 一律保留。",
 	})
 }
 
@@ -107,56 +107,3 @@ func (s *Server) conversationReplay(w http.ResponseWriter, r *http.Request) {
 	}
 	writeJSON(w, http.StatusOK, map[string]any{"run": run, "markdown": replay.RenderMarkdown(run), "hash": run.Hash()})
 }
-
-// conversationCheckpoints serves GET /api/conversations/{id}/checkpoints[/{rev}]
-// and POST .../{rev}/restore, mirroring the task endpoints.
-func (s *Server) conversationCheckpoints(w http.ResponseWriter, r *http.Request) {
-	c, _, ok := s.conversationForPath(w, r)
-	if !ok {
-		return
-	}
-	store := s.conversationCheckpointStore(c.ID)
-	if revRaw := r.PathValue("rev"); revRaw != "" {
-		rev, err := strconv.ParseInt(revRaw, 10, 64)
-		if err != nil || rev <= 0 {
-			writeErr(w, http.StatusBadRequest, "bad revision")
-			return
-		}
-		plan, err := store.Preview(rev)
-		if err != nil {
-			writeErr(w, http.StatusNotFound, err.Error())
-			return
-		}
-		writeJSON(w, http.StatusOK, map[string]any{"plan": plan})
-		return
-	}
-	cps, err := store.List()
-	if err != nil {
-		writeErr(w, http.StatusInternalServerError, err.Error())
-		return
-	}
-	writeJSON(w, http.StatusOK, map[string]any{
-		"conversation": c.ID, "checkpoints": cps, "dir": store.Dir(),
-		"note": "每轮开始时对会话工作区做哈希快照；回滚只恢复被捕获的常规文件。",
-	})
-}
-
-// conversationCheckpointRestore serves POST /api/conversations/{id}/checkpoints/{rev}/restore.
-func (s *Server) conversationCheckpointRestore(w http.ResponseWriter, r *http.Request) {
-	c, _, ok := s.conversationForPath(w, r)
-	if !ok {
-		return
-	}
-	rev, err := strconv.ParseInt(r.PathValue("rev"), 10, 64)
-	if err != nil || rev <= 0 {
-		writeErr(w, http.StatusBadRequest, "bad revision")
-		return
-	}
-	plan, err := s.conversationCheckpointStore(c.ID).Restore(rev)
-	if err != nil {
-		writeErr(w, http.StatusBadRequest, err.Error())
-		return
-	}
-	writeJSON(w, http.StatusOK, map[string]any{"restored": rev, "plan": plan})
-}
-

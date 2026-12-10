@@ -1,5 +1,9 @@
 # 13 · 控制台接线、主题统一、委派持久化
 
+> **历史记录（2026-11-17）**：文中接线的任务侧端点（`/api/harness/browser/sessions`、
+> `/api/harness/shot`、`/api/harness/replay?task=`、`PUT /api/tasks/{id}/project`）已在
+> ADR-0007 删除；控制台当前的浏览器/系统面板行为见 [15-FEATURES.md](15-FEATURES.md) §八。
+
 日期：2026-11-17　基线：`8582852`（main，工作树干净）
 
 本轮解决三类问题，每一类都对应一个**可复现的现状缺陷**，不是"顺便重构"：

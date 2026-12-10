@@ -358,16 +358,30 @@ func (t *Traffic) CACertPath() string {
 // Start runs the proxy (blocking); run in a goroutine.
 func (t *Traffic) Start() error { return t.proxy.Start() }
 
-// Close waits for background tree reclamation to finish before closing the
-// index, so shutdown never leaves a goroutine unlinking files out from under a
-// removed data directory. Index-space reclamation is signalled to stop first:
-// it holds a whole minutes-long budget, and finishing it is never worth delaying
-// shutdown for — the next deletion resumes it.
+// Close stops the listening proxy and waits for background tree reclamation
+// before closing the index, so shutdown never leaves a goroutine unlinking files
+// out from under a removed data directory. Stopping the listener matters for
+// storage deletion on Windows: the SQLite index (WAL) keeps a handle on
+// `_index/index.sqlite`, and an open handle makes RemoveAll/Rename fail.
+// Index-space reclamation is signalled to stop first: it holds a whole
+// minutes-long budget, and finishing it is never worth delaying shutdown for —
+// the next deletion resumes it.
 func (t *Traffic) Close() error {
+	// Signal background reclamation first (it may hold wmu for minutes), then
+	// stop the listener, wait for reclaim, and finally take the record lock so no
+	// exchange transaction is still writing when the SQLite index is closed.
 	if t.closed != nil {
 		t.closeOnce.Do(func() { close(t.closed) })
 	}
+	if t.proxy != nil {
+		_ = t.proxy.Close()
+	}
 	t.reaping.Wait()
+	t.wmu.Lock()
+	defer t.wmu.Unlock()
+	if t.db == nil {
+		return nil
+	}
 	return t.db.Close()
 }
 

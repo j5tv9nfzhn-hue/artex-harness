@@ -32,7 +32,10 @@ trap 'exit 143' TERM
 
 "./dist/dev/$binary" -addr 127.0.0.1:8797 -proxy 127.0.0.1:8798 -data "$PWD/data-harness" -open-browser=false &
 backend_pid=$!
-(cd web && exec node node_modules/vite/bin/vite.js --host 127.0.0.1 --port 3020 --strictPort) &
+# --force: 每次启动重新预构建依赖并刷新模块 URL 的缓存指纹。开发服务被强杀后
+# 浏览器缓存条目可能损坏（ERR_CACHE_READ_FAILURE 导致懒加载模块 Failed to fetch），
+# 指纹变化会强制浏览器重新拉取；代价只是启动时一次预构建。
+(cd web && exec node node_modules/vite/bin/vite.js --force --host 127.0.0.1 --port 3020 --strictPort) &
 frontend_pid=$!
 info "启动中：前端 http://localhost:3020/app/；API http://127.0.0.1:8797；代理 127.0.0.1:8798（Ctrl-C 退出）"
 

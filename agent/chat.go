@@ -2,17 +2,18 @@ package agent
 
 import (
 	"context"
-	"github.com/Autumn-27/artex/agentsdk/normabackend"
 	"os"
 	"path/filepath"
-	"time"
+	"sync"
 
 	"github.com/Autumn-27/artex/agentsdk"
+	"github.com/Autumn-27/artex/agentsdk/normabackend"
 	"github.com/Autumn-27/artex/db"
 	"github.com/Autumn-27/artex/guard"
 	"github.com/Autumn-27/artex/intercept"
 	"github.com/Autumn-27/norma/agentcore"
 	"github.com/Autumn-27/norma/harness"
+	"github.com/Autumn-27/norma/llm"
 	"github.com/Autumn-27/norma/permission"
 	actool "github.com/Autumn-27/norma/tool"
 	"github.com/Autumn-27/norma/transcript"
@@ -49,10 +50,35 @@ type ChatAgent struct {
 	findingLister func(context.Context, int64) ([]*db.DBFinding, error)
 	// maxSubagents caps simultaneously running delegations (nil/0 = unlimited).
 	maxSubagents func() int
+	// skillCaps reports whether traffic capture / browser tools are available
+	// this run. Read per turn only when the turn actually carries the Skill tool;
+	// nil = both report unavailable (conservative:技能正文里引用工具时按缺省写).
+	skillCaps func() (traffic, browser bool)
+	// pendingNotes, when non-nil, is polled by the SDK loop at every tool-turn
+	// boundary of this turn. It returns completion blocks that arrived since the
+	// last poll (host-owned drain-once queue), so a parent that is still working
+	// reacts to a finished background subagent immediately instead of only after
+	// its own turn ends. Wired by the server to the conversation note queue.
+	pendingNotes func(sessionID string) []string
+	// runState tracks per-session live tool activity and recently touched files
+	// (see runstate.go): it lets the server degrade an explicit interrupt when a
+	// running tool is not cancel-safe, and lets compaction re-inject the
+	// working set after a real summary (see workingset.go).
+	runStateMu sync.Mutex
+	runState   map[string]*convRunState
 }
 
 // SetMaxSubagents wires the per-conversation subagent concurrency cap.
 func (c *ChatAgent) SetMaxSubagents(fn func() int) { c.maxSubagents = fn }
+
+// SetSkillCaps wires the per-turn skill-routing capability facts.
+func (c *ChatAgent) SetSkillCaps(fn func() (traffic, browser bool)) { c.skillCaps = fn }
+
+// SetPendingNotes wires the in-turn notification source. The function is keyed by
+// the session id (the conversation key) because one ChatAgent serves many
+// conversations. nil = no in-turn injection (notifications still arrive as the
+// next turn after the current one rests).
+func (c *ChatAgent) SetPendingNotes(fn func(sessionID string) []string) { c.pendingNotes = fn }
 
 // SetFindingReporter enables the conversation report_finding tool.
 func (c *ChatAgent) SetFindingReporter(fn func(context.Context, db.RecordFindingInput) (int64, error)) {
@@ -127,14 +153,14 @@ func chatSystem(agentKey, dataDir, workDir string) string {
 type chatVars struct{ DataDir, Now string }
 
 // Chat runs ONE turn of a conversation with the agent identified by agentKey,
-// resuming prior history keyed by sessionID. maxTurns is the per-turn agent step
-// budget (0 = unlimited). maxDuration is the wall-clock run budget per turn
-// (0 = unlimited); the timer resets each time Chat is called, so a new user
-// message always starts a fresh countdown. webSearch gates network search for
-// THIS agent (the global backend/key still come from the chat agent's config,
-// but each agent decides on/off). emit receives each execution step (thinking /
-// tool_use / tool_result / text / result), tagged with the agent key as the
-// worker lane.
+// resuming prior history keyed by sessionID. maxTurns is the optional step guard
+// (0 = unlimited; agents.max_turns defaults to 0). There is deliberately NO
+// wall-clock budget: a turn runs until the model finishes, the operator stops it,
+// or the process shuts down — a timer must never interrupt an in-flight tool
+// ("tool execution interrupted"). webSearch gates network search for THIS agent
+// (the global backend/key still come from the chat agent's config, but each agent
+// decides on/off). emit receives each execution step (thinking / tool_use /
+// tool_result / text / result), tagged with the agent key as the worker lane.
 // modelRunConfig is the runner's contribution to the shared model/runtime
 // defaults. Extracted so the parity test can assert both conversational runners
 // produce the SAME options for the same inputs (the drift that docs/01 §3 ②
@@ -154,8 +180,8 @@ func (c *ChatAgent) modelRunConfig(webSearchOn bool) ModelRunConfig {
 	}
 }
 
-func (c *ChatAgent) Chat(ctx context.Context, agentKey, sessionID, message string, maxTurns int, maxDuration time.Duration, webSearch bool, emit func(db.Activity)) (string, error) {
-	return c.ChatStream(ctx, agentKey, sessionID, message, maxTurns, maxDuration, webSearch, emit, nil)
+func (c *ChatAgent) Chat(ctx context.Context, agentKey, sessionID, message string, maxTurns int, webSearch bool, emit func(db.Activity)) (string, error) {
+	return c.ChatStream(ctx, agentKey, sessionID, message, maxTurns, webSearch, emit, nil)
 }
 
 // ChatStream is Chat plus an optional partial-text preview callback (see
@@ -180,6 +206,18 @@ var conversationExcludedTools = map[string]bool{
 	// conversationListFindingsTool 补对话面版本。add_task_scope 需要任务行。
 	"list_findings":  true,
 	"add_task_scope": true,
+	// 自证「仅任务上下文有」：读 tasks/覆盖度，对话调用只会拿到空结果。
+	"list_untested_assets": true,
+}
+
+// ConversationExcludedToolNames 返回排除名单的工具名，供 DB 侧迁移解绑
+// harness/pentest 上的死绑定（配置层与运行时层同源，防止两处漂移）。
+func ConversationExcludedToolNames() []string {
+	out := make([]string, 0, len(conversationExcludedTools))
+	for name := range conversationExcludedTools {
+		out = append(out, name)
+	}
+	return out
 }
 
 func filterConversationTools(tools []actool.CoreTool) []actool.CoreTool {
@@ -192,7 +230,7 @@ func filterConversationTools(tools []actool.CoreTool) []actool.CoreTool {
 	return out
 }
 
-func (c *ChatAgent) ChatStream(ctx context.Context, agentKey, sessionID, message string, maxTurns int, maxDuration time.Duration, webSearch bool, emit func(db.Activity), onDelta func(kind, text string)) (string, error) {
+func (c *ChatAgent) ChatStream(ctx context.Context, agentKey, sessionID, message string, maxTurns int, webSearch bool, emit func(db.Activity), onDelta func(kind, text string)) (string, error) {
 	// S4: model/runtime defaults come from ONE place (ModelRunConfig); the
 	// per-request web-search gate is expressed by the config, not by inlining the
 	// whole option block here.
@@ -203,6 +241,10 @@ func (c *ChatAgent) ChatStream(ctx context.Context, agentKey, sessionID, message
 	sessionWorkDir := filepath.Join(c.workDir, "sessions", sessionID)
 	_ = os.MkdirAll(sessionWorkDir, 0o755)
 	ctx = intercept.WithReviewWorkingDirectory(ctx, sessionWorkDir)
+	// Live control state belongs to THIS run; recent files survive across turns
+	// so a later compaction can still re-inject what the model was reading.
+	c.beginSessionRun(sessionID)
+	defer c.endSessionRun(sessionID)
 
 	// Pure assistant: DefaultTools as the base; AugmentTools layers in the key's
 	// visible skills/MCP and lets the DB tools table filter/override. DefaultTools
@@ -247,6 +289,10 @@ func (c *ChatAgent) ChatStream(ctx context.Context, agentKey, sessionID, message
 	if c.findingLister != nil {
 		tools = append(tools, conversationListFindingsTool(conversationIDFromSession(sessionID), c.findingLister))
 	}
+	toolByName := make(map[string]actool.CoreTool, len(tools))
+	for _, t := range tools {
+		toolByName[t.Name()] = t
+	}
 
 	sysBody := chatSystem(agentKey, c.workDir, sessionWorkDir)
 	sysBody += todoSpec()
@@ -259,6 +305,14 @@ func (c *ChatAgent) ChatStream(ctx context.Context, agentKey, sessionID, message
 	if findingReport {
 		sysBody += conversationFindingGuidance
 	}
+	// 技能路由纪律：只在可见技能真的带出 Skill 工具时注入；能力事实每轮现读。
+	if hasSkillTool(tools) {
+		var rt SkillRuntime
+		if c.skillCaps != nil {
+			rt.Traffic, rt.Browser = c.skillCaps()
+		}
+		sysBody += skillRoutingSpec(rt)
+	}
 	system, boundary := deferredSystem(sysBody, def)
 	opts := agentcore.Options{
 		Provider:        normabackend.ToNormaProvider(c.prov),
@@ -270,7 +324,6 @@ func (c *ChatAgent) ChatStream(ctx context.Context, agentKey, sessionID, message
 		PermissionMode:  permission.ModeBypass,
 		WorkingDir:      sessionWorkDir,
 		MaxTurns:        maxTurns,
-		MaxDuration:     maxDuration,
 		// large tool output spills to cmd-output/ under the session dir.
 		// 截断上限用 SDK 默认(tool.Capture 的 30000 字符)。
 		ToolOutputDir: filepath.Join(sessionWorkDir, "cmd-output"),
@@ -280,9 +333,32 @@ func (c *ChatAgent) ChatStream(ctx context.Context, agentKey, sessionID, message
 	}
 	runCfg.ApplyModelDefaults(&opts)
 	TuneHarnessCompaction(opts.Compaction)
+	// Surface compaction as an audit row instead of silently shrinking history.
+	// OnCompact fires only after the history actually changed (micro = stale
+	// tool results cleared, auto = head summarized), so this is a fact, not a
+	// token-drop heuristic. The server stamps it with the turn revision.
+	if emit != nil && opts.Compaction != nil {
+		opts.Compaction.OnCompact = func(kind string, preTokens int) {
+			emit(db.Activity{Worker: agentKey, Kind: "compaction", Summary: compactionNotice(kind, preTokens)})
+		}
+	}
+	// After a real compaction, re-surface the working set (current plan + the
+	// files the model was reading/writing) instead of expecting it to be
+	// re-derived from the prose summary.
+	if opts.Compaction != nil {
+		opts.Compaction.PostCompact = func() []llm.Message {
+			return c.workingSetMessages(sessionID, sessionWorkDir)
+		}
+	}
 	// 会话级持久 TodoStore：跨轮保留同一份计划（原来每轮新建、轮间清零，
 	// 进度条无从展示）。WithTodos 只在 nil 时建新 store，故此处先行注入。
 	opts.Todos = TodoStoreFor(sessionID)
+	// 轮内通知注入：父轮次还在跑时，已完成的子代理结果在工具轮边界被拉进来
+	// （否则只能等父轮次整体结束，白等一轮）。会话 id 即队列键。
+	if c.pendingNotes != nil {
+		sid := sessionID
+		opts.PendingNotes = func() []string { return c.pendingNotes(sid) }
+	}
 	// 工具执行并发上限显式化：norma 默认 10（信号量兜底）。25 仍远胜默认、
 	// 又不至于无界（并发 goroutine 多在等 IO）；真正的闸口是工具自身的
 	// 并发安全分类（写/Bash 独占）与子代理上限设定，而非执行器数量。
@@ -309,6 +385,7 @@ func (c *ChatAgent) ChatStream(ctx context.Context, agentKey, sessionID, message
 	// revealed tools stay callable across the fresh session.
 	seedUnlockFromHistory(normabackend.FromNormaMessages(s.Messages()), def.UnlockSkill)
 	text, _, err := captureRunSessionStream(ctx, s, message, func(r db.Activity) {
+		c.noteToolActivity(sessionID, r, toolByName)
 		if emit != nil {
 			r.Worker = agentKey
 			emit(r)

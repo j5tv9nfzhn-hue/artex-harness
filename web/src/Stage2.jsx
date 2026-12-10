@@ -1,16 +1,10 @@
-// Stage 2 frontend (S6-P1): audit chain, F12 traffic table + replay,
-// pentest report. Lives in the System side panel (System.jsx tabs), the
-// only place the console already renders findings/traffic-adjacent data —
-// the console has no separate findings or traffic page, so these panels
-// reuse its tab + cap-row styling instead of inventing a new route.
+// 流量面板：录制代理抓到的交换列表与单条详情。
+// 挂在 System 侧栏的「流量」标签里，复用该面板的 tab + 卡片样式。
 //
-// Backend contracts (server/harness_verify.go, server.go):
-//   GET  /api/harness/audit-chain?task=   {valid, entries, head_hash, problem, chain[]}
-//   GET  /api/traffic?host=&method=&status=&q=&page=&size=
-//        {enabled, proxy, count, total, exchanges[{id,ts,host,method,url,status,content_type,resp_len}]}
-//   GET  /api/traffic/exchange?id=        {req, resp}
-//   POST /api/traffic/replay              {exchange_id, task_id} -> {reproduced, status, original_status, note, curl}
-//   GET  /api/report/pentest?task=        text/markdown
+// Backend contract (server/traffic.go):
+//   GET /api/traffic?host=&method=&status=&q=&page=&size=
+//       {enabled, proxy, count, total, exchanges[{id,ts,host,method,url,status,content_type,resp_len}]}
+//   GET /api/traffic/exchange?id=         {req, resp}
 import { useCallback, useEffect, useState } from "react";
 import ThemeSelect from "./ThemeSelect.jsx";
 import { Badge, Box, Button, Code, Flex, IconButton, ScrollArea, Text, TextField as RTextField } from "./ui.jsx";
@@ -92,7 +86,7 @@ function statusClass(status) {
 }
 
 // --- F12 traffic table + replay ----------------------------------------
-export function TrafficPanel({ taskId }) {
+export function TrafficPanel() {
   const [host, setHost] = useState("");
   const [method, setMethod] = useState("");
   const [status, setStatus] = useState("");

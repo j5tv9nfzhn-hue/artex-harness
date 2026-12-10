@@ -12,7 +12,12 @@ import (
 // ---------- LLM profiles ----------
 
 type LLMProfile struct {
-	ID            int64   `json:"id"`
+	ID int64 `json:"id"`
+	// ProviderID points at the connection container (llm_providers). The
+	// connection fields below are copies kept in sync by SaveProvider so existing
+	// reader code (provider construction) keeps working; the provider row is the
+	// source of truth.
+	ProviderID    int64   `json:"provider_id"`
 	Name          string  `json:"name"`
 	ProviderName  string  `json:"provider_name"`
 	Format        string  `json:"format"`
@@ -33,13 +38,6 @@ type LLMProfile struct {
 	// "low"/"medium"/"high"/"xhigh"/"max" = 对应强度. 见 agent.Config.NewProvider.
 	ReasoningEffort string `json:"reasoning_effort"`
 	IsDefault       bool   `json:"is_default"`
-	// Priority orders the failover chain: higher goes first. The ACTIVE profile
-	// (IsDefault) always heads the chain regardless of this value.
-	Priority int `json:"priority"`
-	// PoolExclude=true keeps this profile out of the failover chain — it stays
-	// usable when an agent/task binds it explicitly, it just never gets picked up
-	// as a fallback target.
-	PoolExclude bool `json:"pool_exclude"`
 	// Streaming selects the wire protocol: true (default) = streaming (SSE);
 	// false = real non-streaming (stream:false, single JSON response via
 	// Provider.Complete). Non-streaming sidesteps flaky gateway SSE at the cost of
@@ -78,17 +76,43 @@ type RetryOverride struct {
 	Stream  RetryRule `json:"stream"`
 }
 
+// LLMProvider is a connection container. Models (llm_profiles) reference it and
+// may be freely added or removed; deleting the last model leaves the provider
+// intact so its endpoint/key can be reused.
+type LLMProvider struct {
+	ID         int64  `json:"id"`
+	Name       string `json:"name"`
+	Format     string `json:"format"`
+	BaseURL    string `json:"base_url,omitempty"`
+	Proxy      string `json:"proxy,omitempty"`
+	APIKey     string `json:"-"` // never serialized to UI
+	APIKeyHint string `json:"api_key_hint,omitempty"`
+}
+
+// providerCols is the read column list (hint variant, no api key) shared by the
+// list query; providerColsKey is the same with api_key for save/load paths.
+const providerCols = `id,name,format,COALESCE(base_url,''),COALESCE(proxy,''),COALESCE(api_key_hint,'')`
+const providerColsKey = `id,name,format,COALESCE(base_url,''),COALESCE(proxy,''),COALESCE(api_key,'')`
+
+func scanProvider(sc interface{ Scan(...any) error }, into *string, p *LLMProvider) error {
+	err := sc.Scan(&p.ID, &p.Name, &p.Format, &p.BaseURL, &p.Proxy, into)
+	if err == nil && into == &p.APIKey && len(p.APIKey) >= 4 {
+		p.APIKeyHint = "…" + p.APIKey[len(p.APIKey)-4:]
+	}
+	return err
+}
+
 // profileCols is the read column list (hint variant, no api key) shared by the
 // list query; profileColsKey is the same with api_key for the single-row loads.
 const profileRetryCols = `COALESCE(retry_connect_attempts,0),COALESCE(retry_connect_interval_ms,0),COALESCE(retry_empty_attempts,0),COALESCE(retry_empty_interval_ms,0),COALESCE(retry_stream_attempts,0),COALESCE(retry_stream_interval_ms,0)`
-const profileCols = `id,name,format,COALESCE(base_url,''),COALESCE(proxy,''),model,COALESCE(api_key_hint,''),rate_per_second,rate_per_minute,context_window_k,COALESCE(reasoning_effort,''),is_default,priority,pool_exclude,COALESCE(thinking_type,''),COALESCE(streaming,true),COALESCE(max_tokens,0),COALESCE(max_tokens_field,''),COALESCE(session_header_key,''),` + profileRetryCols + `,provider_name`
-const profileColsKey = `id,name,format,COALESCE(base_url,''),COALESCE(proxy,''),model,COALESCE(api_key,''),rate_per_second,rate_per_minute,context_window_k,COALESCE(reasoning_effort,''),is_default,priority,pool_exclude,COALESCE(thinking_type,''),COALESCE(streaming,true),COALESCE(max_tokens,0),COALESCE(max_tokens_field,''),COALESCE(session_header_key,''),` + profileRetryCols + `,provider_name`
+const profileCols = `id,name,format,COALESCE(base_url,''),COALESCE(proxy,''),model,COALESCE(api_key_hint,''),rate_per_second,rate_per_minute,context_window_k,COALESCE(reasoning_effort,''),is_default,COALESCE(provider_id,0),COALESCE(thinking_type,''),COALESCE(streaming,true),COALESCE(max_tokens,0),COALESCE(max_tokens_field,''),COALESCE(session_header_key,''),` + profileRetryCols + `,provider_name`
+const profileColsKey = `id,name,format,COALESCE(base_url,''),COALESCE(proxy,''),model,COALESCE(api_key,''),rate_per_second,rate_per_minute,context_window_k,COALESCE(reasoning_effort,''),is_default,COALESCE(provider_id,0),COALESCE(thinking_type,''),COALESCE(streaming,true),COALESCE(max_tokens,0),COALESCE(max_tokens_field,''),COALESCE(session_header_key,''),` + profileRetryCols + `,provider_name`
 
 // scanProfile reads one row in the profileCols / profileColsKey column order. The
 // 7th column lands in APIKeyHint or APIKey depending on which list the caller used.
 func scanProfile(sc interface{ Scan(...any) error }, into *string, p *LLMProfile) error {
 	err := sc.Scan(&p.ID, &p.Name, &p.Format, &p.BaseURL, &p.Proxy, &p.Model, into,
-		&p.RatePerSecond, &p.RatePerMinute, &p.ContextWindowK, &p.ReasoningEffort, &p.IsDefault, &p.Priority, &p.PoolExclude, &p.ThinkingType, &p.Streaming,
+		&p.RatePerSecond, &p.RatePerMinute, &p.ContextWindowK, &p.ReasoningEffort, &p.IsDefault, &p.ProviderID, &p.ThinkingType, &p.Streaming,
 		&p.MaxTokens, &p.MaxTokensField, &p.SessionHeaderKey,
 		&p.Retry.Connect.Attempts, &p.Retry.Connect.IntervalMS,
 		&p.Retry.Empty.Attempts, &p.Retry.Empty.IntervalMS,
@@ -97,6 +121,35 @@ func scanProfile(sc interface{ Scan(...any) error }, into *string, p *LLMProfile
 		p.APIKeyHint = "…" + p.APIKey[len(p.APIKey)-4:]
 	}
 	return err
+}
+
+// ListProviders returns every provider, including ones whose models have all
+// been deleted (that is the point of the container).
+func (d *DB) ListProviders() ([]*LLMProvider, error) {
+	rows, err := d.Query(`SELECT ` + providerCols + ` FROM llm_providers ORDER BY id`)
+	if err != nil {
+		return nil, err
+	}
+	defer rows.Close()
+	var out []*LLMProvider
+	for rows.Next() {
+		var p LLMProvider
+		if err := scanProvider(rows, &p.APIKeyHint, &p); err != nil {
+			return nil, err
+		}
+		out = append(out, &p)
+	}
+	return out, rows.Err()
+}
+
+// ProviderByID returns one provider with its api key, or nil if not found.
+func (d *DB) ProviderByID(id int64) (*LLMProvider, error) {
+	var p LLMProvider
+	err := scanProvider(d.QueryRow(`SELECT `+providerColsKey+` FROM llm_providers WHERE id=$1`, id), &p.APIKey, &p)
+	if err == sql.ErrNoRows {
+		return nil, nil
+	}
+	return &p, err
 }
 
 func (d *DB) ListProfiles() ([]*LLMProfile, error) {
@@ -137,80 +190,190 @@ func (d *DB) ProfileByID(id int64) (*LLMProfile, error) {
 	return &p, err
 }
 
-// PoolProfiles returns the failover chain in run order, api keys included: the
-// active profile first, then every other keyed profile that isn't excluded, by
-// priority DESC (id ASC to stay stable). Profiles without an api key can't serve
-// a request, so they never enter the chain. The ordering IS the policy — callers
-// walk the slice front to back.
-func (d *DB) PoolProfiles() ([]*LLMProfile, error) {
-	rows, err := d.Query(`SELECT ` + profileColsKey + ` FROM llm_profiles
-WHERE COALESCE(api_key,'') <> '' AND (is_default OR NOT pool_exclude)
-ORDER BY is_default DESC, priority DESC, id ASC`)
+// SaveProvider inserts (id==0) or updates a provider. A blank apiKey on update
+// keeps the stored key. An update propagates the connection fields to every model
+// row in the same transaction, so a provider edit can never leave half the models
+// on old credentials.
+func (d *DB) SaveProvider(p *LLMProvider, apiKey string) (int64, error) {
+	hint := ""
+	if len(apiKey) >= 4 {
+		hint = "…" + apiKey[len(apiKey)-4:]
+	}
+	if p.ID == 0 {
+		var id int64
+		err := d.QueryRow(`INSERT INTO llm_providers(name,format,base_url,proxy,api_key,api_key_hint)
+VALUES ($1,$2,NULLIF($3,''),NULLIF($4,''),NULLIF($5,''),NULLIF($6,'')) RETURNING id`,
+			p.Name, p.Format, p.BaseURL, p.Proxy, apiKey, hint).Scan(&id)
+		return id, err
+	}
+	tx, err := d.Begin()
+	if err != nil {
+		return 0, err
+	}
+	defer tx.Rollback()
+	var res sql.Result
+	if apiKey == "" {
+		res, err = tx.Exec(`UPDATE llm_providers SET name=$2,format=$3,base_url=NULLIF($4,''),proxy=NULLIF($5,'') WHERE id=$1`,
+			p.ID, p.Name, p.Format, p.BaseURL, p.Proxy)
+	} else {
+		res, err = tx.Exec(`UPDATE llm_providers SET name=$2,format=$3,base_url=NULLIF($4,''),proxy=NULLIF($5,''),api_key=$6,api_key_hint=$7 WHERE id=$1`,
+			p.ID, p.Name, p.Format, p.BaseURL, p.Proxy, apiKey, hint)
+	}
+	if err != nil {
+		return 0, err
+	}
+	if n, _ := res.RowsAffected(); n != 1 {
+		return 0, ErrLLMProviderNotFound
+	}
+	if _, err := tx.Exec(`UPDATE llm_profiles SET provider_name=$2,format=$3,base_url=NULLIF($4,''),proxy=NULLIF($5,''),
+api_key = CASE WHEN $6='' THEN api_key ELSE $6 END,
+api_key_hint = CASE WHEN $6='' THEN api_key_hint ELSE $7 END,
+max_tokens_field = CASE WHEN $3 <> 'openai' THEN '' ELSE max_tokens_field END
+WHERE provider_id=$1`,
+		p.ID, p.Name, p.Format, p.BaseURL, p.Proxy, apiKey, hint); err != nil {
+		return 0, err
+	}
+	if err := tx.Commit(); err != nil {
+		return 0, err
+	}
+	return p.ID, nil
+}
+
+// DeleteProvider removes an empty provider. A provider that still has models is
+// rejected rather than cascaded: the UI deletes models one by one (or leaves the
+// provider empty on purpose), and a provider delete must never silently take
+// models with it.
+func (d *DB) DeleteProvider(id int64) error {
+	tx, err := d.Begin()
+	if err != nil {
+		return err
+	}
+	defer tx.Rollback()
+	var locked int64
+	if err := tx.QueryRow(`SELECT id FROM llm_providers WHERE id=$1 FOR UPDATE`, id).Scan(&locked); err != nil {
+		if err == sql.ErrNoRows {
+			return ErrLLMProviderNotFound
+		}
+		return err
+	}
+	var n int
+	if err := tx.QueryRow(`SELECT COUNT(*) FROM llm_profiles WHERE provider_id=$1`, id).Scan(&n); err != nil {
+		return err
+	}
+	if n > 0 {
+		return ErrLLMProviderNotEmpty
+	}
+	if _, err := tx.Exec(`DELETE FROM llm_providers WHERE id=$1`, id); err != nil {
+		return err
+	}
+	return tx.Commit()
+}
+
+// resolveProfileProvider returns the provider a model belongs to. An explicit
+// provider_id always wins. Model edits without one stay on their current
+// provider. Legacy creates (no provider_id) inherit an existing provider by the
+// old grouping key, or create one.
+func (d *DB) resolveProfileProvider(p *LLMProfile) (*LLMProvider, error) {
+	if p.ProviderID != 0 {
+		prov, err := d.ProviderByID(p.ProviderID)
+		if err != nil {
+			return nil, err
+		}
+		if prov == nil {
+			return nil, ErrLLMProviderNotFound
+		}
+		return prov, nil
+	}
+	if p.ID != 0 {
+		var providerID int64
+		err := d.QueryRow(`SELECT COALESCE(provider_id,0) FROM llm_profiles WHERE id=$1`, p.ID).Scan(&providerID)
+		if err != nil && err != sql.ErrNoRows {
+			return nil, err
+		}
+		if providerID != 0 {
+			prov, err := d.ProviderByID(providerID)
+			if err != nil {
+				return nil, err
+			}
+			if prov == nil {
+				return nil, ErrLLMProviderNotFound
+			}
+			return prov, nil
+		}
+	}
+	// Legacy path: a profile created without provider_id (old clients/tests).
+	var id int64
+	var err error
+	if p.APIKey == "" {
+		// Prefer a keyed provider so a legacy "add model" inherits the credential
+		// even if an older keyless row shares the same endpoint.
+		err = d.QueryRow(`SELECT id FROM llm_providers
+WHERE name=$1 AND format=$2 AND COALESCE(base_url,'')=$3 AND COALESCE(proxy,'')=$4
+ORDER BY (COALESCE(api_key,'')='') ASC, id LIMIT 1`, p.ProviderName, p.Format, p.BaseURL, p.Proxy).Scan(&id)
+	} else {
+		err = d.QueryRow(`SELECT id FROM llm_providers
+WHERE name=$1 AND format=$2 AND COALESCE(base_url,'')=$3 AND COALESCE(proxy,'')=$4 AND COALESCE(api_key,'')=$5
+ORDER BY id LIMIT 1`, p.ProviderName, p.Format, p.BaseURL, p.Proxy, p.APIKey).Scan(&id)
+	}
+	if err == nil {
+		return d.ProviderByID(id)
+	}
+	if err != sql.ErrNoRows {
+		return nil, err
+	}
+	prov := &LLMProvider{Name: p.ProviderName, Format: p.Format, BaseURL: p.BaseURL, Proxy: p.Proxy}
+	newID, err := d.SaveProvider(prov, p.APIKey)
 	if err != nil {
 		return nil, err
 	}
-	defer rows.Close()
-	var out []*LLMProfile
-	for rows.Next() {
-		var p LLMProfile
-		if err := scanProfile(rows, &p.APIKey, &p); err != nil {
-			return nil, err
-		}
-		out = append(out, &p)
-	}
-	return out, rows.Err()
+	return d.ProviderByID(newID)
 }
 
-// SaveProfile inserts (id==0) or updates a profile. Empty apiKey on update keeps existing.
+// SaveProfile inserts (id==0) or updates a model. Connection fields are copied
+// from the provider row; the caller's BaseURL/Proxy/APIKey are only consulted on
+// the legacy "no provider_id" create path.
 func (d *DB) SaveProfile(p *LLMProfile) (int64, error) {
-	// Only new models inherit a key, and only within the same named provider
-	// and endpoint. Unnamed legacy providers remain a separate group.
-	if p.ID == 0 && p.APIKey == "" {
-		err := d.QueryRow(`SELECT api_key,COALESCE(api_key_hint,'') FROM llm_profiles
-WHERE provider_name=$1 AND format=$2 AND COALESCE(base_url,'')=$3 AND COALESCE(proxy,'')=$4
-AND COALESCE(api_key,'')<>'' ORDER BY id LIMIT 1`,
-			p.ProviderName, p.Format, p.BaseURL, p.Proxy).Scan(&p.APIKey, &p.APIKeyHint)
-		if err != nil && err != sql.ErrNoRows {
-			return 0, err
-		}
+	prov, err := d.resolveProfileProvider(p)
+	if err != nil {
+		return 0, err
 	}
-	hint := p.APIKeyHint
-	if len(p.APIKey) >= 4 {
-		hint = "…" + p.APIKey[len(p.APIKey)-4:]
-	}
+	p.ProviderID = prov.ID
+	p.ProviderName = prov.Name
+	p.Format = prov.Format
+	p.BaseURL = prov.BaseURL
+	p.Proxy = prov.Proxy
+	p.APIKey = prov.APIKey
+	p.APIKeyHint = prov.APIKeyHint
 	r := p.Retry.Clamped()
 	if p.ID == 0 {
 		var id int64
-		err := d.QueryRow(`INSERT INTO llm_profiles(name,format,base_url,proxy,model,api_key,api_key_hint,rate_per_second,rate_per_minute,context_window_k,reasoning_effort,priority,pool_exclude,thinking_type,streaming,max_tokens,max_tokens_field,session_header_key,retry_connect_attempts,retry_connect_interval_ms,retry_empty_attempts,retry_empty_interval_ms,retry_stream_attempts,retry_stream_interval_ms,provider_name)
-VALUES ($1,$2,NULLIF($3,''),NULLIF($4,''),$5,NULLIF($6,''),NULLIF($7,''),$8,$9,$10,$11,$12,$13,$14,$15,$16,$17,$18,$19,$20,$21,$22,$23,$24,$25) RETURNING id`,
-			p.Name, p.Format, p.BaseURL, p.Proxy, p.Model, p.APIKey, hint, p.RatePerSecond, p.RatePerMinute, p.ContextWindowK, p.ReasoningEffort, p.Priority, p.PoolExclude, p.ThinkingType, p.Streaming, p.MaxTokens, p.MaxTokensField, p.SessionHeaderKey,
+		err := d.QueryRow(`INSERT INTO llm_profiles(name,format,base_url,proxy,model,api_key,api_key_hint,rate_per_second,rate_per_minute,context_window_k,reasoning_effort,provider_id,thinking_type,streaming,max_tokens,max_tokens_field,session_header_key,retry_connect_attempts,retry_connect_interval_ms,retry_empty_attempts,retry_empty_interval_ms,retry_stream_attempts,retry_stream_interval_ms,provider_name)
+VALUES ($1,$2,NULLIF($3,''),NULLIF($4,''),$5,NULLIF($6,''),NULLIF($7,''),$8,$9,$10,$11,$12,$13,$14,$15,$16,$17,$18,$19,$20,$21,$22,$23,$24) RETURNING id`,
+			p.Name, p.Format, p.BaseURL, p.Proxy, p.Model, p.APIKey, p.APIKeyHint, p.RatePerSecond, p.RatePerMinute, p.ContextWindowK, p.ReasoningEffort, p.ProviderID, p.ThinkingType, p.Streaming, p.MaxTokens, p.MaxTokensField, p.SessionHeaderKey,
 			r.Connect.Attempts, r.Connect.IntervalMS, r.Empty.Attempts, r.Empty.IntervalMS, r.Stream.Attempts, r.Stream.IntervalMS, p.ProviderName).Scan(&id)
 		return id, err
 	}
-	if p.APIKey == "" {
-		_, err := d.Exec(`UPDATE llm_profiles SET name=$1,format=$2,base_url=NULLIF($3,''),proxy=NULLIF($4,''),model=$5,rate_per_second=$6,rate_per_minute=$7,context_window_k=$8,reasoning_effort=$9,priority=$10,pool_exclude=$11,thinking_type=$12,streaming=$13,max_tokens=$14,max_tokens_field=$15,session_header_key=$16,retry_connect_attempts=$17,retry_connect_interval_ms=$18,retry_empty_attempts=$19,retry_empty_interval_ms=$20,retry_stream_attempts=$21,retry_stream_interval_ms=$22,provider_name=$24 WHERE id=$23`,
-			p.Name, p.Format, p.BaseURL, p.Proxy, p.Model, p.RatePerSecond, p.RatePerMinute, p.ContextWindowK, p.ReasoningEffort, p.Priority, p.PoolExclude, p.ThinkingType, p.Streaming, p.MaxTokens, p.MaxTokensField, p.SessionHeaderKey,
-			r.Connect.Attempts, r.Connect.IntervalMS, r.Empty.Attempts, r.Empty.IntervalMS, r.Stream.Attempts, r.Stream.IntervalMS, p.ID, p.ProviderName)
-		return p.ID, err
-	}
-	_, err := d.Exec(`UPDATE llm_profiles SET name=$1,format=$2,base_url=NULLIF($3,''),proxy=NULLIF($4,''),model=$5,api_key=$6,api_key_hint=$7,rate_per_second=$8,rate_per_minute=$9,context_window_k=$10,reasoning_effort=$11,priority=$12,pool_exclude=$13,thinking_type=$14,streaming=$15,max_tokens=$16,max_tokens_field=$17,session_header_key=$18,retry_connect_attempts=$19,retry_connect_interval_ms=$20,retry_empty_attempts=$21,retry_empty_interval_ms=$22,retry_stream_attempts=$23,retry_stream_interval_ms=$24,provider_name=$26 WHERE id=$25`,
-		p.Name, p.Format, p.BaseURL, p.Proxy, p.Model, p.APIKey, hint, p.RatePerSecond, p.RatePerMinute, p.ContextWindowK, p.ReasoningEffort, p.Priority, p.PoolExclude, p.ThinkingType, p.Streaming, p.MaxTokens, p.MaxTokensField, p.SessionHeaderKey,
-		r.Connect.Attempts, r.Connect.IntervalMS, r.Empty.Attempts, r.Empty.IntervalMS, r.Stream.Attempts, r.Stream.IntervalMS, p.ID, p.ProviderName)
+	_, err = d.Exec(`UPDATE llm_profiles SET name=$1,format=$2,base_url=NULLIF($3,''),proxy=NULLIF($4,''),model=$5,api_key=NULLIF($6,''),api_key_hint=NULLIF($7,''),rate_per_second=$8,rate_per_minute=$9,context_window_k=$10,reasoning_effort=$11,provider_id=$12,thinking_type=$13,streaming=$14,max_tokens=$15,max_tokens_field=$16,session_header_key=$17,retry_connect_attempts=$18,retry_connect_interval_ms=$19,retry_empty_attempts=$20,retry_empty_interval_ms=$21,retry_stream_attempts=$22,retry_stream_interval_ms=$23,provider_name=$24 WHERE id=$25`,
+		p.Name, p.Format, p.BaseURL, p.Proxy, p.Model, p.APIKey, p.APIKeyHint, p.RatePerSecond, p.RatePerMinute, p.ContextWindowK, p.ReasoningEffort, p.ProviderID, p.ThinkingType, p.Streaming, p.MaxTokens, p.MaxTokensField, p.SessionHeaderKey,
+		r.Connect.Attempts, r.Connect.IntervalMS, r.Empty.Attempts, r.Empty.IntervalMS, r.Stream.Attempts, r.Stream.IntervalMS, p.ProviderName, p.ID)
 	return p.ID, err
 }
 
 var (
-	ErrActiveLLMProfileDelete      = errors.New("cannot delete the active LLM profile; activate another profile first")
 	ErrLLMProfileReferencesChanged = errors.New("LLM profile references changed while deleting; retry the request")
 	ErrLLMProfileNotFound          = errors.New("LLM profile not found")
+	ErrLLMProviderNotFound         = errors.New("LLM provider not found")
+	ErrLLMProviderNotEmpty         = errors.New("LLM provider still has models")
 )
 
 func (d *DB) DeleteProfile(id int64) error {
 	return d.DeleteProfileContext(context.Background(), id)
 }
 
-// DeleteProfileContext removes a non-default profile while preserving the task
-// failover cursor. Reference changes are retried because a task, agent, or
+// DeleteProfileContext removes a model while preserving the task cursor state.
+// Deleting the active model is allowed: another model is promoted in the same
+// transaction (if one exists), so the system never keeps pointing at a row that
+// no longer exists. Reference changes are retried because a task, agent, or
 // conversation may start pointing at the profile between the initial scan and
 // the profile row lock. A bound prevents a continuously changing workload from
 // keeping an HTTP request alive forever.
@@ -279,9 +442,6 @@ FOR UPDATE`, id)
 			return false, ErrLLMProfileNotFound
 		}
 		return false, err
-	}
-	if isDefault {
-		return false, ErrActiveLLMProfileDelete
 	}
 
 	type affectedTask struct {
@@ -369,6 +529,15 @@ ORDER BY x.task_id`, id)
 	}
 	if _, err := tx.ExecContext(ctx, `DELETE FROM llm_profiles WHERE id=$1`, id); err != nil {
 		return false, err
+	}
+	if isDefault {
+		// Promote the earliest survivor so "the active model" never dangles. When
+		// this was the last model the system is simply unconfigured (handled by
+		// chatUnavailableReason), which is the honest state.
+		if _, err := tx.ExecContext(ctx, `UPDATE llm_profiles SET is_default=true
+WHERE id=(SELECT id FROM llm_profiles ORDER BY id LIMIT 1)`); err != nil {
+			return false, err
+		}
 	}
 	// Only a successor after the deleted cursor is eligible. If there is none,
 	// clear the explicit chain so the task falls back to its Agent/global provider;
@@ -463,7 +632,7 @@ type Agent struct {
 	Enabled          bool   `json:"enabled"`
 	LLMProfileID     *int64 `json:"llm_profile_id"`    // 绑定的 LLM 配置;nil=跟随任务/会话 pin,再回退全局激活
 	MaxTurns         int    `json:"max_turns"`         // 单次运行最大轮次;0=不限制
-	RunSecs          int    `json:"run_seconds"`       // worker 单次运行墙钟上限(秒);0=不限制
+	RunSecs          int    `json:"run_seconds"`       // 休眠列：ADR-0014 起不再读取（墙钟预算已移除），仅为历史列兼容保留
 	WebSearch        bool   `json:"web_search"`        // 是否启用网络搜索(受系统全局开关门控)
 	InteractiveShell bool   `json:"interactive_shell"` // 是否启用交互式 shell(持久 PTY 会话工具族)
 	WrapupPrompt     string `json:"wrapup_prompt"`     // 收尾提示词(超时/步数耗尽时的 settlement 提示);空=用代码内置默认
@@ -676,23 +845,6 @@ func (d *DB) SetAgentWrapupPrompt(key, prompt string) error {
 // the code built-in default" — resolved at runtime by resolveWrapupTurns.
 func (d *DB) SetAgentWrapupMaxTurns(key string, n int) error {
 	_, err := d.Exec(`UPDATE agents SET wrapup_max_turns=$1 WHERE key=$2`, n, key)
-	return err
-}
-
-// SetAgentTaskTimeoutWrapup stores an agent's task-timeout wrap-up prompt (empty =
-// use code built-in default; only worker/planner have one) and its turn budget
-// (0 = default). Resolved at runtime by resolveTaskTimeoutWrapup / …Turns.
-func (d *DB) SetAgentTaskTimeoutWrapup(key, prompt string, maxTurns int) error {
-	_, err := d.Exec(`UPDATE agents SET task_timeout_wrapup_prompt=$1, task_timeout_wrapup_max_turns=$2 WHERE key=$3`, prompt, maxTurns, key)
-	return err
-}
-
-// SetAgentRunSeconds updates an agent's run_seconds wall-clock budget (0 = unlimited).
-func (d *DB) SetAgentRunSeconds(key string, runSecs int) error {
-	if runSecs < 0 {
-		runSecs = 0
-	}
-	_, err := d.Exec(`UPDATE agents SET run_seconds=$1 WHERE key=$2`, runSecs, key)
 	return err
 }
 

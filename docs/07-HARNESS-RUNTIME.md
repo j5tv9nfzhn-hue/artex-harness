@@ -1,5 +1,10 @@
 # 07 · HARNESS 运行模式（无规划者/执行者）与 P0–P4 落实
 
+> **历史记录（2026-11-14/15）**：本文描述的任务侧 HARNESS 运行时（`agent/harness.go`、
+> `server/harness_loop.go`、`/api/tasks*`、`/api/harness/shot` 等）已在 ADR-0007 删除。
+> 当前执行面只有对话（`ChatAgent`），行为以 [15-FEATURES.md](15-FEATURES.md) 与根目录
+> [ARCHITECTURE.md](../ARCHITECTURE.md) 为准。本文保留用于追溯设计取舍。
+
 日期：2026-11-14/15　基线：`59c2f9e` → 本次
 决策：**HARNESS 不再使用 ARTEX 的规划者（planner）与执行者（worker）角色。**
 一个任务 = 一个会话 agent；是否委派子代理，由这个 agent 自己判断。

@@ -22,7 +22,6 @@ import (
 	"github.com/Autumn-27/artex/db"
 	"github.com/Autumn-27/artex/evidence"
 	hperm "github.com/Autumn-27/artex/harness/permission"
-	"github.com/Autumn-27/artex/llmpool"
 	"github.com/Autumn-27/artex/llmrec"
 	"github.com/Autumn-27/artex/report"
 	"github.com/Autumn-27/artex/traffic"
@@ -37,6 +36,13 @@ var BuildVersion = "dev"
 
 // Server exposes the artex-harness backend over a JSON HTTP API for the shadcn/ui
 // frontend.
+// interruptInspector is the slice of ChatAgent the explicit-interrupt path
+// needs: whether every currently running tool is safe to cancel, plus the names
+// of the ones that are not. Kept narrow so the server test can stand in a fake.
+type interruptInspector interface {
+	InterruptSafe(sessionID string) (bool, []string)
+}
+
 type Server struct {
 	m   *Manager
 	ctx context.Context
@@ -48,11 +54,10 @@ type Server struct {
 
 	cfgMu     sync.Mutex
 	chatAgent *agent.ChatAgent // conversational runner for the chat page; nil w/o LLM
-	// llmProv is the fully-decorated global provider (recorder + failover chain)
-	// installed by applyLLM. Task routers use it after an explicit chain is cleared.
-	llmProv   agentsdk.Provider
-	llmDirect agentsdk.Provider // concrete global provider, before any failover pool
-	llmCfg    agent.Config      // current LLM config (key not exposed)
+	// llmDirect is the concrete global provider (recorder side provider binding
+	// applied) installed by applyLLM. Side questions use it as the fallback.
+	llmDirect agentsdk.Provider
+	llmCfg    agent.Config // current LLM config (key not exposed)
 	llmOn     bool
 	llmProf   string // active LLM profile name (for llmrec tagging)
 
@@ -68,20 +73,36 @@ type Server struct {
 	// cleared alongside chatBusy under chatMu. Aborting a run does NOT touch the P3
 	// trigger queue — the drain goroutine simply proceeds to the next queued fire.
 	chatCancel map[string]context.CancelCauseFunc
+	// chatRunning holds the exact runner serving each in-flight turn (keyed by
+	// convBusyKey), so an explicit interrupt can ask whether its running tools are
+	// cancel-safe. Set/cleared with chatCancel under chatMu; a per-depth tuned
+	// agent is a distinct instance from the shared one, so resolve-on-demand is
+	// not sufficient here. The narrow interface keeps the interrupt decision
+	// testable without a live model run.
+	chatRunning map[string]interruptInspector
 	// chatDraft is the live partial text of an in-flight turn (keyed by conv id),
 	// exposed by the message poll so the console can paint the answer before it is
 	// flushed to conversation_activities. Ephemeral: cleared when the turn ends, so
 	// it never duplicates the durable record. Guarded by chatMu.
 	chatDraft map[int64]convDraft
-	// convNotes queues conversation-subagent completion blocks while a turn is
-	// running. They are delivered as the next user message once the turn rests,
-	// so a background child never has to block the parent.
+	// convNotes queues conversation-subagent completion blocks. A running turn
+	// drains it at every tool-turn boundary (via ChatAgent.pendingNotes), so a
+	// finished child is folded in immediately; if no turn is running, the block
+	// starts the next turn. The durable card is written at arrival time
+	// (appendDelegationNotice), so the console shows it without waiting.
 	convNoteMu sync.Mutex
 	// subagentOpeningFlags carries the one-shot confirm-mode choice from
 	// the send request into the turn goroutine (consumed on read).
 	openingMu    sync.Mutex
 	openingFlags map[int64]bool
 	convNotes    map[int64][]string
+	// convSteers queues user instructions inserted while a turn is running.
+	// They are delivered AHEAD of completion notes at the next tool-turn
+	// boundary (convPendingNotes); if the turn ends first, drainConvSteers
+	// starts a fresh turn with the text, so an insert is never lost. The durable
+	// copy is the user activity row (insert_state "queued"); this live queue is
+	// in-memory like chatBusy and is documented as lost on restart.
+	convSteers map[int64][]convSteer
 
 	// triggerQ buffers P3 trigger fires PER AGENT. A per-agent "pump" launches runs up
 	// to a concurrency limit derived from the agent's策略: serial → limit 1 (+ optional
@@ -110,12 +131,6 @@ type Server struct {
 	provCacheMu   sync.Mutex
 	provByProfile map[int64]*provEntry
 	provCacheGen  uint64
-
-	// llmHealth is the process-wide circuit-breaker state for LLM failover (轮询).
-	// It deliberately lives OUTSIDE the provider caches: rebuilding the chain
-	// (saving an unrelated profile, flipping a setting) must not erase what we
-	// learned about which backends are out of credit / rate-limited.
-	llmHealth *llmpool.Registry
 
 	// permission policy for HARNESS runs (Sprint 1.2). Cached on first use;
 	// Replace clears the session grants. The veto point remains the hooks.
@@ -153,15 +168,12 @@ func New(ctx context.Context, m *Manager, skillDir string, dataDir string, keyDi
 		log.Printf("[auth] 警告：ARTEX_DEV_NO_AUTH 已启用，所有 API 将跳过令牌校验；仅限本机调试")
 	}
 	s := &Server{m: m, ctx: ctx, skillDir: skillDir, keyDir: keyDir, jwtKey: key, chatBusy: map[string]bool{},
-		chatCancel: map[string]context.CancelCauseFunc{}, triggerQ: map[string][]triggeredRun{},
+		chatCancel: map[string]context.CancelCauseFunc{}, chatRunning: map[string]interruptInspector{}, triggerQ: map[string][]triggeredRun{},
 		triggerActive: map[string]int{}, triggerCfg: map[string]triggerBehavior{},
 		profChatAgents: map[int64]*agent.ChatAgent{},
-		provByProfile:  map[int64]*provEntry{}, llmHealth: newLLMHealthRegistry(m.pg)}
+		provByProfile:  map[int64]*provEntry{}}
 	go s.startDelegationGC(ctx)
 	s.initSideQuestions()
-	// 熔断阈值/冷却是失败路径上的热参数，启动时把全局重试策略推给 Registry 一次；
-	// 之后每次保存策略再推一次（saveLLMRetryPolicy）。
-	s.applyRetryPolicy()
 	// Global readiness (llm_configured) reads s.llmOn directly; there is no
 	// task engine anymore (ADR-0007).
 	// Wire DB-stored prompt templates into the agents (新版方案 §3.3 / §5a). With no
@@ -193,21 +205,6 @@ func New(ctx context.Context, m *Manager, skillDir string, dataDir string, keyDi
 				return 0, false
 			}
 			return a.WrapupMaxTurns, true
-		}
-		// Wire DB-stored TASK-TIMEOUT wrap-up prompt/turns (worker/planner). Empty/0 → default.
-		agent.WrapupTaskTimeoutOverride = func(key string) (string, bool) {
-			a, err := m.pg.GetAgentByKey(key)
-			if err != nil || a == nil || a.TaskTimeoutWrapupPrompt == "" {
-				return "", false
-			}
-			return a.TaskTimeoutWrapupPrompt, true
-		}
-		agent.WrapupTaskTimeoutTurnsOverride = func(key string) (int, bool) {
-			a, err := m.pg.GetAgentByKey(key)
-			if err != nil || a == nil || a.TaskTimeoutWrapupMaxTurns <= 0 {
-				return 0, false
-			}
-			return a.TaskTimeoutWrapupMaxTurns, true
 		}
 		wireAgentAugment(m.pg, s.skillDir, s.hostTools) // 可见 skills/MCP + 流量/编排 host 工具装配进 agent 工具集
 		domainReg := buildDomainReg(m.Assets())
@@ -268,19 +265,6 @@ func (s *Server) agentMaxTurns(key string) int {
 	return a.MaxTurns
 }
 
-// agentRunSeconds returns the configured wall-clock run budget (seconds) for an
-// agent key (0 = unlimited; 1200 fallback when no DB or no row, matching schema).
-func (s *Server) agentRunSeconds(key string) int {
-	if s.m.pg == nil {
-		return 1200
-	}
-	a, err := s.m.pg.GetAgentByKey(key)
-	if err != nil || a == nil {
-		return 1200
-	}
-	return a.RunSecs
-}
-
 // loadLLMConfig reads the active LLM profile from PG (llm_profiles).
 func (s *Server) loadLLMConfig() (agent.Config, bool) {
 	p, err := s.m.pg.ActiveProfile()
@@ -311,53 +295,20 @@ func (s *Server) loadLLMConfig() (agent.Config, bool) {
 	return cfg, true
 }
 
-// saveLLMConfig persists the LLM config as the active "default" profile in PG.
-func (s *Server) saveLLMConfig(cfg agent.Config) error {
-	// cfg.Provider() already returns one of the three valid format strings
-	// (anthropic / openai / openai-responses), matching the DB CHECK constraint.
-	format := cfg.Provider()
-	var id int64
-	// 这个 legacy 端点的请求体不含轮询/收发/输出上限参数,故把库里已存的值原样带回 —
-	// 否则每次保存都会把 profile 的 priority、pool_exclude、streaming 以及输出上限
-	// (max_tokens / max_tokens_field)悄悄重置成零值。
-	var priority int
-	var poolExclude bool
-	streaming := true // 旧库/新建默认流式
-	var maxTokens int
-	var maxTokensField string
-	var sessionHeaderKey string
-	var retry db.RetryOverride
-	if profs, _ := s.m.pg.ListProfiles(); profs != nil {
-		for _, p := range profs {
-			if p.Name == "default" {
-				id, priority, poolExclude, streaming = p.ID, p.Priority, p.PoolExclude, p.Streaming
-				maxTokens, maxTokensField = p.MaxTokens, p.MaxTokensField
-				sessionHeaderKey = p.SessionHeaderKey
-				retry = p.Retry
-				break
-			}
-		}
-	}
-	newID, err := s.m.pg.SaveProfile(&db.LLMProfile{
-		ID: id, Name: "default", Format: format, Model: cfg.Model, BaseURL: cfg.BaseURL, Proxy: cfg.Proxy,
-		APIKey: cfg.APIKey, RatePerSecond: cfg.RatePerSecond, RatePerMinute: cfg.RatePerMinute,
-		ContextWindowK: cfg.ContextWindowK, ThinkingType: cfg.ThinkingType, ReasoningEffort: cfg.ReasoningEffort, IsDefault: true,
-		Priority: priority, PoolExclude: poolExclude, Streaming: streaming,
-		MaxTokens: maxTokens, MaxTokensField: maxTokensField, SessionHeaderKey: sessionHeaderKey,
-		Retry: retry,
-	})
-	if err != nil {
-		return err
-	}
-	return s.m.pg.SetActiveProfile(newID)
-}
-
 // reapplyActiveProfile hot-reloads the engine from the active DB profile so that
-// saving or activating a profile takes effect without a restart. Best-effort:
-// logs on failure and leaves the running engine untouched.
+// saving or activating a profile takes effect without a restart. When the last
+// model was deleted it falls back to env config (if any) or clears the runner —
+// keeping a deleted model alive would be worse than being unconfigured.
 func (s *Server) reapplyActiveProfile() {
 	cfg, ok := s.loadLLMConfig()
 	if !ok {
+		if envCfg, envOK := agent.FromEnv(); envOK {
+			if err := s.applyLLM(envCfg); err == nil {
+				log.Printf("[engine] LLM reapplied from env after profile removal: %s / %s", envCfg.Provider(), envCfg.Model)
+				return
+			}
+		}
+		s.clearLLM()
 		return
 	}
 	if err := s.applyLLM(cfg); err != nil {
@@ -365,6 +316,17 @@ func (s *Server) reapplyActiveProfile() {
 		return
 	}
 	log.Printf("[engine] LLM reapplied from active profile: %s / %s", cfg.Provider(), cfg.Model)
+}
+
+// clearLLM drops the in-process runner when no global model remains. Pinned
+// conversations still resolve their own profile; only the global fallback is gone.
+func (s *Server) clearLLM() {
+	s.cfgMu.Lock()
+	s.chatAgent = nil
+	s.llmDirect = nil
+	s.llmOn = false
+	s.cfgMu.Unlock()
+	log.Printf("[engine] no active LLM profile remains — global runner cleared")
 }
 
 // webSearchFor gates the global web-search opts (backend/key) by an agent's own
@@ -418,12 +380,6 @@ func (s *Server) applyLLM(cfg agent.Config) error {
 	s.cfgMu.Lock()
 	s.llmDirect = prov
 	s.cfgMu.Unlock()
-	// LLM 轮询(默认关):把激活配置包进故障转移链,当前配置不可用时自动切下一个。
-	// 只影响「走全局激活配置」的这条路径——agent 绑定 / 任务 pin 的走 providerForProfile,
-	// 默认仍然独占该配置(见 poolForBinding)。关闭或无备选时返回原 provider,行为不变。
-	if act, err := s.m.pg.ActiveProfile(); err == nil && act != nil {
-		prov = s.poolForActive(act.ID, prov, cfg)
-	}
 	// No global planner/worker pair: every task runs on its own task-routed pair
 	// (agentsForTask), resolved through the engine's authoritative resolver. Global
 	// readiness (Ready()/llm_configured) is reported from s.llmOn, set below.
@@ -445,10 +401,11 @@ func (s *Server) applyLLM(cfg agent.Config) error {
 	s.chatAgent.SetMaxTokens(maxTokensResolver(cfg))
 	s.chatAgent.SetNoaEnabled(s.m.NoaCompactionEnabled) // 实验功能:noa 上下文压缩(每 run 读)
 	s.chatAgent.SetDelegationNotifier(s.notifyConversationDelegation)
+	s.chatAgent.SetPendingNotes(s.convPendingNotes)
 	s.chatAgent.SetFindingReporter(s.recordConversationFinding)
 	s.chatAgent.SetFindingLister(s.listConversationFindings)
 	s.chatAgent.SetMaxSubagents(s.m.SubagentMax)
-	s.llmProv = prov
+	s.chatAgent.SetSkillCaps(s.skillRuntimeCaps)
 	s.llmCfg = cfg
 	s.llmOn = true
 	s.cfgMu.Unlock()
@@ -535,7 +492,7 @@ func (s *Server) chatAgentForConversation(c *db.Conversation) *agent.ChatAgent {
 		return base
 	}
 	tx := transcript.NewStore(filepath.Join(s.m.dir, "transcripts"))
-	ca := agent.NewChatAgent(s.poolForBinding(*eff, prov, cfg), cfg.Model, s.m.dir, tx, cfg.CompactionWindow())
+	ca := agent.NewChatAgent(prov, cfg.Model, s.m.dir, tx, cfg.CompactionWindow())
 	ca.SetProxy(s.m.ProxyAddr(), s.m.ProxyCACert())
 	ca.SetWebSearch(s.m.WebSearchOpts())
 	ca.SetGuard(s.chatGuard())
@@ -543,9 +500,11 @@ func (s *Server) chatAgentForConversation(c *db.Conversation) *agent.ChatAgent {
 	ca.SetMaxTokens(maxTokensResolver(cfg))
 	ca.SetNoaEnabled(s.m.NoaCompactionEnabled)
 	ca.SetDelegationNotifier(s.notifyConversationDelegation)
+	ca.SetPendingNotes(s.convPendingNotes)
 	ca.SetFindingReporter(s.recordConversationFinding)
 	ca.SetFindingLister(s.listConversationFindings)
 	ca.SetMaxSubagents(s.m.SubagentMax)
+	ca.SetSkillCaps(s.skillRuntimeCaps)
 	return ca
 }
 
@@ -645,7 +604,7 @@ func (s *Server) chatAgentForProfile(id int64) *agent.ChatAgent {
 		return nil
 	}
 	tx := transcript.NewStore(filepath.Join(s.m.dir, "transcripts"))
-	ca := agent.NewChatAgent(s.poolForBinding(id, prov, cfg), cfg.Model, s.m.dir, tx, cfg.CompactionWindow())
+	ca := agent.NewChatAgent(prov, cfg.Model, s.m.dir, tx, cfg.CompactionWindow())
 	ca.SetProxy(s.m.ProxyAddr(), s.m.ProxyCACert())
 	ca.SetWebSearch(s.m.WebSearchOpts())
 	ca.SetGuard(s.chatGuard())
@@ -653,9 +612,11 @@ func (s *Server) chatAgentForProfile(id int64) *agent.ChatAgent {
 	ca.SetMaxTokens(maxTokensResolver(cfg))
 	ca.SetNoaEnabled(s.m.NoaCompactionEnabled) // 实验功能:noa 上下文压缩(每 run 读)
 	ca.SetDelegationNotifier(s.notifyConversationDelegation)
+	ca.SetPendingNotes(s.convPendingNotes)
 	ca.SetFindingReporter(s.recordConversationFinding)
 	ca.SetFindingLister(s.listConversationFindings)
 	ca.SetMaxSubagents(s.m.SubagentMax)
+	ca.SetSkillCaps(s.skillRuntimeCaps)
 	s.profMu.Lock()
 	if ex := s.profChatAgents[id]; ex != nil { // lost the race → keep the winner
 		ca = ex
@@ -708,7 +669,7 @@ func (s *Server) Handler() http.Handler {
 	// 页面一键更新。走的是默认的 JWT 鉴权（auth.go 只放行 /api/auth/* 和
 	// /api/health），所以这几个改动程序自身的接口天然需要登录。
 
-	// 任务级资产拦截/允许规则
+	// 会话工作区文件管理器（Workbench 面板）
 	mux.HandleFunc("GET /api/workspace/list", s.wsList)
 	mux.HandleFunc("GET /api/workspace/read", s.wsRead)
 	mux.HandleFunc("POST /api/workspace/write", s.wsWrite)
@@ -717,7 +678,7 @@ func (s *Server) Handler() http.Handler {
 	mux.HandleFunc("GET /api/workspace/download", s.wsDownload)
 	mux.HandleFunc("POST /api/workspace/upload", s.wsUpload)
 
-	// 工作空间文件管理器（针对 workDir）
+	// 资产库（发现的多级归属：公司 / 范围）
 	mux.HandleFunc("GET /api/assets", s.listAssets)
 	mux.HandleFunc("GET /api/assets/counts", s.assetCounts)
 	mux.HandleFunc("POST /api/assets", s.insertAssets)
@@ -728,10 +689,6 @@ func (s *Server) Handler() http.Handler {
 	mux.HandleFunc("DELETE /api/companies/{id}", s.deleteCompany)
 	mux.HandleFunc("POST /api/companies/{id}/scope", s.addCompanyScope)
 	mux.HandleFunc("POST /api/companies/reattribute", s.reattribute)
-
-	// asset system
-
-	// company system
 
 	mux.HandleFunc("GET /api/exploration/findings", s.findings)
 	mux.HandleFunc("GET /api/exploration/findings/groups", s.findingGroups)
@@ -747,14 +704,6 @@ func (s *Server) Handler() http.Handler {
 	mux.HandleFunc("PATCH /api/exploration/findings/{id}", s.patchFinding)
 	mux.HandleFunc("DELETE /api/exploration/findings/{id}", s.deleteFinding)
 
-	// harness 协议面（S1）：Thread/Turn/Item + revision 信封。只读，独立于上面的
-	// 旧 activity 通道，旧前端行为不变。见 docs/03-ARCHITECTURE.md §4.7。
-
-	// 干预原语（S2）：把上游只存在于"模型工具"里的能力暴露成确定性 API。
-	// 只增加人的杠杆，不改变 agent 默认行为，也不新增任何门禁（见 ADR-0003）。
-
-	// 回放与一致性评测（S3）：只读历史，不触碰探索状态。
-
 	// 能力注册表与证据完整性（S4）：只读视图，不做强制（决策 5）。
 	mux.HandleFunc("GET /api/harness/capabilities", s.harnessCapabilities)
 
@@ -764,9 +713,7 @@ func (s *Server) Handler() http.Handler {
 	mux.HandleFunc("PUT /api/harness/permission", s.harnessPermissionReplace)
 	mux.HandleFunc("POST /api/harness/permission/grant", s.harnessPermissionGrant)
 
-	// 检查点（Sprint 2）：每轮工作区快照、预览回滚范围、显式回滚。
-
-	// HARNESS 运行模式（docs/07）：一个任务一个会话 agent。
+	// 运行就绪检查：LLM 配置是否可用（前端在发消息前用它给出可操作提示）。
 	mux.HandleFunc("GET /api/harness/ready", s.harnessReady)
 	// Storage management: local data-directory occupancy + batch file actions.
 	mux.HandleFunc("GET /api/storage/list", s.storageList)
@@ -778,15 +725,15 @@ func (s *Server) Handler() http.Handler {
 	mux.HandleFunc("POST /api/storage/copy", s.storageCopy)
 	mux.HandleFunc("POST /api/storage/move", s.storageMove)
 	mux.HandleFunc("POST /api/storage/pick-dir", s.storagePickDir)
-	// 三栏工作区（P1）：文件树 / DIFF / 预算 / 委派
+	// 子代理与委派（按对话键控）：列表、详情、停止。
 	mux.HandleFunc("GET /api/harness/workers/{id}", s.harnessWorkers)
 	mux.HandleFunc("GET /api/harness/subagent/{agent}", s.harnessSubagentDetail)
 	// 委派 API（Sprint 3）：后台委派的权威状态、结果与停止。
 	mux.HandleFunc("POST /api/harness/delegations/{id}/{did}/stop", s.harnessDelegationStop)
-	// AG-UI 事件流（公开协议）：上游 agent UI 直接消费，docs/10 §4
+	mux.HandleFunc("POST /api/harness/delegations/{id}/{did}/insert", s.harnessDelegationInsert)
+	// 浏览器状态：browser(Playwright) MCP 是否可用 + 工具缓存统计。
 	mux.HandleFunc("GET /api/harness/browser", s.harnessBrowserStatus)
-	// 终端抽屉 + 接管执行一步（P4）
-	// 浏览器会话（P3）：会话/标签/重启/截图
+	// 用量视图：按天热力图、按对话聚合、全局账本。
 	mux.HandleFunc("GET /api/tokens/daily", s.tokenDailyStats)
 	mux.HandleFunc("GET /api/tokens/conversations", s.conversationTokens)
 	mux.HandleFunc("GET /api/tokens/usage", s.pgUsageStats) // 全局 llm_usage 聚合（仪表盘新版视图）
@@ -806,8 +753,7 @@ func (s *Server) Handler() http.Handler {
 	mux.HandleFunc("GET /api/llm/usage", s.pgListLLMUsage)
 	mux.HandleFunc("DELETE /api/llm/usage", s.pgClearLLMUsage)
 	mux.HandleFunc("DELETE /api/llm/records", s.pgDeleteLLMRecords)
-	mux.HandleFunc("GET /api/llm/records/tasks", s.pgLLMTasks)
-	mux.HandleFunc("GET /api/llm/records/by-model", s.pgTokenByModel) // 按模型聚合本任务 token 用量
+	mux.HandleFunc("GET /api/llm/records/by-model", s.pgTokenByModel) // 按模型聚合 token 用量
 	mux.HandleFunc("GET /api/llm/records/{id}", s.pgGetLLMRecord)
 	mux.HandleFunc("GET /api/settings", s.getSettings)
 	mux.HandleFunc("PUT /api/settings", s.putSettings)
@@ -835,6 +781,7 @@ func (s *Server) Handler() http.Handler {
 	mux.HandleFunc("POST /api/conversations/{id}/fork", s.pgForkConversation)
 	mux.HandleFunc("GET /api/conversations/{id}/messages", s.pgConversationMessages)
 	mux.HandleFunc("POST /api/conversations/{id}/messages", s.pgSendConversationMessage)
+	mux.HandleFunc("POST /api/conversations/{id}/upload", s.conversationUpload)
 	mux.HandleFunc("POST /api/conversations/{id}/stop", s.pgStopConversation)
 	mux.HandleFunc("GET /api/conversations/{id}/messages/{seq}", s.pgConversationMsgDetail)
 	mux.HandleFunc("GET /api/conversations/{id}/files", s.conversationFiles)
@@ -843,11 +790,9 @@ func (s *Server) Handler() http.Handler {
 	mux.HandleFunc("GET /api/conversations/{id}/search", s.conversationSearch)
 	mux.HandleFunc("GET /api/conversations/{id}/budget", s.conversationBudget)
 	mux.HandleFunc("GET /api/conversations/{id}/todos", s.conversationTodos)
+	mux.HandleFunc("POST /api/conversations/{id}/rollback", s.conversationRollback)
 	mux.HandleFunc("GET /api/conversations/{id}/trajectory", s.conversationTrajectory)
 	mux.HandleFunc("GET /api/conversations/{id}/replay", s.conversationReplay)
-	mux.HandleFunc("GET /api/conversations/{id}/checkpoints", s.conversationCheckpoints)
-	mux.HandleFunc("GET /api/conversations/{id}/checkpoints/{rev}", s.conversationCheckpoints)
-	mux.HandleFunc("POST /api/conversations/{id}/checkpoints/{rev}/restore", s.conversationCheckpointRestore)
 	mux.HandleFunc("GET /api/agents", s.pgListAgents)
 	mux.HandleFunc("POST /api/agents", s.pgCreateAgent)
 	mux.HandleFunc("GET /api/agents/{key}", s.pgGetAgent)
@@ -858,8 +803,6 @@ func (s *Server) Handler() http.Handler {
 	mux.HandleFunc("POST /api/agents/{key}/prompt/reset", s.pgResetPrompt)
 	mux.HandleFunc("PUT /api/agents/{key}/wrapup", s.pgSaveWrapup)
 	mux.HandleFunc("POST /api/agents/{key}/wrapup/reset", s.pgResetWrapup)
-	mux.HandleFunc("PUT /api/agents/{key}/wrapup/task-timeout", s.pgSaveTaskTimeoutWrapup)
-	mux.HandleFunc("POST /api/agents/{key}/wrapup/task-timeout/reset", s.pgResetTaskTimeoutWrapup)
 	mux.HandleFunc("GET /api/agents/{key}/triggers", s.pgListTriggers)
 	mux.HandleFunc("POST /api/agents/{key}/triggers", s.pgCreateTrigger)
 	mux.HandleFunc("PATCH /api/triggers/{id}", s.pgUpdateTrigger)
@@ -916,14 +859,15 @@ func (s *Server) Handler() http.Handler {
 	// MCP 资源侧可见性（更具体的 skill 路由会优先匹配）
 	// Skill 可见性（按名称，更具体，优先于上面的通配路由）
 	// LLM 多 profile
+	mux.HandleFunc("GET /api/llm/providers", s.pgListProviders)
+	mux.HandleFunc("POST /api/llm/providers", s.pgSaveProvider)
+	mux.HandleFunc("DELETE /api/llm/providers/{id}", s.pgDeleteProvider)
 	mux.HandleFunc("GET /api/llm/profiles", s.pgListProfiles)
 	mux.HandleFunc("POST /api/llm/profiles", s.pgSaveProfile)
 	mux.HandleFunc("DELETE /api/llm/profiles/{id}", s.pgDeleteProfile)
 	mux.HandleFunc("POST /api/llm/profiles/active", s.pgActivateProfile)
 	mux.HandleFunc("GET /api/llm/retry-policy", s.pgGetLLMRetryPolicy)
 	mux.HandleFunc("POST /api/llm/retry-policy", s.pgSaveLLMRetryPolicy)
-	mux.HandleFunc("GET /api/llm/pool", s.pgLLMPoolStatus)
-	mux.HandleFunc("POST /api/llm/pool/reset", s.pgLLMPoolReset)
 	mux.HandleFunc("POST /api/llm/models", s.pgListModels)
 	mux.HandleFunc("POST /api/llm/test", s.pgTestLLM)
 	mux.HandleFunc("GET /api/llm/model-catalog", s.pgModelCatalog)
@@ -948,7 +892,6 @@ func (s *Server) Handler() http.Handler {
 	mux.HandleFunc("GET /api/intercept/history", s.interceptHistory)
 	mux.HandleFunc("GET /api/intercept/history/{id}", s.interceptDetail)
 	mux.HandleFunc("GET /api/intercept/history/{id}/execution", s.interceptExecution)
-	mux.HandleFunc("GET /api/intercept/task/{taskID}", s.interceptListTaskItems)
 	mux.HandleFunc("GET /api/intercept/tool-config", s.interceptGetToolConfig)
 	mux.HandleFunc("PUT /api/intercept/tool-config", s.interceptSetToolConfig)
 	mux.HandleFunc("GET /api/intercept/judge", s.interceptGetJudgeConfig)
@@ -968,6 +911,9 @@ func (s *Server) Handler() http.Handler {
 	//   /legacy/   Next.js 静态导出（仅在 -tags embedui 下才有内容）
 	// HARNESS 只要 ARTEX 的后端 Go 代码，前端是自己的 web/。旧书签统一 302 到 /app/。
 	root.Handle("GET /app/", s.consoleAppHandler())
+	// Browsers request /favicon.ico at the origin root by default. Serve the
+	// console's mark there too instead of leaving a 404 in devtools.
+	root.Handle("GET /favicon.ico", s.consoleAppHandler())
 	redirectToApp := func(w http.ResponseWriter, r *http.Request) {
 		http.Redirect(w, r, "/app/", http.StatusFound)
 	}
@@ -2193,10 +2139,6 @@ func (s *Server) settingsPayload() map[string]any {
 		// 工具调用层的 shell 解析结果（Windows 上是否真的用上 Git Bash、降级到哪档）。
 		"git_bash":              s.shellStatus(),
 		"subagent_max_parallel": s.m.SubagentMax(),
-		// LLM 轮询(故障转移)。默认关；开启后走全局激活配置的 agent 在当前配置不可用时
-		// 自动切到下一个配置。bind_fallback 仅在轮询开启时有意义(默认关)。
-		"llm_pool_enabled":       s.m.LLMPoolEnabled(),
-		"llm_pool_bind_fallback": s.m.LLMPoolBindFallback(),
 		// 操作约束注入范围(默认都开):把本任务的 allow/deny 约束拼进对应 agent 的系统提示。
 		// 实验功能:noa 模型驱动上下文压缩(默认关)。开启后平台接入的四类 agent 由 noa
 		// 接管上下文压缩,取代内置 compaction;每 run 读一次,对之后启动的 run 生效。
@@ -2268,10 +2210,6 @@ func (s *Server) putSettings(w http.ResponseWriter, r *http.Request) {
 		// 保存即生效：执行层每条命令重新解析，不需要重启或重建 agent。
 		GitBashPath *string `json:"git_bash_path"`
 		SubagentMax *int    `json:"subagent_max_parallel"` // 子代理并发上限(0=不限)；下一条派发即生效
-		// LLM 轮询(故障转移)开关 + 「绑定配置失败也兜底回轮询链」开关。两者都需要
-		// 重建 provider 链才生效，走下面的 changed → applyLLM 路径。
-		LLMPoolEnabled      *bool `json:"llm_pool_enabled"`
-		LLMPoolBindFallback *bool `json:"llm_pool_bind_fallback"`
 		// 实验功能:noa 上下文压缩开关(默认关);每 run 读,对之后启动的 run 生效,无需重建 agent。
 		NoaCompaction *bool `json:"noa_compaction"`
 		// 漏洞 IM 推送的全局项。三者都由投递引擎每轮读一次，改完即时生效，
@@ -2375,25 +2313,6 @@ func (s *Server) putSettings(w http.ResponseWriter, r *http.Request) {
 		}
 	}
 	changed := false
-	if req.LLMPoolEnabled != nil {
-		if err := s.m.SetLLMPoolEnabled(*req.LLMPoolEnabled); err != nil {
-			writeErr(w, 500, err.Error())
-			return
-		}
-		changed = true // the provider chain itself changes shape → rebuild
-	}
-	if req.LLMPoolBindFallback != nil {
-		if err := s.m.SetLLMPoolBindFallback(*req.LLMPoolBindFallback); err != nil {
-			writeErr(w, 500, err.Error())
-			return
-		}
-		changed = true
-	}
-	if req.LLMPoolEnabled != nil || req.LLMPoolBindFallback != nil {
-		// Pinned tasks' planner/worker and per-profile chat agents hold providers
-		// built under the OLD switch state — drop them so they pick up the new one.
-		s.invalidateProfileAgents()
-	}
 	if req.AgentTrafficBinding != nil {
 		if err := s.m.pg.SetBool(settingAgentTrafficBinding, *req.AgentTrafficBinding); err != nil {
 			writeErr(w, 500, err.Error())

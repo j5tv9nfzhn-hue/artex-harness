@@ -71,7 +71,7 @@ type Record struct {
 	// trail and the console still lists it; only the scratch directory is gone.
 	Reclaimed bool `json:"reclaimed,omitempty"`
 	// Refused marks a delegation whose final text was a model content refusal
-	// (llmpool.Detect), rather than an ordinary failure: the subagent said
+	// (agentsdk/refusal.Detect), rather than an ordinary failure: the subagent said
 	// no instead of doing the work. Status is untouched — a refused run is
 	// still StatusFailed when it errored, StatusDone when it answered with
 	// refusal text — so front-end and statistics keep reading Status, and
@@ -93,6 +93,11 @@ const notifiedEpochFile = ".notified-epoch"
 type entry struct {
 	rec    Record
 	cancel context.CancelFunc
+	// notes are user instructions inserted while the child runs; they are
+	// consumed by the child's PendingNotes poll at a tool-turn boundary. Kept
+	// in memory only: the durable operator intent is the conversation activity
+	// row written by the server, and a restart cannot deliver into a dead run.
+	notes []string
 	// live is the in-progress stream of a running child: text deltas and the
 	// current tool. It is deliberately NOT journaled — it is ephemeral UI state,
 	// and persisting token deltas would bloat the journal for no audit value.
@@ -491,6 +496,52 @@ func (r *Registry) AttachCancel(id string, cancel context.CancelFunc) {
 	if e, ok := r.entries[id]; ok {
 		e.cancel = cancel
 	}
+}
+
+// InjectNote queues one user instruction for a running delegation. The child's
+// loop polls it at every tool-turn boundary and injects it as a user message.
+// Returns false when the delegation is unknown or already terminal — the
+// caller must surface that instead of silently dropping the instruction.
+func (r *Registry) InjectNote(id, text string) bool {
+	text = strings.TrimSpace(text)
+	if text == "" {
+		return false
+	}
+	r.mu.Lock()
+	defer r.mu.Unlock()
+	e, ok := r.entries[id]
+	if !ok || e.rec.Status != StatusRunning {
+		return false
+	}
+	e.notes = append(e.notes, text)
+	return true
+}
+
+// DrainNotes returns and clears queued insert instructions for one delegation.
+// The child's PendingNotes poll calls it at each boundary; the delegation finish
+// path calls it once more so undelivered instructions can be redirected to the
+// parent instead of vanishing.
+func (r *Registry) DrainNotes(id string) []string {
+	r.mu.Lock()
+	defer r.mu.Unlock()
+	e, ok := r.entries[id]
+	if !ok || len(e.notes) == 0 {
+		return nil
+	}
+	notes := e.notes
+	e.notes = nil
+	return notes
+}
+
+// PendingNoteCount reports how many insert instructions are still waiting for a
+// boundary (shown by the subagent panel).
+func (r *Registry) PendingNoteCount(id string) int {
+	r.mu.Lock()
+	defer r.mu.Unlock()
+	if e, ok := r.entries[id]; ok {
+		return len(e.notes)
+	}
+	return 0
 }
 
 // LiveDelta appends a text/thinking delta to a running delegation's preview.

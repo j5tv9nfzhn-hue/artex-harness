@@ -57,8 +57,8 @@ type Task struct {
 	// planner 心跳触发间隔(秒)：距上轮 plan 结束/任务开始满该值且期间无触发 → 触发一轮。
 	// 下限=默认=300(5min)，低于一律抬到 300(在 CreateTask 归一)。见 docs/planner-trigger-impl-plan.md
 	PlanHeartbeatSeconds int `json:"plan_heartbeat_seconds"`
-	// RunBudgetMinutes 是 HARNESS 单轮墙钟预算(分钟)：0=未设置,用全局
-	// HARNESS_RUN_BUDGET 或 20 分钟默认；建任务时可传 5–480。
+	// RunBudgetMinutes 是休眠列：ADR-0014 起墙钟预算已移除，运行时不再读取
+	// （HARNESS_RUN_BUDGET / HARNESS_SUBAGENT_TIMEOUT 也不再读取）。保留仅为历史行兼容。
 	RunBudgetMinutes int `json:"run_budget_minutes,omitempty"`
 	// CoverageEnabled 是「资产覆盖度功能」总开关(默认 true)。false 时：不计算/不展示测试
 	// 覆盖度、不自动累积 task_scope(source=auto)、不给 agent 开放 add_task_scope/

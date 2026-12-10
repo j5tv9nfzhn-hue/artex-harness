@@ -52,6 +52,34 @@ func TestAutoCompactIsNonDestructive(t *testing.T) {
 	}
 }
 
+// A host working set returned by PostCompact must land AFTER the summary and
+// before the preserved tail, so the next model call sees it in the same view.
+func TestAutoCompactInsertsHostWorkingSetAfterSummary(t *testing.T) {
+	cfg := smallWindow()
+	cfg.PostCompact = func() []llm.Message { return []llm.Message{llm.UserText("WORKING-SET")} }
+	c := New(cfg, func(_ context.Context, _ []llm.Message) (string, error) {
+		return "DIGEST", nil
+	})
+	var msgs []llm.Message
+	for i := 0; i < 8; i++ {
+		msgs = append(msgs, bigMsg(llm.RoleUser, 4000))
+	}
+	out, ok := c.autoCompact(context.Background(), msgs, 1234, "auto")
+	if !ok {
+		t.Fatal("autoCompact did not run")
+	}
+	if len(out) != len(msgs)+3 {
+		t.Fatalf("len(out)=%d, want history+3 (boundary, summary, working set)", len(out))
+	}
+	api := llm.MessagesForAPI(out)
+	if len(api) < 2 || !strings.Contains(api[0].Text(), "DIGEST") {
+		t.Fatalf("API view must start with the summary: %+v", api)
+	}
+	if !strings.Contains(api[1].Text(), "WORKING-SET") {
+		t.Fatalf("working set must follow the summary, got %q", api[1].Text())
+	}
+}
+
 func TestAutoCompactReinjectsInvokedSkills(t *testing.T) {
 	c := New(smallWindow(), func(_ context.Context, msgs []llm.Message) (string, error) {
 		return "DIGEST", nil

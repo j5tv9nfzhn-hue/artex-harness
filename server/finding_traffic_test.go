@@ -28,7 +28,11 @@ func trafficEvidenceServer(t *testing.T) (*Server, *db.RecordedFinding, func(str
 		t.Skipf("postgres unavailable (%v) — skipping", err)
 	}
 	t.Cleanup(func() { m.Close() })
-	m.traffic, err = traffic.Open(filepath.Join(m.dir, "traffic"), ":0")
+	tr, err := traffic.Open(filepath.Join(m.dir, "traffic"), ":0")
+	if err != nil {
+		t.Fatal(err)
+	}
+	m.traffic.Store(tr)
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -69,11 +73,11 @@ func trafficEvidenceServer(t *testing.T) (*Server, *db.RecordedFinding, func(str
 
 func seedServerEvidenceFlow(t *testing.T, s *Server, id string, body []byte) {
 	t.Helper()
-	_, err := s.m.traffic.DB().Exec(`INSERT INTO exchanges(id,ts,host,method,url_template,url,status,content_type,req_len,resp_len,path) VALUES(?,1,'evidence.local','POST','/','http://evidence.local/',200,'application/octet-stream',0,?,'')`, id, len(body))
+	_, err := s.m.traffic.Load().DB().Exec(`INSERT INTO exchanges(id,ts,host,method,url_template,url,status,content_type,req_len,resp_len,path) VALUES(?,1,'evidence.local','POST','/','http://evidence.local/',200,'application/octet-stream',0,?,'')`, id, len(body))
 	if err != nil {
 		t.Fatal(err)
 	}
-	_, err = s.m.traffic.DB().Exec(`INSERT INTO exchange_bodies(id,req_head,resp_head,req_body,resp_body) VALUES(?,'POST / HTTP/1.1','HTTP/1.1 200 OK',?,?)`, id, []byte{}, body)
+	_, err = s.m.traffic.Load().DB().Exec(`INSERT INTO exchange_bodies(id,req_head,resp_head,req_body,resp_body) VALUES(?,'POST / HTTP/1.1','HTTP/1.1 200 OK',?,?)`, id, []byte{}, body)
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -176,7 +180,7 @@ func TestFindingTrafficAPIAndExport(t *testing.T) {
 	if w = req("GET", fmt.Sprintf("%s/%d/body?side=response&offset=20001", base, first), ""); w.Code != 422 {
 		t.Fatal(w.Code, w.Body)
 	}
-	if _, err := s.m.traffic.DeleteHost("evidence.local"); err != nil {
+	if _, err := s.m.traffic.Load().DeleteHost("evidence.local"); err != nil {
 		t.Fatal(err)
 	}
 	if w = req("GET", fmt.Sprintf("%s/%d/body?side=response&download=1", base, first), ""); w.Code != 200 || !bytes.Equal(w.Body.Bytes(), body) {
@@ -312,7 +316,7 @@ func TestFindingTrafficUTF8SegmentsAndInheritedWrites(t *testing.T) {
 			t.Fatal(method, w.Code, w.Body)
 		}
 	}
-	if _, err = s.m.traffic.DeleteHost("evidence.local"); err != nil {
+	if _, err = s.m.traffic.Load().DeleteHost("evidence.local"); err != nil {
 		t.Fatal(err)
 	}
 	result, err := s.toolUpdateFindingReport().Call(ctx, json.RawMessage(fmt.Sprintf(`{"finding_id":%d,"evidence_version":1,"report":"## 证据报告\n\n证据 #%d：已验证完整请求响应"}`, f.NodeID, list.Bindings[0].ID)), nil)

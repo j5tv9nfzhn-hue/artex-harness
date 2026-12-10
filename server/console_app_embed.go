@@ -2,8 +2,8 @@ package server
 
 // 轻量控制台（web/ 构建产物）的托管入口。
 //
-// 与 server/console 的零构建页面并存：/console/ 是旧版，/app/ 是 React 版。
 // 产物用 go:embed 打进二进制，部署仍然是一个文件，不需要 node/bun。
+// 上游的两套前端（/console/、/legacy/）已下线，旧书签由 server.Handler 302 到 /app/。
 import (
 	"embed"
 	"io/fs"
@@ -30,6 +30,21 @@ func (s *Server) consoleAppHandler() http.Handler {
 		}
 		if strings.Contains(p, "..") {
 			http.NotFound(w, r)
+			return
+		}
+		// 浏览器即使页面没有 <link rel="icon"> 也会自行请求 /favicon.ico（页面在
+		// /app/ 时是 /app/favicon.ico），根路径的 /favicon.ico 也由本 handler 接住。
+		// 控制台只有 artex-mark.png，没有 .ico；直接回这张图，避免每次打开页面都
+		// 在 devtools 里留下一条 404。
+		if p == "/favicon.ico" {
+			b, err := fs.ReadFile(root, "artex-mark.png")
+			if err != nil {
+				http.NotFound(w, r)
+				return
+			}
+			w.Header().Set("Content-Type", "image/png")
+			w.Header().Set("Cache-Control", "public, max-age=31536000, immutable")
+			_, _ = w.Write(b)
 			return
 		}
 		// 入口 HTML 绝不能被缓存：它指向带哈希的资源名，一旦被缓存住，

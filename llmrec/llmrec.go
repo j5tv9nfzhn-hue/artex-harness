@@ -6,6 +6,7 @@ package llmrec
 import (
 	"context"
 	"encoding/json"
+	"errors"
 	"iter"
 	"log"
 	"strings"
@@ -168,10 +169,7 @@ func (r *Recorder) Stream(ctx context.Context, req agentsdk.CompletionRequest) i
 				return
 			}
 			finished = true
-			status := "ok"
-			if err != nil {
-				status = "error"
-			}
+			status := llmStatus(err)
 			// Lightweight metering row — always written.
 			r.recordUsage(taskID, expID, worker, usage, int(time.Since(start).Milliseconds()), status)
 			// Heavy trace row — only when body recording is on.
@@ -247,10 +245,7 @@ func (r *Recorder) Complete(ctx context.Context, req agentsdk.CompletionRequest)
 	}
 
 	msg, stopReason, usage, err := r.inner.Complete(ctx, req)
-	status := "ok"
-	if err != nil {
-		status = "error"
-	}
+	status := llmStatus(err)
 	r.recordUsage(taskID, expID, worker, usage, int(time.Since(start).Milliseconds()), status)
 	if recordBodies {
 		r.record(req, session, taskID, worker, reqBody, capt, start, msg.Text(), thinkingText(msg), usage, stopReason, err)
@@ -266,6 +261,19 @@ func thinkingText(msg agentsdk.Message) string {
 		}
 	}
 	return b.String()
+}
+
+// llmStatus separates an operator cancellation from a provider failure in the
+// usage ledger. Deletion/stop paths cancel in-flight calls; recording them as
+// "error" made a clean shutdown look like a provider outage.
+func llmStatus(err error) string {
+	if err == nil {
+		return "ok"
+	}
+	if errors.Is(err, context.Canceled) {
+		return "canceled"
+	}
+	return "error"
 }
 
 // recordUsage appends one lightweight metering row to llm_usage (no bodies). Skips
@@ -304,10 +312,9 @@ func (r *Recorder) recordUsage(taskID string, expID int64, worker string, usage 
 // drain calls and then remove records without a late async insert recreating one.
 func (r *Recorder) record(req agentsdk.CompletionRequest, session, taskID, worker, reqBody string, capt *Capture, start time.Time, text, thinking string, usage agentsdk.Usage, stopReason string, streamErr error) {
 	latency := int(time.Since(start).Milliseconds())
-	status := "ok"
+	status := llmStatus(streamErr)
 	errMsg := ""
 	if streamErr != nil {
-		status = "error"
 		errMsg = streamErr.Error()
 	}
 

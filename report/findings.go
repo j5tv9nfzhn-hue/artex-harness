@@ -11,6 +11,7 @@ import (
 	"time"
 
 	"github.com/Autumn-27/artex/db"
+	"github.com/Autumn-27/artex/harness/verify"
 )
 
 // 发现页「导出」用的渲染:把一批 findings 表行渲染成汇总 Markdown、单条 Markdown、
@@ -32,6 +33,28 @@ func findingTitle(f *db.DBFinding) string {
 	return nz(f.Name, nz(f.VulnClass, "未分类"))
 }
 
+// findingEvidenceStatus 组装报告门信号（规则唯一定义在 harness/verify）。
+func findingEvidenceStatus(f *db.DBFinding) (bool, string) {
+	return verify.EvidenceStatus(verify.Input{
+		EvidenceBindings: f.TrafficCount,
+		Retest:           verify.ReproducedVerdict(f.RetestReproduced),
+	})
+}
+
+// verifySourceLabel 是验证来源的中文标签（与前端徽章tooltip同口径）。
+func verifySourceLabel(src string) string {
+	switch src {
+	case "traffic":
+		return "流量证据"
+	case "retest":
+		return "独立复测复现"
+	case "traffic+retest":
+		return "流量证据+独立复测复现"
+	default:
+		return ""
+	}
+}
+
 // FindingsMarkdown 把一批 findings 整合成一份汇总报告(摘要 + 按严重等级分组,
 // 每条含类别/状态/所属任务/证据/详细报告)。
 func FindingsMarkdown(fs []*db.DBFinding, generatedAt time.Time) string {
@@ -41,14 +64,22 @@ func FindingsMarkdown(fs []*db.DBFinding, generatedAt time.Time) string {
 	var b strings.Builder
 	b.WriteString("# 漏洞发现汇总报告\n\n")
 	fmt.Fprintf(&b, "- **生成时间**：%s\n", generatedAt.Format("2006-01-02 15:04:05"))
-	fmt.Fprintf(&b, "- **发现总数**：%d 个\n\n", len(items))
-
-	// 摘要:各严重等级计数。
-	counts := map[string]int{}
+	var verifiedItems, unverifiedItems []*db.DBFinding
 	for _, f := range items {
+		if ok, _ := findingEvidenceStatus(f); ok {
+			verifiedItems = append(verifiedItems, f)
+		} else {
+			unverifiedItems = append(unverifiedItems, f)
+		}
+	}
+	fmt.Fprintf(&b, "- **发现总数**：%d 个（已验证 %d 个 · 待验证候选 %d 个）\n\n", len(items), len(verifiedItems), len(unverifiedItems))
+
+	// 摘要:各严重等级计数只计已验证（报告门，ADR-0009）；待验证候选单列附录。
+	counts := map[string]int{}
+	for _, f := range verifiedItems {
 		counts[f.Severity]++
 	}
-	b.WriteString("## 摘要\n\n")
+	b.WriteString("## 摘要（只计已验证）\n\n")
 	b.WriteString("| 严重等级 | 数量 |\n| --- | --- |\n")
 	for _, s := range []struct{ key, label string }{
 		{"critical", "严重"}, {"high", "高危"}, {"medium", "中危"}, {"low", "低危"},
@@ -62,8 +93,12 @@ func FindingsMarkdown(fs []*db.DBFinding, generatedAt time.Time) string {
 		return b.String()
 	}
 
-	b.WriteString("## 漏洞明细\n\n")
-	for i, f := range items {
+	if len(verifiedItems) == 0 {
+		b.WriteString("_无已验证漏洞。_\n\n")
+	} else {
+		b.WriteString("## 已验证漏洞明细\n\n")
+	}
+	for i, f := range verifiedItems {
 		fmt.Fprintf(&b, "### %d. [%s] %s\n\n", i+1, strings.ToUpper(nz(f.Severity, "info")), findingTitle(f))
 		if f.VulnClass != "" {
 			fmt.Fprintf(&b, "- **类别**：%s\n", f.VulnClass)
@@ -71,6 +106,9 @@ func FindingsMarkdown(fs []*db.DBFinding, generatedAt time.Time) string {
 		fmt.Fprintf(&b, "- **状态**：%s\n", nz(f.Status, "pending"))
 		if desc := strings.TrimSpace(f.TaskDescription); desc != "" {
 			fmt.Fprintf(&b, "- **所属任务**：%s\n", desc)
+		}
+		if ok, src := findingEvidenceStatus(f); ok {
+			fmt.Fprintf(&b, "- **验证状态**：已验证（%s）\n", verifySourceLabel(src))
 		}
 		fmt.Fprintf(&b, "- **发现时间**：%s\n\n", f.CreatedAt.Format("2006-01-02 15:04:05"))
 		if s := strings.TrimSpace(f.Summary); s != "" {
@@ -86,6 +124,25 @@ func FindingsMarkdown(fs []*db.DBFinding, generatedAt time.Time) string {
 		}
 		b.WriteString(findingTrafficMarkdown(f, false))
 		b.WriteString("---\n\n")
+	}
+	if len(unverifiedItems) > 0 {
+		b.WriteString("## 附录：待验证候选（未计入正式结论）\n\n")
+		b.WriteString("以下发现尚无流量证据绑定、无复测复现结论，只作跟进线索。绑定可核实的流量证据，或发起复测并得到 reproduced 结论后，将升为已验证并计入摘要。\n\n")
+		for _, f := range unverifiedItems {
+			line := fmt.Sprintf("- [%s] %s（状态：%s", strings.ToUpper(nz(f.Severity, "info")), findingTitle(f), nz(f.Status, "pending"))
+			if f.VulnClass != "" {
+				line += "；类别：" + f.VulnClass
+			}
+			line += "）"
+			if s := strings.TrimSpace(f.Summary); s != "" {
+				if idx := strings.IndexByte(s, '\n'); idx >= 0 {
+					s = strings.TrimSpace(s[:idx])
+				}
+				line += " — " + s
+			}
+			b.WriteString(line + "\n")
+		}
+		b.WriteString("\n")
 	}
 	return b.String()
 }
@@ -103,6 +160,14 @@ func SingleFindingMarkdown(f *db.DBFinding, generatedAt time.Time) string {
 		fmt.Fprintf(&b, "- **所属任务**：%s\n", desc)
 	}
 	fmt.Fprintf(&b, "- **发现时间**：%s\n", f.CreatedAt.Format("2006-01-02 15:04:05"))
+	{
+		ok, src := findingEvidenceStatus(f)
+		label := "待验证（无流量绑定、无复测复现）"
+		if ok {
+			label = "已验证（" + verifySourceLabel(src) + "）"
+		}
+		fmt.Fprintf(&b, "- **验证状态**：%s\n", label)
+	}
 	fmt.Fprintf(&b, "- **生成时间**：%s\n\n", generatedAt.Format("2006-01-02 15:04:05"))
 	if s := strings.TrimSpace(f.Summary); s != "" {
 		fmt.Fprintf(&b, "## 概述\n\n%s\n\n", s)
@@ -149,8 +214,13 @@ func FindingsCSV(fs []*db.DBFinding) []byte {
 	var buf bytes.Buffer
 	buf.WriteString("\xEF\xBB\xBF") // UTF-8 BOM
 	w := csv.NewWriter(&buf)
-	_ = w.Write([]string{"ID", "名称", "类别", "严重等级", "状态", "所属任务", "发现时间", "概述", "流量证据数量", "流量证据ID"})
+	_ = w.Write([]string{"ID", "名称", "类别", "严重等级", "状态", "所属任务", "发现时间", "概述", "流量证据数量", "流量证据ID", "已验证", "验证来源"})
 	for _, f := range items {
+		verified, src := findingEvidenceStatus(f)
+		verifiedLabel := "否"
+		if verified {
+			verifiedLabel = "是"
+		}
 		_ = w.Write([]string{
 			fmt.Sprintf("%d", f.ID),
 			findingTitle(f),
@@ -160,7 +230,7 @@ func FindingsCSV(fs []*db.DBFinding) []byte {
 			f.TaskDescription,
 			f.CreatedAt.Format("2006-01-02 15:04:05"),
 			strings.TrimSpace(f.Summary),
-			fmt.Sprint(len(f.TrafficBindings)), findingTrafficIDs(f),
+			fmt.Sprint(len(f.TrafficBindings)), findingTrafficIDs(f), verifiedLabel, verifySourceLabel(src),
 		})
 	}
 	w.Flush()

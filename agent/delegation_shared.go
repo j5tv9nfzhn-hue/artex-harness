@@ -7,67 +7,29 @@ package agent
 import (
 	"context"
 	"encoding/json"
-	"os"
-	"strconv"
-	"strings"
-	"time"
 
 	"github.com/Autumn-27/artex/harness/delegation"
 	"github.com/Autumn-27/artex/llmrec"
 	"github.com/Autumn-27/norma/harness"
 )
 
-const defaultSubagentTimeout = 10 * time.Minute
-
-const subagentTimeoutEnv = "HARNESS_SUBAGENT_TIMEOUT"
-
-// subagentTimeout resolves the optional bound for one subagent run. 0 means
-// "unbounded": the child runs until it finishes or is stopped. A malformed value
-// falls back to the default so a typo can never silently disable the operator's
-// intended ceiling.
-func subagentTimeout() time.Duration {
-	raw := strings.TrimSpace(os.Getenv(subagentTimeoutEnv))
-	if raw == "" {
-		return 0 // unbounded by default: the model self-observes
-	}
-	if raw == "0" || strings.EqualFold(raw, "off") || strings.EqualFold(raw, "none") {
-		return 0
-	}
-	// Accept "90s", "10m", or a bare number of seconds.
-	if d, err := time.ParseDuration(raw); err == nil && d > 0 {
-		return d
-	}
-	if n, err := strconv.Atoi(raw); err == nil && n > 0 {
-		return time.Duration(n) * time.Second
-	}
-	return defaultSubagentTimeout
-}
-
-// subagentContext detaches a subagent run from the parent's cancellation while
-// keeping its own deadline.
+// subagentContext detaches a subagent run from the parent's cancellation. There
+// is NO wall-clock budget: the child runs until it finishes, the operator stops
+// it, or the process shuts down. A timer must never kill a long but healthy task.
 //
-// The failure this fixes: the parent run gets canceled when its turn budget is
-// exhausted (norma aborts in-flight tools and synthesizes interrupted results), and
-// because the subagent's context was derived from the parent's, the child died with
-// "subagent failed: context canceled" mid-delegation — the delegation was recorded as
-// an error even though the work was perfectly sound.
+// The failure this fixes: the parent run used to get canceled when its own turn
+// budget was exhausted (norma aborts in-flight tools and synthesizes interrupted
+// results), and because the subagent's context was derived from the parent's, the
+// child died with "subagent failed: context canceled" mid-delegation — the
+// delegation was recorded as an error even though the work was perfectly sound.
+// The parent's wall-clock budget no longer exists either, but detaching remains
+// correct for pause/stop/shutdown: an already-started child outlives the parent
+// turn so a half-executed recon cannot pollute the result.
 //
-// Semantics of the returned context:
-//   - parent cancellation (turn budget, pause, shutdown) does NOT propagate;
-//   - it carries its own timeout, so a subagent can never run unbounded;
-//   - the caller must call the returned CancelFunc (defer) to release the timer.
-//
-// Trade-off, stated plainly: a subagent may outlive a paused/deleted parent by up to
-// its timeout. That is deliberate — a half-executed recon leaves the graph in a worse
-// state than one that finishes and reports — and it is bounded, since nothing else
-// keeps the goroutine alive.
+// Semantics: parent cancellation does not propagate; the caller must call the
+// returned CancelFunc (defer) to release the child when its run ends.
 func subagentContext(parent context.Context) (context.Context, context.CancelFunc) {
-	base := context.WithoutCancel(parent)
-	if d := subagentTimeout(); d > 0 {
-		return context.WithTimeout(base, d)
-	}
-	// Unbounded: only an explicit cancel (operator stop / shutdown) ends it.
-	return context.WithCancel(base)
+	return context.WithCancel(context.WithoutCancel(parent))
 }
 
 // shouldStartSubagent reports whether a delegation may begin now. A run that is

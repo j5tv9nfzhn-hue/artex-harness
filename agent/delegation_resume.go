@@ -132,13 +132,9 @@ func (c *ChatAgent) ResumeInterruptedDelegationsForConversation(convID int64) in
 // existing interrupted record (same isolation dir, same finish/notify path).
 func (d *conversationDelegation) relaunchBackground(reg *delegation.Registry, id string, cfg subagent.Config,
 	agentType, prompt string) {
-	var bgCtx context.Context
-	var cancel context.CancelFunc
-	if t := subagentTimeout(); t > 0 {
-		bgCtx, cancel = context.WithTimeout(transcript.WithSessionID(context.Background(), d.key), t)
-	} else {
-		bgCtx, cancel = context.WithCancel(transcript.WithSessionID(context.Background(), d.key))
-	}
+	// No wall clock on resumed children either; only an explicit stop/shutdown
+	// cancels them (ADR: budgets were removed as redundant HARNESS leftovers).
+	bgCtx, cancel := context.WithCancel(transcript.WithSessionID(context.Background(), d.key))
 	reg.AttachCancel(id, cancel)
 	cfg.OnEvent = liveAgentEvent(reg, id)
 	cfg.OnAgentID = func(aid string) { reg.SetAgentID(id, aid) }

@@ -12,12 +12,12 @@ import (
 	"path/filepath"
 	"strconv"
 	"strings"
-	"time"
 	"unicode/utf8"
 
 	"github.com/Autumn-27/artex/agent"
 	"github.com/Autumn-27/artex/db"
 	"github.com/Autumn-27/artex/intercept"
+	"github.com/Autumn-27/artex/llmrec"
 	"github.com/Autumn-27/artex/sidequestion"
 )
 
@@ -273,6 +273,14 @@ func (s *Server) pgRenameConversation(w http.ResponseWriter, r *http.Request) {
 			return
 		}
 		defer s.releaseConversation(c.ID)
+		// 归档会让对话从活动列表里消失，后台子代理同样变成无人可见、无人可停
+		// 的孤儿；取消归档时不动它们。
+		if *req.Archived && !c.Archived {
+			s.cancelConversationDelegations(c.ID)
+			// Queued inserts and completion notes are undeliverable while archived;
+			// the visible user bubble / notice card is already in the transcript.
+			s.clearConversationNotes(c.ID)
+		}
 	}
 	updated, err := pg.UpdateConversation(c.ID, db.ConversationPatch{
 		Title: req.Title, Pinned: req.Pinned, Archived: req.Archived,
@@ -295,6 +303,9 @@ func (s *Server) pgDeleteConversation(w http.ResponseWriter, r *http.Request) {
 		return
 	}
 	s.cancelConversation(c.ID)
+	// Detached children must not outlive their conversation: once the row is
+	// gone no harness endpoint can list or stop them any more.
+	s.cancelConversationDelegations(c.ID)
 	s.clearConversationNotes(c.ID)
 	s.cancelSideWhere(func(p sidequestion.Parent) bool { return p.ConversationID == c.ID })
 	if err := pg.DeleteConversation(c.ID); err != nil {
@@ -355,6 +366,7 @@ func (s *Server) pgDeleteConversationsBatch(w http.ResponseWriter, r *http.Reque
 	}
 	for _, id := range ids {
 		s.cancelConversation(id)
+		s.cancelConversationDelegations(id)
 		s.clearConversationNotes(id)
 		s.cancelSideWhere(func(p sidequestion.Parent) bool { return p.ConversationID == id })
 	}
@@ -502,6 +514,11 @@ func (s *Server) pgSendConversationMessage(w http.ResponseWriter, r *http.Reques
 		// SubagentOpening is the confirm-mode popup answer for this send
 		// (nil = no decision this turn). Consumed once by the turn.
 		SubagentOpening *bool `json:"subagent_opening,omitempty"`
+		// Insert marks a mid-turn insertion: "steer" delivers at the next
+		// tool-turn boundary inside the running turn; "interrupt" additionally
+		// aborts the current generation and runs the instruction as a fresh
+		// turn. Empty = ordinary send (rejected with 409 while a turn runs).
+		Insert string `json:"insert,omitempty"`
 	}
 	if err := decode(r, &req); err != nil {
 		writeErr(w, 400, err.Error())
@@ -514,6 +531,35 @@ func (s *Server) pgSendConversationMessage(w http.ResponseWriter, r *http.Reques
 	}
 	agentMessage, ok := s.prepareChatMentionMessage(w, msg)
 	if !ok {
+		return
+	}
+	// Mid-turn insertion: accepted while a turn is running instead of 409. The
+	// bubble is persisted now; delivery happens at the SDK boundary (steer) or
+	// after aborting the current generation (interrupt). When no turn is running
+	// the same path simply starts one, so a race at turn end loses nothing.
+	if mode := strings.TrimSpace(req.Insert); mode != "" {
+		if mode != "steer" && mode != "interrupt" {
+			writeErr(w, http.StatusBadRequest, "insert 只能是 steer 或 interrupt")
+			return
+		}
+		fresh, err := pg.GetConversation(c.ID)
+		if err != nil {
+			writeErr(w, 500, err.Error())
+			return
+		}
+		if fresh == nil {
+			writeErr(w, 404, "conversation not found")
+			return
+		}
+		if fresh.Archived {
+			writeErr(w, http.StatusConflict, "该会话已归档，请先恢复后再发送消息")
+			return
+		}
+		if s.resolveChatAgent(fresh) == nil {
+			writeErr(w, 503, s.chatUnavailableReason())
+			return
+		}
+		s.insertConversationMessage(w, pg, fresh, msg, agentMessage, req.Attachments, mode)
 		return
 	}
 	busyKey := s.convBusyKey(c.ID)
@@ -592,6 +638,95 @@ func (s *Server) pgSendConversationMessage(w http.ResponseWriter, r *http.Reques
 	writeJSON(w, 202, map[string]any{"status": "accepted"})
 }
 
+// insertConversationMessage persists a mid-turn human bubble and queues the
+// instruction. "steer" is delivered at the next tool boundary inside the
+// running turn (zero interruption); "interrupt" aborts the current generation
+// and runs the instruction as a fresh turn. If no turn is running the queued
+// instruction starts one immediately, so an insert racing the end of a turn is
+// never dropped.
+func (s *Server) insertConversationMessage(w http.ResponseWriter, pg *db.DB, c *db.Conversation, original, agentMsg string, atts []chatAttachment, mode string) {
+	busyKey := s.convBusyKey(c.ID)
+	requested := mode
+	var cancel context.CancelCauseFunc
+	var unsafeTools []string
+
+	// Decide the EFFECTIVE mode before persisting/queueing: a downgraded interrupt
+	// is a steer and must enter the steer queue (takeConvSteers(id,"steer")), not
+	// the interrupt lane. The operator's explicit interrupt may not kill a
+	// side-effecting tool silently — same rule as Claude Code's interruptBehavior.
+	if mode == "interrupt" {
+		s.chatMu.Lock()
+		cancel = s.chatCancel[busyKey]
+		ca := s.chatRunning[busyKey]
+		s.chatMu.Unlock()
+		if cancel != nil {
+			safe := false
+			if ca != nil {
+				safe, unsafeTools = ca.InterruptSafe(busyKey)
+			} else {
+				unsafeTools = []string{"当前工具"}
+			}
+			if !safe {
+				log.Printf("[conv %d] 打断降级为插队：正在执行不可取消的工具 %v", c.ID, unsafeTools)
+				mode = "steer"
+			}
+		}
+	}
+
+	ua := userActivityWithInsert(c.AgentKey, original, atts, mode)
+	ua.Summary = firstLine(original, 200)
+	activityID, err := pg.AppendConvActivity(c.ID, ua)
+	if err != nil {
+		log.Printf("[conv %d] 记录插队消息失败: %v", c.ID, err)
+		writeErr(w, 500, "记录插队消息失败："+err.Error())
+		return
+	}
+	baseDir := filepath.Join(s.m.dir, "sessions", busyKey)
+	note := composeAgentMessage(agentMsg, atts, baseDir)
+	s.queueConvSteer(c.ID, note, activityID, mode)
+	_ = pg.TouchConversation(c.ID)
+
+	if mode == "interrupt" {
+		if cancel != nil {
+			// Every running tool is cancel-safe: discard the current generation.
+			cancel(agent.AbortChatStoppedByUser)
+		}
+	} else if requested == "interrupt" {
+		// Only reached when a running turn was downgraded.
+		s.noteInterruptDowngrade(c.ID, unsafeTools)
+	}
+	// Idle (or a turn that ends between the check and here): run it now. While a
+	// turn is running the reservation fails and that turn's boundary poll — or
+	// its teardown drain — picks the instruction up.
+	s.drainConvSteers(c.ID)
+
+	resp := map[string]any{"status": "accepted", "mode": mode}
+	if requested != mode {
+		resp["requested_mode"] = requested
+		resp["downgraded"] = true
+		resp["running_tools"] = unsafeTools
+		resp["reason"] = "正在执行不可安全取消的工具（" + strings.Join(unsafeTools, "、") + "）；已改为插队，将在其结束后送达"
+	}
+	writeJSON(w, http.StatusAccepted, resp)
+}
+
+// noteInterruptDowngrade records that an explicit interrupt was turned into a
+// boundary steer because a non-cancel-safe tool was running. Visible in the
+// transcript so the operator knows why the generation did not stop.
+func (s *Server) noteInterruptDowngrade(convID int64, tools []string) {
+	if s.m == nil || s.m.pg == nil {
+		return
+	}
+	rev, _ := s.m.pg.ConversationRevision(convID)
+	if _, err := s.m.pg.AppendConvActivityRev(convID, rev, db.Activity{
+		Worker:  "system",
+		Kind:    "steer_ack",
+		Summary: "立即打断已降级为插队：正在执行不可安全取消的工具（" + strings.Join(tools, ", ") + "），将在其结束后送达",
+	}); err != nil {
+		log.Printf("[conv %d] 记录打断降级失败: %v", convID, err)
+	}
+}
+
 // runConversation runs ONE agent turn on a conversation in a background goroutine
 // (each conversation is independent → parallel). Steps stream to
 // conversation_activities. Shared by the chat HTTP handler and the P3 scheduler.
@@ -662,6 +797,14 @@ func (s *Server) resumeInterruptedConversations() {
 			detail, derr := s.m.pg.ConvActivityDetail(c.ID, t.UserActivityID)
 			if derr == nil {
 				if text := chatUserTextFromDetail(detail); text != "" {
+					// A subagent completion card is also kind='user' (see
+					// appendDelegationNotice). If the process died after the card was
+					// written but before the follow-up turn produced a result, re-sending
+					// the raw block would drop the 「继续推进」 framing and read as a human
+					// turn. Re-add it so the resumed model still treats it as work.
+					if strings.HasPrefix(strings.TrimSpace(text), "<task-notification>") {
+						text = convWakePreamble + text
+					}
 					msg = text
 				}
 			}
@@ -771,10 +914,12 @@ func (s *Server) runConversationTurn(ctx context.Context, cancel context.CancelC
 		s.chatMu.Lock()
 		delete(s.chatBusy, busyKey)
 		delete(s.chatCancel, busyKey)
+		delete(s.chatRunning, busyKey)
 		delete(s.chatDraft, c.ID)
 		s.chatMu.Unlock()
-		// Deliver any background-subagent completions that arrived mid-turn.
-		s.drainConvNotifications(c.ID)
+		// Deliver queued user inserts first, then background-subagent
+		// completions that arrived mid-turn.
+		s.drainConvQueues(c.ID)
 	}()
 	// Opening-dispatch policy (ADR-0008): consume the one-shot confirm answer
 	// from the send request; the off setting suppresses delegation entirely.
@@ -844,9 +989,23 @@ func (s *Server) runConversationTurn(ctx context.Context, cancel context.CancelC
 		finishReason = s.chatUnavailableReason()
 		return
 	}
+	// Publish the exact runner serving this turn so an interrupt can inspect its
+	// live tool set (the per-depth tuned instance is not the shared one).
+	s.chatMu.Lock()
+	if s.chatRunning == nil {
+		s.chatRunning = map[string]interruptInspector{}
+	}
+	s.chatRunning[busyKey] = ca
+	s.chatMu.Unlock()
+	// Attribute every LLM call in this turn (subagents inherit the context) to
+	// this conversation in the always-on llm_usage ledger. Without it task_id is
+	// empty and per-conversation cost/latency is unrecoverable.
+	ctx = llmrec.WithTaskID(ctx, busyKey)
 	pg := s.m.pg
 	maxTurns := s.agentMaxTurns(c.AgentKey)
-	maxDuration := time.Duration(s.agentRunSeconds(c.AgentKey)) * time.Second
+	// No wall-clock budget: the turn ends when the model finishes, the operator
+	// stops it, or the process shuts down. (ADR-0013 的插队依赖这个前提——不因
+	// 定时器在工具执行中砍断，否则会合成 "tool execution interrupted"。)
 	webSearch := false
 	if a, err := pg.GetAgentByKey(c.AgentKey); err == nil && a != nil {
 		webSearch = a.WebSearch
@@ -865,7 +1024,7 @@ func (s *Server) runConversationTurn(ctx context.Context, cancel context.CancelC
 	// On a manual stop ctx is cancelled; Chat already emits a clean "已手动停止"
 	// step, so skip the raw-error entry — only surface genuine failures.
 	onDelta := func(kind, text string) { s.setConvDraft(c.ID, kind, text) }
-	if _, err := ca.ChatStream(ctx, c.AgentKey, sessionID, msg, maxTurns, maxDuration, webSearch, emit, onDelta); err != nil {
+	if _, err := ca.ChatStream(ctx, c.AgentKey, sessionID, msg, maxTurns, webSearch, emit, onDelta); err != nil {
 		finishReason = err.Error()
 		if ctx.Err() == nil {
 			_, _ = pg.AppendConvActivityRev(c.ID, turnRev, db.Activity{Worker: c.AgentKey, Kind: "text", IsError: true,

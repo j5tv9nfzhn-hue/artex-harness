@@ -10,6 +10,7 @@ import (
 	"strconv"
 	"strings"
 	"sync"
+	"sync/atomic"
 	"time"
 
 	"github.com/Autumn-27/artex/agent"
@@ -24,17 +25,19 @@ type Manager struct {
 	dir         string
 	pg          *pgdb.DB
 	assets      *pgdb.AssetStore
-	traffic     *traffic.Traffic       // process-wide recording proxy (may be nil)
-	enrich      *enrich.Engine         // engine-side asset auto-completion (DNS/HTTP)
-	interceptor *intercept.Interceptor // user-configured tool-call interception rules
-	mu          sync.RWMutex           // guards the settings mirrors below
+	traffic     atomic.Pointer[traffic.Traffic] // process-wide recording proxy (may be nil)
+	trafficAddr string                          // configured -proxy address; empty = capture disabled
+	trafficMu   sync.Mutex                      // serializes traffic pause/resume during storage deletion
+	enrich      *enrich.Engine                  // engine-side asset auto-completion (DNS/HTTP)
+	interceptor *intercept.Interceptor          // user-configured tool-call interception rules
+	mu          sync.RWMutex                    // guards the settings mirrors below
 
-	trafficOn  bool // 流量捕获开关（默认关；settings.traffic_capture）
-	llmRecOn   bool // LLM 录制开关（默认关；settings.llm_record）
+	trafficOn bool // 流量捕获开关（缺省开；settings.traffic_capture 可关）
+	llmRecOn  bool // LLM 录制开关（默认关；settings.llm_record）
 	// subagentOpeningMode 是开局子代理策略: auto | confirm | off
 	// （settings.subagent_opening_mode；默认 auto = 模型按判据自主派发）。
 	subagentOpeningMode string
-	llmUsageOn bool // LLM 用量账本开关（默认开；settings.llm_usage_enabled；会话日志「暂停记录」）
+	llmUsageOn          bool // LLM 用量账本开关（默认开；settings.llm_usage_enabled；会话日志「暂停记录」）
 	// 联网搜索开关与来源（默认关；settings.web_search_*）。brave-free 需要 braveKey；tavily 需要 tavilyKey。
 	// webSearchProxy 是独立出口代理(http/https/socks5)，与记录流量的 MITM 代理无关。
 	webSearchOn      bool
@@ -68,12 +71,6 @@ const (
 	// running subagents (delegations). 0/unset = unlimited. Read by the Agent
 	// tool at dispatch time; the model is told to wait when the cap is hit.
 	settingSubagentMax = "subagent_max_parallel"
-	// LLM 轮询(故障转移)。默认关闭——开启后走「全局激活配置」的 agent 在当前配置
-	// 不可用(余额不足/key 失效/限流/服务异常)时自动切到下一个配置。
-	// settingLLMPoolBindFallback 仅在轮询开启时有意义:默认关闭,即 agent/任务显式
-	// 绑定了某个配置就只用它、失败即失败;开启后绑定的配置失败也会回落到轮询链。
-	settingLLMPoolOn           = "llm_pool_enabled"
-	settingLLMPoolBindFallback = "llm_pool_bind_fallback"
 	// 实验功能:noa 模型驱动上下文压缩(norma v0.4.0)。默认关闭——开启后平台接入的四类
 	// agent(planner/worker/主 agent/对话)由 noa 接管上下文压缩,取代内置 compaction。
 	// 每 run 读一次,切换只影响之后启动的 run。
@@ -150,7 +147,7 @@ func NewManager(dir, proxyAddr string) (*Manager, error) {
 	if err := pg.EnsureLLMUsageTable(); err != nil {
 		log.Printf("[llmusage] create table: %v", err)
 	}
-	m := &Manager{dir: dir, pg: pg, assets: pg.Assets(), interceptor: intercept.New(pg)}
+	m := &Manager{dir: dir, pg: pg, assets: pg.Assets(), interceptor: intercept.New(pg), trafficAddr: proxyAddr}
 	if proxyAddr != "" {
 		tr, err := traffic.Open(filepath.Join(dir, "traffic"), proxyAddr)
 		if err != nil {
@@ -175,7 +172,7 @@ func NewManager(dir, proxyAddr string) (*Manager, error) {
 			}
 		}
 		if tr != nil {
-			m.traffic = tr
+			m.traffic.Store(tr)
 			go func() {
 				log.Printf("[traffic] recording proxy on %s (set HTTP_PROXY=%s + trust _ca CA)", proxyAddr, tr.ProxyAddr())
 				if err := tr.Start(); err != nil {
@@ -186,7 +183,7 @@ func NewManager(dir, proxyAddr string) (*Manager, error) {
 	}
 	// Asset auto-completion engine (§5): HTTP probes routed through the recording
 	// proxy (via m.ProxyAddr, which honors the traffic-capture toggle).
-	m.trafficOn = pg.GetBool(settingTrafficCapture, false)
+	m.trafficOn = pg.GetBool(settingTrafficCapture, true)
 	// LLM 录制开关（默认关）。录制器每次调用时读取此标志。
 	m.llmRecOn = pg.GetBool(settingLLMRecord, false)
 	m.subagentOpeningMode = "auto"
@@ -216,8 +213,8 @@ func NewManager(dir, proxyAddr string) (*Manager, error) {
 	if v, ok, _ := pg.GetSetting(settingGlobalProxy); ok {
 		m.globalProxy = strings.TrimSpace(v)
 	}
-	if m.traffic != nil {
-		if err := m.traffic.SetUpstreamProxy(m.globalProxy); err != nil {
+	if tr := m.traffic.Load(); tr != nil {
+		if err := tr.SetUpstreamProxy(m.globalProxy); err != nil {
 			log.Printf("[proxy] 全局代理 %q 无效，已忽略: %v", m.globalProxy, err)
 		}
 	}
@@ -228,8 +225,10 @@ func NewManager(dir, proxyAddr string) (*Manager, error) {
 	return m, nil
 }
 
-// TrafficEnabled reports whether traffic capture is on (default off). When off,
-// no proxy/traffic tools/prompt are injected into agents (nothing is recorded).
+// TrafficEnabled reports whether traffic capture is on (default ON: evidence
+// binding is the point of the verification gate; a fresh install that silently
+// records nothing forces every finding into the text-only candidate path — ADR-0009).
+// When off, no proxy/traffic tools/prompt are injected into agents.
 func (m *Manager) TrafficEnabled() bool {
 	m.mu.RLock()
 	defer m.mu.RUnlock()
@@ -336,36 +335,6 @@ func (m *Manager) NoaCompactionEnabled() bool {
 // the resolver reads it per run, so no rebuild is needed.
 func (m *Manager) SetNoaCompaction(on bool) error {
 	return m.pg.SetBool(settingNoaCompaction, on)
-}
-
-// LLMPoolEnabled reports whether LLM failover ("轮询") is on (默认关；
-// settings.llm_pool_enabled). Read when the provider chain is built (applyLLM),
-// so a change requires a rebuild — putSettings does that.
-func (m *Manager) LLMPoolEnabled() bool {
-	if m.pg == nil {
-		return false
-	}
-	return m.pg.GetBool(settingLLMPoolOn, false)
-}
-
-// SetLLMPoolEnabled persists the failover toggle. Callers rebuild agents
-// (applyLLM) afterwards so it takes effect.
-func (m *Manager) SetLLMPoolEnabled(on bool) error { return m.pg.SetBool(settingLLMPoolOn, on) }
-
-// LLMPoolBindFallback reports whether an agent/task that is BOUND to a specific
-// profile still falls back to the chain when that profile fails (默认关：绑定即
-// 独占，失败即失败). Only meaningful while LLMPoolEnabled.
-func (m *Manager) LLMPoolBindFallback() bool {
-	if m.pg == nil {
-		return false
-	}
-	return m.pg.GetBool(settingLLMPoolBindFallback, false)
-}
-
-// SetLLMPoolBindFallback persists the bound-profile fallback toggle. Callers
-// rebuild agents (applyLLM) afterwards.
-func (m *Manager) SetLLMPoolBindFallback(on bool) error {
-	return m.pg.SetBool(settingLLMPoolBindFallback, on)
 }
 
 // WebSearch returns the current web-search config: whether it is enabled, the
@@ -565,15 +534,16 @@ func encodeJSON(v any) json.RawMessage {
 // traffic tools, gated by the global capture switch: empty when capture is off, so
 // no agent gets traffic_search/traffic_get regardless of binding.
 func (m *Manager) HostTools() []actool.CoreTool {
-	if m.traffic == nil || !m.TrafficEnabled() {
+	tr := m.traffic.Load()
+	if tr == nil || !m.TrafficEnabled() {
 		return nil
 	}
-	return m.traffic.Tools()
+	return tr.Tools()
 }
 
 func (m *Manager) Assets() *pgdb.AssetStore  { return m.assets }
 func (m *Manager) PG() *pgdb.DB              { return m.pg }
-func (m *Manager) Traffic() *traffic.Traffic { return m.traffic }
+func (m *Manager) Traffic() *traffic.Traffic { return m.traffic.Load() }
 
 // ProxyAddr returns the egress proxy address agents route target traffic through:
 //   - capture ON  → the recording MITM proxy (which itself exits via the global
@@ -584,8 +554,8 @@ func (m *Manager) Traffic() *traffic.Traffic { return m.traffic }
 // So the global proxy takes effect in both modes: at the MITM's upstream when
 // capturing, in the agent's own bash env / WebFetch when not.
 func (m *Manager) ProxyAddr() string {
-	if m.traffic != nil && m.TrafficEnabled() {
-		return m.traffic.ProxyAddr()
+	if tr := m.traffic.Load(); tr != nil && m.TrafficEnabled() {
+		return tr.ProxyAddr()
 	}
 	m.mu.RLock()
 	defer m.mu.RUnlock()
@@ -598,10 +568,11 @@ func (m *Manager) ProxyAddr() string {
 // preserves real target certs, so no custom CA is needed there. Its emptiness is
 // also the worker's "recording off" signal (see workerSystem).
 func (m *Manager) ProxyCACert() string {
-	if m.traffic == nil || !m.TrafficEnabled() {
+	tr := m.traffic.Load()
+	if tr == nil || !m.TrafficEnabled() {
 		return ""
 	}
-	return m.traffic.CACertPath()
+	return tr.CACertPath()
 }
 
 // GlobalProxy returns the configured global egress proxy URL (empty = direct).
@@ -628,8 +599,8 @@ func (m *Manager) SetGlobalProxy(raw string) error {
 	m.mu.Lock()
 	m.globalProxy = raw
 	m.mu.Unlock()
-	if m.traffic != nil {
-		if err := m.traffic.SetUpstreamProxy(raw); err != nil {
+	if tr := m.traffic.Load(); tr != nil {
+		if err := tr.SetUpstreamProxy(raw); err != nil {
 			return err
 		}
 	}
@@ -639,10 +610,69 @@ func (m *Manager) SetGlobalProxy(raw string) error {
 }
 
 func (m *Manager) Close() error {
-	if m.traffic != nil {
-		m.traffic.Close()
+	if tr := m.traffic.Swap(nil); tr != nil {
+		_ = tr.Close()
 	}
 	return m.pg.Close()
+}
+
+// PauseTraffic stops the embedded recording proxy and closes its SQLite index so
+// a filesystem operation under <data>/traffic can release the Windows handles.
+// The returned resume func recreates and restarts the recorder; callers must
+// invoke it after the operation. No-op when capture is disabled. A failure to
+// pause or resume is returned/logged rather than silently leaving capture off.
+func (m *Manager) PauseTraffic() (func() error, error) {
+	m.trafficMu.Lock()
+	defer m.trafficMu.Unlock()
+	if m.trafficAddr == "" {
+		return func() error { return nil }, nil
+	}
+	tr := m.traffic.Swap(nil)
+	if tr == nil {
+		return func() error { return nil }, nil
+	}
+	if err := tr.Close(); err != nil {
+		// Keep capture alive if the pause itself failed.
+		if rerr := m.startTrafficLocked(); rerr != nil {
+			log.Printf("[traffic] 暂停失败后无法恢复录制: %v", rerr)
+		}
+		return nil, err
+	}
+	log.Printf("[traffic] 录制已暂停（存储删除）")
+	return func() error {
+		m.trafficMu.Lock()
+		defer m.trafficMu.Unlock()
+		if err := m.startTrafficLocked(); err != nil {
+			log.Printf("[traffic] 录制恢复失败: %v", err)
+			return err
+		}
+		log.Printf("[traffic] 录制已恢复")
+		return nil
+	}, nil
+}
+
+// startTrafficLocked recreates the recorder on the configured address. Caller
+// holds trafficMu. It reuses the persisted global egress proxy.
+func (m *Manager) startTrafficLocked() error {
+	if m.traffic.Load() != nil {
+		return nil // already running (double resume)
+	}
+	tr, err := traffic.Open(filepath.Join(m.dir, "traffic"), m.trafficAddr)
+	if err != nil {
+		return err
+	}
+	if err := tr.SetUpstreamProxy(m.GlobalProxy()); err != nil {
+		_ = tr.Close()
+		return err
+	}
+	m.traffic.Store(tr)
+	go func() {
+		log.Printf("[traffic] recording proxy on %s (set HTTP_PROXY=%s + trust _ca CA)", m.trafficAddr, tr.ProxyAddr())
+		if err := tr.Start(); err != nil {
+			log.Printf("[traffic] proxy stopped: %v", err)
+		}
+	}()
+	return nil
 }
 
 // isTerminalStatus reports whether a task status is terminal (done/failed/timeout).

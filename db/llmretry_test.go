@@ -2,7 +2,6 @@ package db
 
 import (
 	"testing"
-	"time"
 )
 
 // A profile's retry override must survive a full round trip through the real
@@ -113,7 +112,6 @@ func TestLLMRetryPolicyRoundTrip(t *testing.T) {
 
 	want := LLMRetryPolicy{
 		Connect: RetryRule{Attempts: 4, IntervalMS: 1500},
-		Breaker: RetryRule{Attempts: 2, IntervalMS: 90_000},
 		Intent:  RetryRule{Attempts: -1},
 	}
 	if err := d.SetLLMRetryPolicy(want); err != nil {
@@ -122,9 +120,6 @@ func TestLLMRetryPolicyRoundTrip(t *testing.T) {
 	got := d.LLMRetryPolicy()
 	if got != want {
 		t.Fatalf("policy=%+v, want %+v", got, want)
-	}
-	if d := got.Breaker.Interval(); d != 90*time.Second {
-		t.Fatalf("breaker interval=%v, want 90s", d)
 	}
 
 	// 越界值写进去也会被夹回区间，读出来是夹紧后的值。

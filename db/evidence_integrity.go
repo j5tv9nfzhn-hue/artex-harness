@@ -10,6 +10,9 @@
 // decide — consistent with docs/02 §3.5's finding that prompt-level rules without
 // deterministic enforcement are decoration, while enforcement the operator did not
 // ask for is friction.
+// (ADR-0009 later added the reporting gate on top of these same signals: counts
+// and exports only credit verified findings; this per-task advisory view stays
+// as the diagnostic surface and its stance on recording is unchanged.)
 package db
 
 import (

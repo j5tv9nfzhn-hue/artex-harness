@@ -20,7 +20,7 @@ import (
 
 	"github.com/Autumn-27/artex/agentsdk"
 	"github.com/Autumn-27/artex/harness/delegation"
-	"github.com/Autumn-27/artex/llmpool"
+	"github.com/Autumn-27/artex/agentsdk/refusal"
 	"github.com/Autumn-27/norma/harness"
 	acperm "github.com/Autumn-27/norma/permission"
 	"github.com/Autumn-27/norma/subagent"
@@ -113,15 +113,17 @@ func (d *conversationDelegation) tool(base []actool.CoreTool) actool.CoreTool {
 			subCtx, cancel := subagentContext(transcript.WithSessionID(ctx, d.key))
 			defer cancel()
 			// Attach the live tap to BOTH paths so the console sees foreground
-			// children too. inner was built from cfg; rebuild with the tap.
-			cfg.OnEvent = liveAgentEvent(reg, id)
-			cfg.OnAgentID = func(aid string) { reg.SetAgentID(id, aid) }
-			cfg.WrapContext = subagentWrapContext
-			live := subagent.NewTool(cfg)
+			// children too. Copy cfg first: concurrent background dispatches must
+			// not observe each other's per-run hooks.
+			runCfg := cfg
+			runCfg.OnEvent = liveAgentEvent(reg, id)
+			runCfg.OnAgentID = func(aid string) { reg.SetAgentID(id, aid) }
+			runCfg.WrapContext = subagentWrapContext
+			// User inserts from the console land at the child's next tool-turn
+			// boundary, exactly like the parent's own PendingNotes.
+			runCfg.PendingNotes = func() []string { return reg.DrainNotes(id) }
+			live := subagent.NewTool(runCfg)
 			res, err := live.Call(subCtx, in, tc)
-			if err != nil && subCtx.Err() == context.DeadlineExceeded {
-				err = fmt.Errorf("子代理 %s 超时（%s）：%w", agentType, subagentTimeout(), err)
-			}
 			d.finish(reg, id, res, err, false)
 			return res, err
 		},
@@ -166,6 +168,7 @@ func (d *conversationDelegation) definitions(base []actool.CoreTool) map[string]
 			Description: "通用子代理：执行一块独立、边界清晰的工作并把结论带回父对话。",
 			Prompt: []string{
 				"你是父对话派出的通用子代理。只完成交给你的那一块工作，不要扩散范围。",
+				"如果任务给出了父会话既有侦察产物的路径（如 sessions/conv-<id>/recon/ 下的报告），先读它们，不要重复已覆盖的面；新结论写到任务指定的位置，并在回执里说明。",
 				"需要写文件时写到给你的工作目录；完成后用几句话说明：做了什么、证据（命令与关键输出）、还剩什么没做。",
 			},
 			Tools: allow(full), MaxTurns: 0,
@@ -193,18 +196,13 @@ func (d *conversationDelegation) startBackground(reg *delegation.Registry, id st
 	agentType, prompt string) {
 	// Sidechains are named from the context session id; background work has no
 	// parent context, so attach it explicitly or the detail view cannot find it.
-	// Unbounded by default; only an explicit HARNESS_SUBAGENT_TIMEOUT bounds it.
-	var bgCtx context.Context
-	var cancel context.CancelFunc
-	if t := subagentTimeout(); t > 0 {
-		bgCtx, cancel = context.WithTimeout(transcript.WithSessionID(context.Background(), d.key), t)
-	} else {
-		bgCtx, cancel = context.WithCancel(transcript.WithSessionID(context.Background(), d.key))
-	}
+	// No wall clock: only an explicit stop or shutdown cancels the child.
+	bgCtx, cancel := context.WithCancel(transcript.WithSessionID(context.Background(), d.key))
 	reg.AttachCancel(id, cancel)
 	cfg.OnEvent = liveAgentEvent(reg, id)
 	cfg.OnAgentID = func(aid string) { reg.SetAgentID(id, aid) }
 	cfg.WrapContext = subagentWrapContext
+	cfg.PendingNotes = func() []string { return reg.DrainNotes(id) }
 	iso := filepath.Join(d.outputDir(), id)
 	_ = os.MkdirAll(iso, 0o755)
 	reg.SetWorkDir(id, iso)
@@ -234,7 +232,7 @@ func (d *conversationDelegation) finish(reg *delegation.Registry, id string, res
 	if res.IsError || err != nil {
 		status = delegation.StatusFailed
 	}
-	refused := llmpool.Detect(agentsdk.Message{Role: agentsdk.RoleAssistant,
+	refused := refusal.Detect(agentsdk.Message{Role: agentsdk.RoleAssistant,
 		Content: []agentsdk.ContentBlock{agentsdk.TextBlock(body)}}).Refused
 	if refused {
 		log.Printf("[delegation] %s 子代理拒答（状态 %s 不变）", id, status)
@@ -243,6 +241,28 @@ func (d *conversationDelegation) finish(reg *delegation.Registry, id string, res
 		log.Printf("[delegation] %s 写结果文件失败: %v", id, werr)
 	}
 	reg.FinishWithRefused(id, status, body, errText(err), refused)
+	// An instruction inserted while the child ran may still be queued if the
+	// child ended before its next boundary. Never drop it silently: hand it back
+	// to the parent's queue with an explicit "not delivered" label.
+	if left := reg.DrainNotes(id); len(left) > 0 {
+		if d.notify != nil {
+			agentType := ""
+			if rec, ok := reg.Get(id); ok {
+				agentType = rec.AgentType
+			}
+			var b strings.Builder
+			fmt.Fprintf(&b, "【插队指令未送达】用户在子代理 %s（%s）运行期间插入了以下指令，但该子代理在送达前已结束。请判断是否仍需由你执行：\n", id, agentType)
+			for _, n := range left {
+				b.WriteString("\n")
+				b.WriteString(n)
+			}
+			if !d.notify(d.key, b.String()) {
+				log.Printf("[delegation] %s 有 %d 条插队指令未送达，且父对话拒绝接收", id, len(left))
+			}
+		} else {
+			log.Printf("[delegation] %s 有 %d 条插队指令未送达（无通知通道）", id, len(left))
+		}
+	}
 	if background {
 		notes := reg.PeekNotifications()
 		if len(notes) == 0 {

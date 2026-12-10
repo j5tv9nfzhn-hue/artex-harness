@@ -9,7 +9,6 @@ import {
   devAuthBypass,
   errorText,
   parseErrorBody,
-  streamEventAction,
 } from "../src/lib/auth.js";
 
 function response({ ok, status, statusText = "", body = "" }) {
@@ -46,14 +45,6 @@ test("backoffDelay grows and is capped", () => {
   assert.equal(backoffDelay(0), 600);
   assert.equal(backoffDelay(99), 15000);
   assert.equal(backoffDelay(3, 1000, 2, 2500), 2500);
-});
-
-test("streamEventAction separates rollover from terminal states", () => {
-  assert.equal(streamEventAction({ type: "RUN_FINISHED" }), "finish");
-  assert.equal(streamEventAction({ type: "RUN_RESUMED" }), "resume");
-  assert.equal(streamEventAction({ type: "RUN_ERROR" }), "error");
-  assert.equal(streamEventAction({ type: "TEXT_MESSAGE_CONTENT" }), "none");
-  assert.equal(streamEventAction(null), "none");
 });
 
 test("cookieSuffix adds Secure only on HTTPS", () => {

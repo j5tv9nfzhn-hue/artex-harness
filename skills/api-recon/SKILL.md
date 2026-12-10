@@ -1,6 +1,6 @@
 ---
 name: api-recon
-description: 收集网站API接口时调用该skill。
+description: 收集、枚举网站 API 与前端路由时使用（只做接口面，不做漏洞利用）。有前端 JS/单页应用、需要无凭据钓出接口清单时优先。
 ---
 
 # API Recon（前端接口侦察）

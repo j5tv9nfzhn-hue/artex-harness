@@ -146,7 +146,7 @@ func matchSubagent(idx map[string]subagentMeta, prompt string, startedAt time.Ti
 
 // harnessSubagentDetail 服务 GET /api/harness/subagent/{agent}?task=N
 func (s *Server) harnessSubagentDetail(w http.ResponseWriter, r *http.Request) {
-	scope := r.URL.Query().Get("task")
+	scope := r.URL.Query().Get("conv")
 	agentID := strings.TrimSpace(r.PathValue("agent"))
 	if agentID == "" || strings.ContainsAny(agentID, "/\\") {
 		writeErr(w, http.StatusBadRequest, "agent is required")
@@ -174,7 +174,7 @@ func (s *Server) harnessSubagentDetail(w http.ResponseWriter, r *http.Request) {
 	}
 	if len(recs) == 0 {
 		writeJSON(w, http.StatusOK, map[string]any{
-			"task": label, "agent_id": agentID, "session": session,
+			"conv": label, "agent_id": agentID, "session": session,
 			"steps": []subagentStep{},
 			"note":  "这个子代理还没有落盘的会话记录（可能刚派发，或运行在旧版本上）。",
 		})
@@ -182,7 +182,7 @@ func (s *Server) harnessSubagentDetail(w http.ResponseWriter, r *http.Request) {
 	}
 	steps := stepsFromRecords(recs)
 	out := map[string]any{
-		"task": label, "agent_id": agentID, "session": session,
+		"conv": label, "agent_id": agentID, "session": session,
 		"steps": steps,
 	}
 	// While the child is still running, the sidechain only holds completed
@@ -196,6 +196,7 @@ func (s *Server) harnessSubagentDetail(w http.ResponseWriter, r *http.Request) {
 				out["live"] = rec.Live
 				out["live_tool"] = rec.LiveTool
 				out["live_kind"] = rec.LiveKind
+				out["pending_notes"] = reg.PendingNoteCount(did)
 			}
 		}
 	}

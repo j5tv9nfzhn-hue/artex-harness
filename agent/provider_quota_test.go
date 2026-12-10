@@ -146,7 +146,7 @@ func TestQuotaAwareTransportBounds429BodyRead(t *testing.T) {
 // 客户端必须有响应头等待上限，且【不能】有整次交换超时——后者会把长流式回复截断。
 func TestQuotaAwareHTTPClientBoundsHeaderWaitButNotWholeExchange(t *testing.T) {
 	t.Parallel()
-	client, err := quotaAwareHTTPClient("", "")
+	client, err := quotaAwareHTTPClient("", "", responseHeaderTimeout)
 	if err != nil {
 		t.Fatalf("client: %v", err)
 	}
@@ -166,6 +166,10 @@ func TestQuotaAwareHTTPClientBoundsHeaderWaitButNotWholeExchange(t *testing.T) {
 	}
 	if responseHeaderTimeout <= 0 {
 		t.Fatal("responseHeaderTimeout 必须为正，否则等于没有上限")
+	}
+	// 并行对话共享同一 provider，空闲连接保留上限放宽，避免多轮同时收尾后重拨风暴。
+	if base.MaxIdleConnsPerHost != 16 {
+		t.Fatalf("MaxIdleConnsPerHost=%d, want 16", base.MaxIdleConnsPerHost)
 	}
 	// 建连超时仍由 DefaultTransport 提供（确认没有被 clone 掉）。
 	if base.DialContext == nil {

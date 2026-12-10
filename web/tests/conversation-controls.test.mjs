@@ -19,17 +19,25 @@ test("connection status alone never implies that a conversation is generating", 
 
 test("generation and stopping block another message while keeping the draft editable", () => {
   const initial = { selected: "1" };
-  assert.deepEqual(conversationControls(initial), { canSend: true, canStop: false, canEdit: true });
-  assert.deepEqual(conversationControls({ ...initial, sending: true }), { canSend: false, canStop: false, canEdit: true });
-  assert.deepEqual(conversationControls({ ...initial, running: true }), { canSend: false, canStop: true, canEdit: true });
-  assert.deepEqual(conversationControls({ ...initial, running: true, stopping: true }), { canSend: false, canStop: false, canEdit: true });
-  assert.deepEqual(conversationControls({ ...initial, stopping: true }), { canSend: false, canStop: false, canEdit: true });
-  assert.deepEqual(conversationControls(initial), { canSend: true, canStop: false, canEdit: true });
+  assert.deepEqual(conversationControls(initial), { canSend: true, canStop: false, canEdit: true, canInsert: false, canInterrupt: false });
+  assert.deepEqual(conversationControls({ ...initial, sending: true }), { canSend: false, canStop: false, canEdit: true, canInsert: false, canInterrupt: false });
+  assert.deepEqual(conversationControls({ ...initial, running: true }), { canSend: false, canStop: true, canEdit: true, canInsert: true, canInterrupt: true });
+  assert.deepEqual(conversationControls({ ...initial, running: true, stopping: true }), { canSend: false, canStop: false, canEdit: true, canInsert: false, canInterrupt: false });
+  assert.deepEqual(conversationControls({ ...initial, stopping: true }), { canSend: false, canStop: false, canEdit: true, canInsert: false, canInterrupt: false });
+  assert.deepEqual(conversationControls(initial), { canSend: true, canStop: false, canEdit: true, canInsert: false, canInterrupt: false });
 });
 
-test("archived and unselected conversations cannot send, stop or edit", () => {
-  assert.deepEqual(conversationControls({ selected: null, running: true }), { canSend: false, canStop: false, canEdit: false });
-  assert.deepEqual(conversationControls({ selected: 1, archived: true, running: true }), { canSend: false, canStop: false, canEdit: false });
+test("mid-turn insertion needs a running turn and no in-flight request", () => {
+  assert.equal(conversationControls({ selected: 1, running: true }).canInsert, true);
+  assert.equal(conversationControls({ selected: 1, running: true, sending: true }).canInsert, false);
+  assert.equal(conversationControls({ selected: 1, running: true, stopping: true }).canInterrupt, false);
+  assert.equal(conversationControls({ selected: 1 }).canInsert, false);
+});
+
+test("archived and unselected conversations cannot send, stop, insert or edit", () => {
+  const off = { canSend: false, canStop: false, canEdit: false, canInsert: false, canInterrupt: false };
+  assert.deepEqual(conversationControls({ selected: null, running: true }), off);
+  assert.deepEqual(conversationControls({ selected: 1, archived: true, running: true }), off);
 });
 
 test("send acknowledgement clears the submitted draft and preserves later edits", () => {

@@ -19,6 +19,7 @@ import (
 	"net/http"
 	"path/filepath"
 	"strconv"
+	"strings"
 	"time"
 
 	"github.com/Autumn-27/artex/harness/delegation"
@@ -39,6 +40,31 @@ func (s *Server) delegationOutputDir(taskID int64) string {
 func (s *Server) conversationDelegationRegistry(convID int64) *delegation.Registry {
 	key := s.convBusyKey(convID)
 	return delegation.Global.For(key, filepath.Join(s.m.dir, "delegations", key))
+}
+
+// cancelConversationDelegations stops every still-running background delegation
+// of a conversation.
+//
+// Why: deleting or archiving a conversation used to leave its detached children
+// running, but every observation/stop endpoint resolves the conversation row
+// first — once it is gone (or archived out of the active list) the children are
+// invisible orphans that keep burning LLM/network time and cannot be stopped
+// from the UI. Kill persists the killed terminal state in the journal, so a
+// later restart does not resurrect them.
+func (s *Server) cancelConversationDelegations(convID int64) {
+	reg := s.conversationDelegationRegistry(convID)
+	killed := 0
+	for _, rec := range reg.List() {
+		if rec.Status != delegation.StatusRunning {
+			continue
+		}
+		if reg.Kill(rec.ID) {
+			killed++
+		}
+	}
+	if killed > 0 {
+		log.Printf("[conv %d] 已停止 %d 个后台子代理（对话删除/归档）", convID, killed)
+	}
 }
 
 // registryForScope resolves a conversation id to its delegation registry.
@@ -108,6 +134,38 @@ func (s *Server) harnessDelegationStop(w http.ResponseWriter, r *http.Request) {
 		return
 	}
 	writeJSON(w, http.StatusOK, map[string]any{"stopped": r.PathValue("did")})
+}
+
+// harnessDelegationInsert queues a user instruction for a running child. It is
+// delivered at the child's next tool-turn boundary (never mid-tool), and the
+// child's own context keeps its tool set and approval gate.
+func (s *Server) harnessDelegationInsert(w http.ResponseWriter, r *http.Request) {
+	reg, ok := s.registryForScope(r.PathValue("id"))
+	if !ok {
+		writeErr(w, http.StatusNotFound, "conversation not found")
+		return
+	}
+	var body struct {
+		Text string `json:"text"`
+	}
+	if err := decode(r, &body); err != nil {
+		writeErr(w, http.StatusBadRequest, err.Error())
+		return
+	}
+	text := strings.TrimSpace(body.Text)
+	if text == "" {
+		writeErr(w, http.StatusBadRequest, "指令不能为空")
+		return
+	}
+	// Frame it as a new user requirement; a bare sentence in the child's stream
+	// can be read as a completion notice and get acknowledged instead of used.
+	const preamble = "【用户插队指令】用户在你执行期间插入了新的要求，它的优先级高于当前计划。" +
+		"把要求纳入判断后继续完成任务；不要只回复“收到”，除非指令本身只是补充信息。\n\n"
+	if !reg.InjectNote(r.PathValue("did"), preamble+text) {
+		writeErr(w, http.StatusBadRequest, "委派已结束或不存在")
+		return
+	}
+	writeJSON(w, http.StatusOK, map[string]any{"queued": true, "delegation_id": r.PathValue("did")})
 }
 
 // activeDelegations is part of the shutdown drain condition. A subagent context

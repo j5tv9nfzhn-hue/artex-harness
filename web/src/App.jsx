@@ -6,18 +6,18 @@ import ErrorBoundary from "./ErrorBoundary.jsx";
 import { ConnectionNotice, WorkspaceEmptyState } from "./WorkspaceFeedback.jsx";
 import { conversationIsRunning, updateConversations, updateConversationTabs } from "./lib/conversations.js";
 import LoginGate, { clearToken } from "./LoginGate.jsx";
-import { lazy, Suspense, useCallback, useEffect, useMemo, useRef, useState } from "react";
+import { lazy, memo, Suspense, useCallback, useEffect, useMemo, useRef, useState } from "react";
 import { Badge, Box, Button, Card, Code, Dialog, Flex, IconButton, Separator, Text, TextField as RTextField, Theme, Tooltip } from "./ui.jsx";
 import { motion } from "motion/react";
 import Markdown from "react-markdown";
 import remarkGfm from "remark-gfm";
 import { Toaster, toast } from "./toast.jsx";
 import Palette from "./Palette.jsx";
-import { CheckCircle2, ChevronRight, CircleDot, Copy, Globe, Menu, Plus, Search, ShieldAlert, ShieldCheck, Square, Users, Wrench } from "lucide-react";
+import { CheckCircle2, ChevronRight, CircleDot, Copy, FileText, Globe, Menu, Plus, Search, ShieldAlert, ShieldCheck, Square, Undo2, Users, Wrench } from "lucide-react";
 import Sidebar from "./Sidebar.jsx";
 import Composer from "./Composer.jsx";
 import TodoStrip from "./TodoStrip.jsx";
-import ThinkingBlock from "./ThinkingBlock.jsx";
+import ThinkingLine from "./ThinkingLine.jsx";
 const SettingsView = lazy(() => import("./SettingsView.jsx"));
 const Findings = lazy(() => import("./Findings.jsx"));
 const Subagents = lazy(() => import("./Subagents.jsx"));
@@ -25,10 +25,15 @@ const Workbench = lazy(() => import("./Workbench.jsx"));
 const Browser = lazy(() => import("./Browser.jsx"));
 const System = lazy(() => import("./System.jsx"));
 const Trajectory = lazy(() => import("./Trajectory.jsx"));
-const Checkpoints = lazy(() => import("./Checkpoints.jsx"));
 import WorkspaceTabs from "./WorkspaceTabs.jsx";
 import HeatGrid from "./HeatGrid.jsx";
 import { useVirtualizer } from "@tanstack/react-virtual";
+import { PANEL_TYPES, TabBar, TabContent, useTabManager } from "./TabManager.jsx";
+
+/* Polls run on a timer; a payload that did not change must not repaint the tree.
+ * Comparing the small JSON shapes here is far cheaper than reconciling the whole
+ * console every five seconds. */
+const sameJSON = (a, b) => JSON.stringify(a) === JSON.stringify(b);
 
 /* 视觉层只有一个来源：tokens.css（Claude 主题：五种子色 + 一条色阶）。
  *   · 组件与排版：web/src/ui.jsx 的手写原语，只读 tokens，不自带调色板
@@ -82,7 +87,7 @@ function Console({ theme, onLogout }) {
   const [convs, setConvs] = useState([]);
   const [convId, setConvId] = useState(null);
   const [convTitle, setConvTitle] = useState("");
-  const { rows, live, running: feedRunning, error: feedError, retry: retryNow, draft: feedDraft } = useActivityFeed(null, convId);
+  const { rows, live, running: feedRunning, error: feedError, retry: retryNow, reset: feedReset, draft: feedDraft } = useActivityFeed(convId);
   const [dataErrors, setDataErrors] = useState({});
   const [loading, setLoading] = useState(true);
   const selection = useRef({ convId });
@@ -96,17 +101,48 @@ function Console({ theme, onLogout }) {
   const listRequest = useRef(null);
   const createPending = useRef(false);
   const [palette, setPalette] = useState(false);
-  const [view, setView] = useState("chat"); // chat | settings | findings | usage (+ task-only trajectory/checkpoints)
+  const [view, setView] = useState("chat"); // chat | settings | findings | usage | trajectory（检查点已并入气泡回滚，无独立视图）
   const [searchOpen, setSearchOpen] = useState(false);
   const [searchQ, setSearchQ] = useState("");
   const [searchHits, setSearchHits] = useState([]);
   const searchRequest = useRef(null);
-  // One right panel at a time (subagents / workbench / browser / system).
-  const [aside, setAside] = useState("");
-  const toggleAside = useCallback((name) => setAside((cur) => (cur === name ? "" : name)), []);
+
+  // 右侧面板标签页管理
+  const tabManager = useTabManager([]);
+  const { tabs: panelTabs, activeTabId, openTab, selectTab, closeTab, closeAllTabs } = tabManager;
+
+  // 辅助函数：打开面板标签页
+  const openPanelTab = useCallback((type, data = {}) => {
+    return openTab(type, { convId, ...data });
+  }, [openTab, convId]);
+
+  // 切换面板（兼容旧版API）
+  const toggleAside = useCallback((name) => {
+    if (!name) {
+      // 关闭所有标签页
+      closeAllTabs();
+      return;
+    }
+
+    if (panelTabs.length === 0) {
+      // 如果当前没有标签页，打开一个新的
+      openPanelTab(name);
+    } else {
+      // 如果有标签页，检查第一个标签页是否是相同的面板类型
+      const firstTab = panelTabs[0];
+      if (firstTab.type === name && firstTab.data.convId === convId) {
+        // 如果是相同面板，关闭所有标签页
+        closeAllTabs();
+      } else {
+        // 否则打开新标签页
+        openPanelTab(name);
+      }
+    }
+  }, [openPanelTab, closeAllTabs, panelTabs, convId]);
+
   const [settingsSection, setSettingsSection] = useState("models"); // 设置打开时定位到的分区
   const openSettings = useCallback((section) => { setSettingsSection(section || "models"); setView("settings"); }, []);
-  const [tabs, setTabs] = useState([]);   // 打开过的对话标签
+  const [conversationTabs, setConversationTabs] = useState([]);   // 打开过的对话标签（主区）
   const [pendingCount, setPendingCount] = useState(0);
   const [version, setVersion] = useState("");
   const [health, setHealth] = useState(null);
@@ -144,7 +180,9 @@ function Console({ theme, onLogout }) {
     "--w-panel-narrow": panelW + "px",
   };
   // Thinking blocks are collapsible; the default is a 外观 setting (expanded).
-  const [thinkingOpen, setThinkingOpen] = useState(() => { try { return localStorage.getItem("artex.thinking") !== "collapsed"; } catch { return true; } });
+  // Single-line thinking is the default (Codex-Nex process-log idiom); the
+  // appearance switch can still make finished thoughts open by default.
+  const [thinkingOpen, setThinkingOpen] = useState(() => { try { return localStorage.getItem("artex.thinking") === "open"; } catch { return false; } });
   const changeThinking = (v) => {
     setThinkingOpen(!!v);
     try { localStorage.setItem("artex.thinking", v ? "open" : "collapsed"); } catch { /* ignore */ }
@@ -166,11 +204,14 @@ function Console({ theme, onLogout }) {
   // 连续的同类工具调用先合并成一行（如 "Bash × 6"），展开才渲染每一次。
   // The streaming preview is appended as a throwaway row so the answer paints while
   // it arrives; it is never merged into `rows`, so the durable record replaces it.
+  // Grouping is O(rows) and rows only change when a durable activity lands. The
+  // streaming draft changes 2–3 times a second, so it must not drag the whole
+  // transcript through the grouper on every token.
+  const groupedRows = useMemo(() => groupRows(rows), [rows]);
   const displayRows = useMemo(() => {
-    const base = groupRows(rows);
-    if (!feedDraft?.text) return base;
-    return [...base, { type: "msg", key: "__draft", role: feedDraft.kind === "thinking" ? "thinking" : "assistant", text: feedDraft.text, draft: true }];
-  }, [rows, feedDraft]);
+    if (!feedDraft?.text) return groupedRows;
+    return [...groupedRows, { type: "msg", key: "__draft", role: feedDraft.kind === "thinking" ? "thinking" : "assistant", text: feedDraft.text, draft: true }];
+  }, [groupedRows, feedDraft]);
   const rowVirtualizer = useVirtualizer({
     count: displayRows.length,
     getScrollElement: () => scroller.current,
@@ -196,15 +237,15 @@ function Console({ theme, onLogout }) {
   // 对话即任务本身：不设目标、不走建任务流程；模型与推理深度属于这条对话。
   // 列表为空时自动开一条，因此欢迎页可以直接输入。
 
-  const openTab = useCallback((tab) => {
-    setTabs((prev) => prev.some((x) => String(x.id) === String(tab.id))
+  const openConversationTab = useCallback((tab) => {
+    setConversationTabs((prev) => prev.some((x) => String(x.id) === String(tab.id))
       ? prev.map((x) => String(x.id) === String(tab.id) ? { ...x, ...tab } : x)
       : [...prev, tab]);
   }, []);
 
   const selectConversation = useCallback((c) => {
     setConvId(String(c.id)); setConvTitle(c.title || "新对话"); setView("chat");
-    openTab({ type: "conv", id: String(c.id), title: c.title || "新对话", status: "done" });
+    openConversationTab({ type: "conv", id: String(c.id), title: c.title || "新对话", status: "done" });
   }, [openTab]);
 
   const createConversation = useCallback(async ({ select = true } = {}) => {
@@ -227,15 +268,15 @@ function Console({ theme, onLogout }) {
     setConvId(String(tab.id)); setConvTitle(tab.title || "对话"); setView("chat");
   }, []);
 
-  const closeTab = useCallback((tab) => {
-    const remaining = tabs.filter(x => String(x.id) !== String(tab.id));
-    setTabs(remaining);
+  const closeConversationTab = useCallback((tab) => {
+    const remaining = conversationTabs.filter(x => String(x.id) !== String(tab.id));
+    setConversationTabs(remaining);
     if (String(convId) === String(tab.id)) {
       const next = remaining.at(-1);
       if (next) pickTab(next);
       // Closing the last tab keeps the conversation selected; the strip just hides.
     }
-  }, [tabs, convId, pickTab]);
+  }, [panelTabs, convId, pickTab]);
 
   const pickConversation = useCallback((id) => {
     const c = convs.find((x) => String(x.id) === String(id));
@@ -249,8 +290,8 @@ function Console({ theme, onLogout }) {
   const conversationChanged = useCallback((conversation, { removed = false } = {}) => {
     listRequest.current?.abort(); setLoading(false);
     setConvs(previous => updateConversations(previous, conversation, removed));
-    const remaining = updateConversationTabs(tabs, conversation, removed);
-    setTabs(remaining);
+    const remaining = updateConversationTabs(conversationTabs, conversation, removed);
+    setConversationTabs(remaining);
     if (String(convId) === String(conversation.id)) {
       if (removed || conversation.archived) {
         const next = remaining.at(-1);
@@ -258,7 +299,7 @@ function Console({ theme, onLogout }) {
         else { setConvId(null); setConvTitle(""); void createConversation(); }
       } else setConvTitle(conversation.title || "对话");
     }
-  }, [tabs, convId, pickTab, createConversation]);
+  }, [panelTabs, convId, pickTab, createConversation]);
 
   const conversationForked = useCallback(conversation => {
     listRequest.current?.abort(); setLoading(false);
@@ -269,7 +310,7 @@ function Console({ theme, onLogout }) {
   useEffect(() => {
     const current = convs.find(c => String(c.id) === String(convId));
     if (current) setConvTitle(current.title || "对话");
-    setTabs(previous => previous.map(tab => {
+    setConversationTabs(previous => previous.map(tab => {
       const conversation = convs.find(c => String(c.id) === String(tab.id));
       return conversation ? { ...tab, title: conversation.title || tab.title } : tab;
     }));
@@ -308,7 +349,7 @@ function Console({ theme, onLogout }) {
     if (convResult.status === "fulfilled") {
       const list = listOf(convResult.value, ["conversations", "items"]);
       if (list) {
-        setConvs(list);
+        setConvs(prev => sameJSON(prev, list) ? prev : list);
         // If the open conversation no longer exists (deleted elsewhere / by a
         // cleanup), fall back to the first available thread instead of leaving
         // the tab pinned to a gone id that keeps 404ing.
@@ -329,9 +370,12 @@ function Console({ theme, onLogout }) {
         }
       } else errors.convs = "对话列表格式无效";
     } else errors.convs = convResult.reason.message;
-    if (healthResult.status === "fulfilled") { setHealth(healthResult.value); setVersion(healthResult.value?.version || ""); }
+    if (healthResult.status === "fulfilled") {
+      setHealth(prev => sameJSON(prev, healthResult.value) ? prev : healthResult.value);
+      setVersion(healthResult.value?.version || "");
+    }
     else errors.health = healthResult.reason.message;
-    setDataErrors(errors);
+    setDataErrors(prev => sameJSON(prev, errors) ? prev : errors);
     setLoading(false);
   }, [createConversation, selectConversation]);
 
@@ -355,6 +399,27 @@ function Console({ theme, onLogout }) {
   }, [searchQ, convId]);
 
   const [stopBusy, setStopBusy] = useState(false);
+  const [rollbackTarget, setRollbackTarget] = useState(null); // 被回滚的气泡行
+  const [rollbackBusy, setRollbackBusy] = useState(false);
+  const [rollbackNonce, setRollbackNonce] = useState(0);
+  // 回滚到上一轮（ADR-0011）：撤回最近一条用户消息；restoreFiles 决定是否把
+  // 会话文件恢复到该轮开始前。成功后重置轮询、把撤回文本放回草稿。
+  const rollbackTurn = useCallback(async (restoreFiles) => {
+    if (!convId || !rollbackTarget || rollbackBusy) return;
+    setRollbackBusy(true);
+    try {
+      const d = await api(`/api/conversations/${encodeURIComponent(convId)}/rollback`, {
+        method: "POST", body: JSON.stringify({ activity_id: rollbackTarget.seq, restore_files: restoreFiles }),
+      });
+      try { localStorage.setItem(`artex.draft.conv.${convId}`, d.draft || ""); } catch { /* 存储禁用 */ }
+      setRollbackNonce((n) => n + 1); // 重挂 Composer 读回草稿
+      feedReset();
+      setRollbackTarget(null);
+      if (d.warning) toast.info(d.warning);
+      else toast.success("已撤回上一轮");
+    } catch (e) { toast.error("回滚失败：" + e.message); }
+    finally { setRollbackBusy(false); }
+  }, [convId, rollbackTarget, rollbackBusy, feedReset]);
   const stopConversation = useCallback(async () => {
     if (!convId || stopBusy) return;
     setStopBusy(true);
@@ -459,7 +524,7 @@ function Console({ theme, onLogout }) {
     stick.current = true; setShowJump(false);
     setSearchOpen(false); setSearchQ(""); setSearchHits([]);
     searchRequest.current?.abort();
-    setAside("");
+    closeAllTabs();
     // 打开/切换会话即贴底：单次 rAF 会被虚拟行估高带偏到半截，用 jumpToBottom
     // 的限时 pin 吸收测量增长（与「回到底部」按钮同一条路径）。
     jumpToBottom();
@@ -505,7 +570,7 @@ function Console({ theme, onLogout }) {
       <div className="app" style={layoutVars}>
         <div className="resize-handle resize-handle--rail" role="separator" aria-orientation="vertical"
              title="拖动调整左侧栏宽度" onPointerDown={beginResize("rail")} />
-        {aside ? (
+        {panelTabs.length > 0 ? (
           <div className="resize-handle resize-handle--panel" role="separator" aria-orientation="vertical"
                title="拖动调整右侧栏宽度" onPointerDown={beginResize("panel")} />
         ) : null}
@@ -517,8 +582,8 @@ function Console({ theme, onLogout }) {
                  onOpenSettings={() => openSettings()} onLogout={onLogout} />
 
         <main className="main" id="main-content" tabIndex={-1}>
-          <WorkspaceTabs open={tabs} active={convId ? { type: "conv", id: convId } : null}
-                         onPick={pickTab} onClose={closeTab} onNew={newConversation}
+          <WorkspaceTabs open={conversationTabs} active={convId ? { type: "conv", id: convId } : null}
+                         onPick={pickTab} onClose={closeConversationTab} onNew={newConversation}
                          pendingByTask={pendingCount && convId ? { [String(convId)]: pendingCount } : {}} />
           <Flex align="center" gap="3" px="4" py="2" className="topband">
             <IconButton className="mobile-nav-toggle" aria-label="打开侧栏" onClick={() => window.dispatchEvent(new CustomEvent("artex:sidebar-toggle"))}><Menu size={18} /></IconButton>
@@ -537,19 +602,19 @@ function Console({ theme, onLogout }) {
                               onClick={() => setSearchOpen((v) => !v)}><Search size={13} /></IconButton>
                 </Tooltip>
                 <Tooltip content="子代理：模型派出的 Agent、前后台状态与结果">
-                  <IconButton aria-label="子代理" disabled={!convId} variant={aside === "subagents" ? "soft" : "ghost"}
+                  <IconButton aria-label="子代理" disabled={!convId} variant={panelTabs.some(t => t.type === PANEL_TYPES.SUBAGENTS && t.data.convId === convId) ? "soft" : "ghost"}
                               onClick={() => toggleAside("subagents")}><Users size={13} /></IconButton>
                 </Tooltip>
                 <Tooltip content="工作台：会话文件与终端">
-                  <IconButton aria-label="工作台" disabled={!convId} variant={aside === "workbench" ? "soft" : "ghost"}
+                  <IconButton aria-label="工作台" disabled={!convId} variant={panelTabs.some(t => t.type === PANEL_TYPES.WORKBENCH && t.data.convId === convId) ? "soft" : "ghost"}
                               onClick={() => toggleAside("workbench")}><Wrench size={13} /></IconButton>
                 </Tooltip>
                 <Tooltip content="浏览器：会话 / 标签 / F12 / 截图">
-                  <IconButton aria-label="浏览器" disabled={!convId} variant={aside === "browser" ? "soft" : "ghost"}
+                  <IconButton aria-label="浏览器" disabled={!convId} variant={panelTabs.some(t => t.type === PANEL_TYPES.BROWSER && t.data.convId === convId) ? "soft" : "ghost"}
                               onClick={() => toggleAside("browser")}><Globe size={13} /></IconButton>
                 </Tooltip>
                 <Tooltip content="系统：就绪自检 / 能力 / 证据">
-                  <IconButton aria-label="系统" disabled={!convId} variant={aside === "system" ? "soft" : "ghost"}
+                  <IconButton aria-label="系统" disabled={!convId} variant={panelTabs.some(t => t.type === PANEL_TYPES.SYSTEM && t.data.convId === convId) ? "soft" : "ghost"}
                               onClick={() => toggleAside("system")}><ShieldCheck size={13} /></IconButton>
                 </Tooltip>
                 <Separator orientation="vertical" />
@@ -595,14 +660,11 @@ function Console({ theme, onLogout }) {
           <ErrorBoundary key={`${convId}:${view}`} resetKey={`${convId}:${view}`}>
           <Suspense fallback={<div className="empty-state" role="status"><p className="empty-state__description">正在加载视图…</p></div>}>
           {view === "findings" ? (
-            <Findings initialTaskId={null}
-                      onClose={() => setView("chat")} />
+            <Findings onClose={() => setView("chat")} />
           ) : view === "usage" ? (
             <ConvUsageView convId={convId} onClose={() => setView("chat")} />
           ) : view === "trajectory" ? (
-            <Trajectory taskId={null} convId={convId} onClose={() => setView("chat")} onLocate={() => setView("chat")} />
-          ) : view === "checkpoints" ? (
-            <Box style={{ flex: 1, minHeight: 0 }}><Checkpoints taskId={null} convId={convId} onRestored={retryNow} /></Box>
+            <Trajectory convId={convId} onClose={() => setView("chat")} onLocate={() => setView("chat")} />
           ) : (
           <>
           <div className="stream" ref={scroller} onScroll={onStreamScroll} onWheel={onStreamWheel}>
@@ -619,7 +681,7 @@ function Console({ theme, onLogout }) {
                 return (
                   <div key={r.key} data-index={vi.index} ref={rowVirtualizer.measureElement}
                        style={{ position: "absolute", top: 0, left: 0, width: "100%", transform: `translateY(${vi.start}px)` }}>
-                    <Row row={r} thinkingOpen={thinkingOpen} />
+                    <Row row={r} convId={convId} thinkingOpen={thinkingOpen} completed={!conversationRunning} onRollback={setRollbackTarget} />
                   </div>
                 );
               })}
@@ -632,7 +694,7 @@ function Console({ theme, onLogout }) {
             </motion.button>
           ) : null}
           <TodoStrip convId={convId} generating={conversationRunning} />
-          <Composer key={convId ? `conv:${convId}` : "draft"} convId={convId}
+          <Composer key={convId ? `conv:${convId}:${rollbackNonce}` : "draft"} convId={convId}
                     conversation={currentConversation} archived={!!currentConversation?.archived}
                     profiles={profiles} profilesLoading={modelsLoading} profilesError={modelsError} onReloadModels={reloadModels}
                     conversationRunning={conversationRunning} runningKnown={typeof feedRunning === "boolean"}
@@ -644,16 +706,60 @@ function Console({ theme, onLogout }) {
           )}
           </Suspense>
           </ErrorBoundary>
+
+          <Dialog.Root open={!!rollbackTarget} onOpenChange={(v) => { if (!rollbackBusy && !v) setRollbackTarget(null); }}>
+            <Dialog.Content>
+              <Dialog.Title>回滚到这条消息之前</Dialog.Title>
+              <Dialog.Description size="1" color="gray">
+                撤回这条消息及其后的全部回复，这条消息的文本会放回输入框。对话记录回到该条之前，
+                模型下一轮从那里继续。检查点只覆盖当前会话目录：Shell 写到该目录之外的内容不回滚。
+              </Dialog.Description>
+              <Flex direction="column" gap="2" mt="3">
+                <Button size="2" variant="solid" disabled={rollbackBusy} onClick={() => rollbackTurn(true)}>
+                  {rollbackBusy ? "回滚中…" : "撤回消息并恢复文件"}
+                </Button>
+                <Text size="1" color="gray">把当前会话目录的文件恢复到该轮开始前（快照之后新增的文件会被删除）。</Text>
+                <Separator />
+                <Button size="2" variant="soft" disabled={rollbackBusy} onClick={() => rollbackTurn(false)}>
+                  仅撤回消息，保留文件改动
+                </Button>
+                <Text size="1" color="gray">磁盘保持现状，只回退对话记录。</Text>
+              </Flex>
+            </Dialog.Content>
+          </Dialog.Root>
         </main>
 
-        {aside ? <ErrorBoundary key={`${convId}:${aside}`} panel resetKey={`${convId}:${aside}`} onClose={() => setAside("")}>
-          <Suspense fallback={<div className="subpanel"><div className="empty-state" role="status">正在加载面板…</div></div>}>
-            {aside === "subagents" ? <Subagents taskId={convId} live={live} thinkingOpen={thinkingOpen} onClose={() => setAside("")} /> : null}
-            {aside === "workbench" ? <Workbench convId={convId} onClose={() => setAside("")} /> : null}
-            {aside === "browser" ? <Browser taskId={convId} onClose={() => setAside("")} /> : null}
-            {aside === "system" ? <System taskId={convId} onClose={() => setAside("")} /> : null}
-          </Suspense>
-        </ErrorBoundary> : null}
+        {panelTabs.length > 0 ? (
+          <ErrorBoundary key={`${convId}:${activeTabId}`} panel resetKey={`${convId}:${activeTabId}`} onClose={() => closeAllTabs()}>
+            <div className="subpanel">
+              <TabBar
+                tabs={panelTabs}
+                activeTabId={activeTabId}
+                onSelectTab={selectTab}
+                onCloseTab={closeTab}
+                onCloseAll={closeAllTabs}
+              />
+              <Suspense fallback={<div className="empty-state" role="status">正在加载面板…</div>}>
+                <TabContent
+                  tab={panelTabs.find(t => t.id === activeTabId)}
+                  convId={convId}
+                  live={live}
+                  thinkingOpen={thinkingOpen}
+                  onTabClose={closeTab}
+                  onTabChange={(newTab) => {
+                    // 打开新标签页
+                    const existingTab = panelTabs.find(tab => tab.equals(newTab));
+                    if (existingTab) {
+                      selectTab(existingTab.id);
+                    } else {
+                      openPanelTab(newTab.type, newTab.data);
+                    }
+                  }}
+                />
+              </Suspense>
+            </div>
+          </ErrorBoundary>
+        ) : null}
 
         <Flex className="statusbar" align="center" gap="3">
           <Flex align="center" gap="1"><LiveDot live={live} /><Text size="1" color="gray">{liveLabel(live)}</Text></Flex>
@@ -682,7 +788,7 @@ function Console({ theme, onLogout }) {
   );
 }
 
-function Row({ row, thinkingOpen = true }) {
+const Row = memo(function Row({ row, convId, thinkingOpen = false, completed = false, onRollback }) {
   if (row.type === "turn")
     return (
       <motion.div initial={{ opacity: 0 }} animate={{ opacity: 1 }} transition={{ duration: 0.16 }}>
@@ -698,7 +804,11 @@ function Row({ row, thinkingOpen = true }) {
 
   if (row.type === "toolgroup") return <ToolGroup row={row} />;
 
-  if (row.role === "thinking") return <ThinkingBlock text={row.text} defaultOpen={thinkingOpen} />;
+  // 思考与工具都用「过程行」呈现：一行灰字 + 细线分隔，无卡片/边框；
+  // 生成中思考只显示最新一行（单行流式），历史思考点开看完整正文。
+  if (row.role === "thinking") {
+    return <ThinkingLine text={row.text} live={!!row.draft} defaultOpen={completed ? false : thinkingOpen} />;
+  }
 
   if (row.role === "notice")
     return (
@@ -720,8 +830,41 @@ function Row({ row, thinkingOpen = true }) {
     return (
       <div className="user-row">
         <Card size="1" style={{ background: "var(--c-selected)", maxWidth: "78%" }}>
-          <Text size="2" style={{ whiteSpace: "pre-wrap", lineHeight: 1.6 }}>{row.text}</Text>
+          {row.insert ? (
+            <div style={{ marginBottom: 4 }}>
+              <Badge size="1" variant="soft" color="amber">{row.insert === "interrupt" ? "插队 · 已打断" : "插队"}</Badge>
+            </div>
+          ) : null}
+          {row.text ? <Text size="2" style={{ whiteSpace: "pre-wrap", lineHeight: 1.6 }}>{row.text}</Text> : null}
+          {(row.attachments || []).length ? (
+            <div className="user-atts">
+              {row.attachments.map((a) => {
+                const url = `/api/conversations/${encodeURIComponent(row.convId)}/file?path=${encodeURIComponent(a.path)}`;
+                return a.image || /\.(png|jpe?g|gif|webp)$/i.test(a.path)
+                  ? <a key={a.path} href={url} target="_blank" rel="noreferrer" className="user-att">
+                      <img className="user-att__img" alt={a.name} src={url} loading="lazy" />
+                    </a>
+                  : <a key={a.path} href={url} target="_blank" rel="noreferrer" className="user-att user-att--file">
+                      <FileText size={12} /> <span className="user-att__name">{a.name}</span>
+                    </a>;
+              })}
+            </div>
+          ) : null}
         </Card>
+        <div className="user-row__actions">
+          <Tooltip content="复制这条消息">
+            <IconButton size="1" variant="ghost" color="gray" aria-label="复制这条消息"
+                        onClick={() => copyText(row.text || "")}><Copy size={12} /></IconButton>
+          </Tooltip>
+          {onRollback && row.seq != null ? (
+            <Tooltip content="回滚到这条消息之前：撤回这条及其后的回复，可连同文件一起恢复">
+              <IconButton size="1" variant="ghost" color="gray"
+                          aria-label="回滚到这条消息之前" onClick={() => onRollback(row)}>
+                <Undo2 size={12} />
+              </IconButton>
+            </Tooltip>
+          ) : null}
+        </div>
       </div>
     );
 
@@ -740,7 +883,7 @@ function Row({ row, thinkingOpen = true }) {
       </Box>
     </motion.div>
   );
-}
+});
 
 /* A background subagent's completion arrives as a user turn. Showing the raw
  * XML would look like a human message; render a compact system notice instead,
@@ -781,14 +924,14 @@ function ToolCall({ row }) {
       <div className={"tool-call" + (row.isError ? " tool-call--error" : "")}>
         <button type="button" className="tool-call__head" aria-expanded={open} onClick={() => setOpen((v) => !v)}>
           <ChevronRight size={11} className="tool-call__chev" style={{ transform: open ? "rotate(90deg)" : "none" }} />
-          <Wrench size={11} color="var(--c-accent)" />
+          <Wrench size={11} color="var(--c-ink-3)" />
           <Text size="1" weight="medium" className="tool-call__name">{row.name}</Text>
           {preview ? <Text size="1" color="gray" className="tool-call__arg mono">{preview}</Text> : null}
           {row.isError && errorPreview ? <Text size="1" className="tool-call__err mono">{errorPreview}</Text> : null}
           <Box style={{ marginLeft: "auto" }} />
           {row.done
-            ? (row.isError ? <Badge size="1" color="red">失败</Badge> : <CheckCircle2 size={11} color="var(--c-status-ok)" />)
-            : <Badge size="1" variant="soft" color="amber">running</Badge>}
+            ? (row.isError ? <span className="tool-call__state is-error">失败</span> : null)
+            : <span className="tool-call__state"><span className="tool-call__dot" aria-hidden="true" />运行中</span>}
         </button>
         {open ? (
           <div className="tool-call__body">
@@ -820,7 +963,6 @@ function SegmentedView({ view, onChange }) {
     { key: "usage", label: "用量" },
     { key: "findings", label: "发现" },
     { key: "trajectory", label: "轨迹", hint: "按轮次查看发生了什么、花了多少" },
-    { key: "checkpoints", label: "检查点", hint: "每轮会话文件快照，可预览并回滚" },
   ];
   return (
     <Flex gap="1" className="view-seg" role="tablist" aria-label="会话视图">
@@ -995,16 +1137,19 @@ function ToolGroup({ row }) {
   const [open, setOpen] = useState(false);
   const n = row.items.length;
   const failed = row.items.some((x) => x.isError);
+  const running = row.items.some((x) => !x.done);
   return (
     <motion.div initial={{ opacity: 0, y: 2 }} animate={{ opacity: 1, y: 0 }} transition={{ duration: 0.12 }}
                 className="tool-call-wrap">
       <div className={"tool-call" + (failed ? " tool-call--error" : "")}>
         <button type="button" className="tool-call__head" aria-expanded={open} onClick={() => setOpen((v) => !v)}>
           <ChevronRight size={11} className="tool-call__chev" style={{ transform: open ? "rotate(90deg)" : "none" }} />
-          <Wrench size={11} color="var(--c-accent)" />
+          <Wrench size={11} color="var(--c-ink-3)" />
           <Text size="1" weight="medium" className="tool-call__name">{row.name || "工具"} × {n}</Text>
-          {failed ? <Badge size="1" color="red">有失败</Badge> : null}
           <Box style={{ marginLeft: "auto" }} />
+          {running
+            ? <span className="tool-call__state"><span className="tool-call__dot" aria-hidden="true" />运行中</span>
+            : failed ? <span className="tool-call__state is-error">有失败</span> : null}
         </button>
         {open ? (
           <div className="tool-call__body">

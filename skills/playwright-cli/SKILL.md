@@ -1,6 +1,6 @@
 ---
 name: playwright-cli
-description: Automate browser interactions, test web pages and work with Playwright tests.
+description: 用浏览器自动操作真实页面（打开、点击、填表、快照、截图）时使用；XSS 执行证明、多步业务流程验证需要浏览器驱动时优先调用。
 allowed-tools: Bash(playwright-cli:*) Bash(npx:*) Bash(npm:*)
 ---
 

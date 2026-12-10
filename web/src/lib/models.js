@@ -72,3 +72,15 @@ export function effortValidForProfile(effort, profile) {
   if (!effort) return true; // inherit is always valid
   return reasoningOptionsForProfile(profile).includes(effort);
 }
+
+/**
+ * Normalize the settings' "max output tokens" input into the wire value.
+ * Empty/blank or non-numeric means 0 = send no cap (provider default applies);
+ * negatives clamp to 0; fractions truncate. Mirrors the server-side validation
+ * in pgSaveProfile so the UI and API agree on what "不限制" means.
+ */
+export function normalizeMaxTokens(value) {
+  const n = Number(value);
+  if (!Number.isFinite(n)) return 0;
+  return Math.max(0, Math.trunc(n));
+}

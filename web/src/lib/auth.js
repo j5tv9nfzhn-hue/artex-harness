@@ -124,19 +124,6 @@ export function backoffDelay(attempt, base = 600, factor = 1.8, cap = 15000) {
   return Math.min(cap, Math.round(base * Math.pow(factor, Math.min(n - 1, 8))));
 }
 
-/**
- * streamEventAction classifies AG-UI control frames for the SSE loop.
- * RUN_RESUMED is a connection-window rollover, NOT a task terminal state.
- */
-export function streamEventAction(ev) {
-  switch (ev?.type) {
-    case "RUN_FINISHED": return "finish";
-    case "RUN_RESUMED": return "resume";
-    case "RUN_ERROR": return "error";
-    default: return "none";
-  }
-}
-
 /** cookieSuffix marks the auth cookie Secure on HTTPS deployments only. */
 export function cookieSuffix(protocol = "http:") {
   return protocol === "https:" ? "; Secure" : "";

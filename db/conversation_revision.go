@@ -4,6 +4,18 @@ import (
 	"context"
 )
 
+// ConversationRevision reads the current turn revision (0 before the first
+// turn). Used to stamp out-of-band system activities (insert-delivery acks)
+// into the turn they happened in, so trajectory/replay group them correctly.
+func (d *DB) ConversationRevision(id int64) (int64, error) {
+	if d == nil || id <= 0 {
+		return 0, nil
+	}
+	var rev int64
+	err := d.QueryRow(`SELECT revision FROM conversations WHERE id=$1`, id).Scan(&rev)
+	return rev, err
+}
+
 // NextConversationRevision allocates the next revision for a conversation and
 // records the turn boundary in one transaction. It mirrors NextRevision, which
 // does the same for tasks: the UPDATE ... RETURNING on conversations takes the

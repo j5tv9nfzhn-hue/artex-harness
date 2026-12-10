@@ -218,7 +218,11 @@ func coverageAssetRefDTO(ref db.AssetRef) CoverageAssetRefDTO {
 // ---- Finding (frontend "Finding") ----
 
 type FindingDTO struct {
-	TrafficCount          int                        `json:"traffic_count"`
+	TrafficCount int `json:"traffic_count"`
+	// Verified/VerifySource 是报告门（ADR-0009）：证据是否证明真实利用；
+	// source ∈ traffic（流量证据）/ retest（复测复现）/ traffic+retest。
+	Verified              bool                       `json:"verified"`
+	VerifySource          string                     `json:"verify_source,omitempty"`
 	EvidenceVersion       int64                      `json:"evidence_version"`
 	ReportEvidenceVersion int64                      `json:"report_evidence_version"`
 	ReportStale           bool                       `json:"report_stale"`
@@ -323,6 +327,7 @@ func findingDTOsForOwner(taskID, description string, in []*db.Node, meta map[int
 			d.FindingID = i64s(m.ID)
 			d.Status = m.Status
 			d.TrafficCount = m.TrafficCount
+			d.Verified, d.VerifySource = findingEvidenceStatus(m.TrafficCount, m.RetestReproduced)
 			d.Assets = findingAssetDTOs(m.AssetIDs, assets)
 		}
 		out = append(out, d)
@@ -364,6 +369,7 @@ func findingFromDB(f *db.DBFinding, assets map[int64]*db.Asset) FindingDTO {
 		TS:        rfc3339(f.CreatedAt),
 	}
 	d.Assets = findingAssetDTOs(f.AssetIDs, assets)
+	d.Verified, d.VerifySource = findingEvidenceStatus(f.TrafficCount, f.RetestReproduced)
 	if f.TaskID != nil {
 		d.TaskID = i64s(*f.TaskID)
 		d.TaskDescription = f.TaskDescription
@@ -450,7 +456,6 @@ type AgentDTO struct {
 	Builtin          bool   `json:"builtin"`
 	Enabled          bool   `json:"enabled"`
 	MaxTurns         int    `json:"max_turns"`
-	RunSecs          int    `json:"run_seconds"`
 	WebSearch        bool   `json:"web_search"`
 	InteractiveShell bool   `json:"interactive_shell"`
 	LLMProfileID     *int64 `json:"llm_profile_id"` // 绑定的 LLM 配置;null=跟随任务/全局
@@ -474,7 +479,6 @@ func agentDTO(a *db.Agent) AgentDTO {
 		Builtin:            a.Builtin,
 		Enabled:            a.Enabled,
 		MaxTurns:           a.MaxTurns,
-		RunSecs:            a.RunSecs,
 		WebSearch:          a.WebSearch,
 		InteractiveShell:   a.InteractiveShell,
 		LLMProfileID:       a.LLMProfileID,
@@ -496,6 +500,7 @@ func agentDTOs(in []*db.Agent) []AgentDTO {
 
 type LLMProfileDTO struct {
 	ID              string  `json:"id"`
+	ProviderID      string  `json:"provider_id"`
 	Name            string  `json:"name"`
 	ProviderName    string  `json:"provider_name"`
 	Format          string  `json:"format"`
@@ -513,10 +518,6 @@ type LLMProfileDTO struct {
 	// 前端据此只保留「跟随模型」。
 	ReasoningEfforts []string `json:"reasoning_efforts,omitempty"`
 	IsDefault        bool     `json:"is_default"`
-	// 轮询(故障转移)参数：priority 越大越先被选中(激活配置恒为链首)；
-	// pool_exclude=true 则不作为故障转移目标，但仍可被 agent/任务显式绑定。
-	Priority    int  `json:"priority"`
-	PoolExclude bool `json:"pool_exclude"`
 	// 收发模式：true=流式(SSE) | false=非流式。没有 omitempty —— false 必须出现在
 	// 响应里，否则前端读不到「非流式」，开关会回落成默认的流式。
 	Streaming bool `json:"streaming"`
@@ -533,9 +534,22 @@ type LLMProfileDTO struct {
 	Retry db.RetryOverride `json:"retry"`
 }
 
+// LLMProviderDTO is a provider (connection container) with its models embedded.
+// The API key never leaves the server; only the hint does.
+type LLMProviderDTO struct {
+	ID         string          `json:"id"`
+	Name       string          `json:"name"`
+	Format     string          `json:"format"`
+	BaseURL    string          `json:"base_url,omitempty"`
+	Proxy      string          `json:"proxy,omitempty"`
+	APIKeyHint string          `json:"api_key_hint,omitempty"`
+	Models     []LLMProfileDTO `json:"models"`
+}
+
 func llmProfileDTO(p *db.LLMProfile) LLMProfileDTO {
 	dto := LLMProfileDTO{
 		ID:               i64s(p.ID),
+		ProviderID:       i64s(p.ProviderID),
 		Name:             p.Name,
 		ProviderName:     p.ProviderName,
 		Format:           p.Format,
@@ -549,8 +563,6 @@ func llmProfileDTO(p *db.LLMProfile) LLMProfileDTO {
 		ThinkingType:     p.ThinkingType,
 		ReasoningEffort:  p.ReasoningEffort,
 		IsDefault:        p.IsDefault,
-		Priority:         p.Priority,
-		PoolExclude:      p.PoolExclude,
 		Streaming:        p.Streaming,
 		MaxTokens:        p.MaxTokens,
 		MaxTokensField:   p.MaxTokensField,

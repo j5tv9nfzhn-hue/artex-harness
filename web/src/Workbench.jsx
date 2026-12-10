@@ -1,18 +1,17 @@
 import { useCallback, useEffect, useMemo, useRef, useState } from "react";
 import { Badge, Box, Button, Checkbox, Code, Flex, IconButton, ScrollArea, Separator, Text, TextField, Tooltip } from "./ui.jsx";
-import { ChevronRight, FileText, GitCompare, Play, RefreshCw, SquareTerminal, X, XCircle } from "lucide-react";
+import { ChevronRight, FileText, Play, RefreshCw, SquareTerminal, X, XCircle } from "lucide-react";
 import { toast } from "./toast.jsx";
 import { authedFetch, errorText } from "./lib/auth.js";
-/* 工作台：右栏面板——文件树、DIFF 审阅、终端。
+/* 工作台：右栏面板——文件树与终端。
  *
- * 数据来自任务自身的目录（<data>/tasks/<id>），控制台不提供任何路径入口：
- *   GET  /api/harness/files/{id}            文件树 + 变更标记
- *   GET  /api/harness/file/{id}?path=       单文件正文（1 MiB 上限、二进制拒绝）
- *   GET  /api/harness/diff/{id}[?path=]     与基线对比的 unified diff
- *   POST /api/tasks/{id}/exec              在任务目录执行一条命令（可交给 agent）
+ * 数据来自这条对话自己的会话目录（<data>/sessions/conv-<id>），控制台不提供
+ * 任何路径入口：
+ *   GET  /api/conversations/{id}/files      文件树
+ *   GET  /api/conversations/{id}/file?path= 单文件正文（1 MiB 上限、二进制拒绝）
+ *   POST /api/conversations/{id}/exec       在会话目录执行一条命令
  *
- * 不做假控件：没有基线时 DIFF 明确显示 baseline=false 并说明原因；
- * 文件过大/二进制不内联，直接说明。 */
+ * 不做假控件：文件过大/二进制不内联，直接说明。 */
 /* 错误信封的解析统一在 lib/auth.js 的 errorText：这里只需要 import，
  * 不要各面板各写一份——之前正是因为每处都自己 (await r.text()).slice()，
  * 才出现整套界面把 {"error":"..."} 这串原始 JSON 显示给操作者。 */
@@ -23,15 +22,8 @@ async function api(path, init) {
   return r.json();
 }
 
-const CHANGE = {
-  added: { label: "A", color: "green" },
-  modified: { label: "M", color: "amber" },
-  deleted: { label: "D", color: "red" },
-};
-
 const TABS = [
   { key: "files", label: "文件", icon: FileText },
-  { key: "diff", label: "DIFF", icon: GitCompare },
   { key: "terminal", label: "终端", icon: SquareTerminal },
 ];
 
@@ -55,7 +47,6 @@ export default function Workbench({ convId, onClose, initialTab = "files" }) {
         </Tooltip>
       </Flex>
       {tab === "files" ? <FilesPane convId={convId} /> : null}
-      {tab === "diff" ? <ConvDiffNote /> : null}
       {tab === "terminal" ? <TerminalPane convId={convId} /> : null}
     </div>
   );
@@ -63,10 +54,6 @@ export default function Workbench({ convId, onClose, initialTab = "files" }) {
 
 
 /* ── 文件树 ───────────────────────────────────────────────────────────── */
-
-function ConvDiffNote() {
-  return <Box px="3" py="3"><Text size="1" color="gray">对话使用自己的会话目录，没有任务基线；文件页会标出文件，但不提供 DIFF。历史任务仍在任务视图保留 DIFF。</Text></Box>;
-}
 
 function FilesPane({ convId }) {
   const [tree, setTree] = useState(null);
@@ -141,7 +128,6 @@ function FilesPane({ convId }) {
     <Flex direction="column" height="100%" minHeight="0">
       <Flex align="center" gap="2" px="3" py="2">
         <Text size="1" color="gray">{tree ? `${(tree.files || []).length} 项` : "加载中…"}</Text>
-        {tree && !tree.baseline ? <Badge size="1" color="amber">无基线</Badge> : null}
         <Box style={{ marginLeft: "auto" }} />
         <IconButton size="1" variant="ghost" aria-label="刷新文件树" onClick={load}>
           <RefreshCw size={12} className={busy ? "spin" : ""} />
@@ -150,20 +136,18 @@ function FilesPane({ convId }) {
       <Separator size="4" />
       {err ? <Box px="3" py="2"><Text size="1" color="red">{err} <Button size="1" variant="soft" onClick={load}>重试</Button></Text></Box> : null}
       {tree && !(tree.files || []).length ? (
-        <Box px="3" py="3"><Text size="1" color="gray">任务目录还是空的。agent 写入文件后这里会出现，并标出相对基线的变更。</Text></Box>
+        <Box px="3" py="3"><Text size="1" color="gray">会话目录还是空的。agent 写入文件后这里会出现。</Text></Box>
       ) : null}
       <ScrollArea style={{ flex: 1, minHeight: 0 }}>
         <Box py="1">
           {rows.map((n) => {
             const depth = n.path.split("/").length - 1;
-            const ch = CHANGE[n.change];
             return (
               <button key={n.path} className={"file-row" + (n.dir ? " dir" : "")}
                       style={{ paddingLeft: 10 + depth * 12 }}
                       disabled={n.dir}
                       onClick={() => { if (!n.dir) openFile(n.path); }}>
                 <span className="file-name">{n.path.split("/").pop()}</span>
-                {ch ? <Badge size="1" variant="soft" color={ch.color}>{ch.label}</Badge> : null}
                 {!n.dir && n.size ? <span className="file-size">{fmtSize(n.size)}</span> : null}
               </button>
             );
@@ -173,8 +157,6 @@ function FilesPane({ convId }) {
     </Flex>
   );
 }
-
-/* ── DIFF ─────────────────────────────────────────────────────────────── */
 
 function TerminalPane({ convId }) {
   const [cmd, setCmd] = useState("");

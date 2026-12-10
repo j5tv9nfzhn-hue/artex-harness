@@ -48,6 +48,12 @@ type Config struct {
 	// WrapContext, when non-nil, lets the host annotate the child's context
 	// (e.g. to label its LLM usage as a separate lane) before the run starts.
 	WrapContext func(context.Context) context.Context
+	// PendingNotes, when non-nil, is polled by the child's loop at every
+	// tool-turn boundary (and before it ends a turn). Non-empty notes are
+	// injected as user messages and the child takes another turn. Hosts use it
+	// to steer a running subagent without restarting it; the queue is drained
+	// once, so an instruction lands exactly on one boundary.
+	PendingNotes func() []string
 }
 
 type ctxKey int
@@ -145,6 +151,7 @@ func run(ctx context.Context, cfg Config, def Definition, agentType, prompt, wor
 		PermissionMode: def.PermissionMode,
 		CanUseTool:     cfg.CanUseTool,
 		Hooks:          cfg.Hooks,
+		PendingNotes:   cfg.PendingNotes,
 	}
 	// Persist this run to its own sidechain under the parent session.
 	if cfg.Transcript != nil {

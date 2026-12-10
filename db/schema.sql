@@ -1521,3 +1521,54 @@ END $$;
 -- 已翻转的行 UPDATE 不命中，SET DEFAULT 重复执行无副作用。
 UPDATE tasks SET harness_mode = true WHERE harness_mode = false;
 ALTER TABLE tasks ALTER COLUMN harness_mode SET DEFAULT true;
+
+-- ADR-0015 (2026-12-10): LLM 路由轮询（故障转移/轮换/熔断）已整体移除。
+-- 供应商成为独立的连接容器：模型(llm_profiles)可以自由增删，删除模型不会删除
+-- 供应商；只有显式删除空供应商才会移除连接配置。
+CREATE TABLE IF NOT EXISTS llm_providers (
+    id           BIGSERIAL PRIMARY KEY,
+    name         TEXT NOT NULL DEFAULT '',
+    format       TEXT NOT NULL DEFAULT 'openai',
+    base_url     TEXT,
+    proxy        TEXT,
+    api_key      TEXT,
+    api_key_hint TEXT,
+    created_at   TIMESTAMPTZ NOT NULL DEFAULT now(),
+    updated_at   TIMESTAMPTZ NOT NULL DEFAULT now()
+);
+ALTER TABLE llm_profiles ADD COLUMN IF NOT EXISTS provider_id BIGINT REFERENCES llm_providers(id) ON DELETE CASCADE;
+-- 同一连接配置（含密钥）只允许存在一个供应商行，回填与新建都不会重复。
+CREATE UNIQUE INDEX IF NOT EXISTS uq_llm_provider_identity
+    ON llm_providers(name, format, COALESCE(base_url,''), COALESCE(proxy,''), COALESCE(api_key,''));
+
+-- 旧库一次性回填：按原先设置页的分组键（名称/协议/端点/代理/密钥）建供应商。
+-- provider_id 非空的行不参与，所以每次启动重复执行不会拆出重复供应商。
+INSERT INTO llm_providers(name, format, base_url, proxy, api_key, api_key_hint)
+SELECT p.provider_name, p.format, COALESCE(p.base_url,''), COALESCE(p.proxy,''), COALESCE(p.api_key,''),
+       -- right() must use the same expression as GROUP BY: PostgreSQL does not
+       -- infer that COALESCE(p.api_key,'') determines raw p.api_key, so the
+       -- original right(p.api_key,4) failed with SQLSTATE 42803 at startup.
+       CASE WHEN COALESCE(p.api_key,'') = '' THEN NULL ELSE '…' || right(COALESCE(p.api_key,''), 4) END
+FROM llm_profiles p
+WHERE p.provider_id IS NULL
+GROUP BY p.provider_name, p.format, COALESCE(p.base_url,''), COALESCE(p.proxy,''), COALESCE(p.api_key,'')
+ON CONFLICT DO NOTHING;
+
+UPDATE llm_profiles p SET provider_id = (
+    SELECT v.id FROM llm_providers v
+    WHERE v.name = p.provider_name AND v.format = p.format
+      AND COALESCE(v.base_url,'') = COALESCE(p.base_url,'')
+      AND COALESCE(v.proxy,'') = COALESCE(p.proxy,'')
+      AND COALESCE(v.api_key,'') = COALESCE(p.api_key,'')
+    ORDER BY v.id LIMIT 1)
+WHERE p.provider_id IS NULL;
+
+-- 同名模型只要求在同一供应商内唯一：不同供应商可以有同名模型（如两个账号都提供
+-- 同一个模型）。旧库的全局唯一约束让位给 (provider_id, name)。
+ALTER TABLE llm_profiles DROP CONSTRAINT IF EXISTS llm_profiles_name_key;
+CREATE UNIQUE INDEX IF NOT EXISTS uq_llm_profile_provider_name ON llm_profiles(provider_id, name);
+
+-- 轮询相关列/冷却表已无读者，删除以免被误认为仍有语义。
+ALTER TABLE llm_profiles DROP COLUMN IF EXISTS priority;
+ALTER TABLE llm_profiles DROP COLUMN IF EXISTS pool_exclude;
+DROP TABLE IF EXISTS llm_profile_health;

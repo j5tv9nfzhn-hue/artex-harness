@@ -1,57 +1,21 @@
 import assert from "node:assert/strict";
 import test from "node:test";
-import { readSSE } from "../src/lib/sse.js";
 import { createActivityFeed } from "../src/lib/activity-feed.js";
-import { applyActivity, applyEvent } from "../src/lib/timeline.js";
+import { applyActivity } from "../src/lib/timeline.js";
 
-const encoder = new TextEncoder();
-const frame = event => `data: ${JSON.stringify(event)}\n\n`;
-function body(text, chunkSize = 11, onCancel = () => {}) {
-  const bytes = encoder.encode(text);
-  let offset = 0;
-  return new ReadableStream({ pull(controller) {
-    if (offset === bytes.length) { controller.close(); return; }
-    controller.enqueue(bytes.slice(offset, offset + chunkSize)); offset = Math.min(bytes.length, offset + chunkSize);
-  }, cancel: onCancel });
-}
-const collect = async (stream, opts) => { const result = []; for await (const e of readSSE(stream, opts)) result.push(e); return result; };
 const settle = async () => { for (let i = 0; i < 5; i++) await new Promise(resolve => setImmediate(resolve)); };
-function feedHarness(fetcher, kind = "task") {
+function feedHarness(fetcher) {
   const timers = new Map(); let serial = 0;
-  const feed = createActivityFeed({ id: "42", kind, fetcher,
+  const feed = createActivityFeed({ id: "42", fetcher,
     schedule(fn, delay) { const id = ++serial; timers.set(id, { fn, delay }); return id; },
     unschedule(id) { timers.delete(id); },
   });
   return { feed, timers, async next() { const [id, timer] = timers.entries().next().value; timers.delete(id); await timer.fn(); await settle(); } };
 }
-const message = seq => [
-  { type: "TEXT_MESSAGE_START", seq, messageId: `m${seq}`, role: "assistant" },
-  { type: "TEXT_MESSAGE_CONTENT", seq, messageId: `m${seq}`, delta: "完整正文" },
-  { type: "TEXT_MESSAGE_END", seq, messageId: `m${seq}` },
-];
 
-test("SSE decodes split UTF-8, CRLF, comments and multiline data", async () => {
-  const text = ': heartbeat\r\nevent: update\r\ndata: {"type":"TEXT_MESSAGE_CONTENT",\r\ndata: "delta":"你好 🌍"}\r\n\r\n';
-  assert.deepEqual(await collect(body(text, 1)), [{ type: "TEXT_MESSAGE_CONTENT", delta: "你好 🌍" }]);
-});
-test("SSE supports CR line endings and ignores unterminated EOF frames", async () => {
-  assert.deepEqual(await collect(body('data: {"type":"done"}\r\rdata: {"type":"unfinished"}')), [{ type: "done" }]);
-});
-test("SSE invalid JSON and oversized frames report a visible error", async () => {
-  await assert.rejects(collect(body('data: {broken}\n\n')), /格式无效/);
-  await assert.rejects(collect(body('data: ' + 'x'.repeat(40)), { maxFrameSize: 16 }), /上限/);
-});
-test("cancelling a silent SSE reader releases its pending read", async () => {
-  let cancelled = false;
-  const controller = new AbortController();
-  const pending = collect(new ReadableStream({ cancel() { cancelled = true; } }), { signal: controller.signal });
-  controller.abort();
-  assert.deepEqual(await pending, []);
-  assert.equal(cancelled, true);
-});
 test("a stopped conversation ignores a late response and does not schedule a poll", async () => {
   let resolve;
-  const h = feedHarness(() => new Promise(r => { resolve = r; }), "conv");
+  const h = feedHarness(() => new Promise(r => { resolve = r; }));
   h.feed.start(); h.feed.stop();
   resolve(Response.json({ items: [{ seq: 1, kind: "result", detail: "结果" }], cursor: 1 }));
   await settle();
@@ -60,7 +24,7 @@ test("a stopped conversation ignores a late response and does not schedule a pol
 });
 test("manual retry restarts a conversation and retains committed history", async () => {
   const urls = [];
-  const h = feedHarness(async url => { urls.push(url); return Response.json({ items: [{ seq: 2, kind: "result", detail: "???" }], cursor: 2, running: false }); }, "conv");
+  const h = feedHarness(async url => { urls.push(url); return Response.json({ items: [{ seq: 2, kind: "result", detail: "???" }], cursor: 2, running: false }); });
   h.feed.start(); await settle();
   h.feed.retry(); await settle();
   assert.match(urls[1], /since=2/);
@@ -78,19 +42,10 @@ test("timeline preserves detail, pairs tool results and de-duplicates polls", ()
   assert.equal(rows[1].isError, true);
   assert.equal(activities.reduce(applyActivity, rows).length, 2);
 });
-test("timeline handles repeated starts, missing tool starts and malformed approvals", () => {
-  const start = message(3)[0];
-  let rows = applyEvent([], start); rows = applyEvent(rows, start);
-  assert.equal(rows.length, 1);
-  rows = applyEvent(rows, { type: "TOOL_CALL_RESULT", seq: 4, toolCallId: "unknown", content: "evidence" });
-  assert.equal(rows[1].result, "evidence");
-  rows = applyEvent(rows, { type: "INTERCEPT_REQUEST", seq: 5, content: "raw approval" });
-  assert.match(rows[2].input, /raw approval/);
-});
 
 test("conversation running state follows the server across stop and idle polls", async () => {
   let count = 0;
-  const h = feedHarness(async () => Response.json({ items: [], cursor: 0, running: ++count === 1 }), "conv");
+  const h = feedHarness(async () => Response.json({ items: [], cursor: 0, running: ++count === 1 }));
   assert.equal(h.feed.getSnapshot().running, null);
   h.feed.start(); await settle();
   assert.equal(h.feed.getSnapshot().running, true);
@@ -100,16 +55,19 @@ test("conversation running state follows the server across stop and idle polls",
   h.feed.stop();
 });
 
-test("final error messages preserve status in both event and activity histories", () => {
-  const events = [{ type: "TEXT_MESSAGE_START", seq: 12, messageId: "m12", role: "assistant", status: "error" },
-    { type: "TEXT_MESSAGE_CONTENT", seq: 12, messageId: "m12", delta: "模型暂时不可用\n请重试" },
-    { type: "TEXT_MESSAGE_END", seq: 12, messageId: "m12" }];
-  const streamed = events.reduce(applyEvent, []);
-  assert.equal(streamed[0].isError, true);
-  assert.equal(streamed[0].text, "模型暂时不可用\n请重试");
-  const history = applyActivity([], { seq: 12, kind: "result", detail: streamed[0].text, is_error: true });
+test("an idle poll that returns the same data keeps the snapshot identity", async () => {
+  const h = feedHarness(async () => Response.json({ items: [], cursor: 0, running: false }));
+  h.feed.start(); await settle();
+  const first = h.feed.getSnapshot();
+  await h.next();
+  assert.equal(h.feed.getSnapshot(), first, "identical polls must not repaint subscribers");
+  h.feed.stop();
+});
+
+test("final error status survives into the activity history", () => {
+  const history = applyActivity([], { seq: 12, kind: "result", detail: "模型暂时不可用\n请重试", is_error: true });
   assert.equal(history[0].isError, true);
-  assert.equal(history[0].text, streamed[0].text);
+  assert.equal(history[0].text, "模型暂时不可用\n请重试");
 });
 
 test("conversation approval history preserves the addressing id and full input", () => {
@@ -124,7 +82,7 @@ test("conversation poll exposes the live draft and clears it when the turn ends"
   const fetcher = async () => Response.json(count++ === 0
     ? { items: [], cursor: 0, running: true, draft: { kind: "text", text: "正在写" } }
     : { items: [], cursor: 0, running: false, draft: { kind: "text", text: "" } });
-  const h = feedHarness(fetcher, "conv");
+  const h = feedHarness(fetcher);
   h.feed.start(); await settle();
   assert.equal(h.feed.getSnapshot().draft.text, "正在写");
   assert.equal(h.feed.getSnapshot().rows.length, 0, "preview must not become a transcript row");
@@ -134,9 +92,36 @@ test("conversation poll exposes the live draft and clears it when the turn ends"
   h.feed.stop();
 });
 
+test("an unchanged draft keeps its object identity across polls", async () => {
+  const h = feedHarness(async () => Response.json({ items: [], cursor: 0, running: true, draft: { kind: "text", text: "同一段" } }));
+  h.feed.start(); await settle();
+  const first = h.feed.getSnapshot().draft;
+  await h.next();
+  assert.equal(h.feed.getSnapshot().draft, first);
+  h.feed.stop();
+});
+
 test("conversation poll without a draft field keeps draft null", async () => {
-  const h = feedHarness(async () => Response.json({ items: [], cursor: 0, running: false }), "conv");
+  const h = feedHarness(async () => Response.json({ items: [], cursor: 0, running: false }));
   h.feed.start(); await settle();
   assert.equal(h.feed.getSnapshot().draft, null);
   h.feed.stop();
+});
+
+test("inserted instructions keep their marker and the delivery ack is a centered notice", () => {
+  const rows = applyActivity([], { seq: 1, kind: "user", detail: JSON.stringify({ text: "改为只测登录", insert: "steer" }) });
+  assert.equal(rows[0].text, "改为只测登录");
+  assert.equal(rows[0].insert, "steer");
+  const next = applyActivity(rows, {
+    seq: 2, kind: "steer_ack", summary: "插队指令已送达（工具边界），本轮已纳入执行",
+    detail: JSON.stringify({ ids: [1], boundary: "tool-boundary" }),
+  });
+  assert.equal(next[1].role, "notice");
+  assert.match(next[1].text, /工具边界/);
+});
+
+test("compaction is surfaced as a centered process notice", () => {
+  const rows = applyActivity([], { seq: 9, kind: "compaction", summary: "上下文已压缩：较早对话已摘要（约 64000 tokens）" });
+  assert.equal(rows[0].role, "notice");
+  assert.match(rows[0].text, /已压缩/);
 });

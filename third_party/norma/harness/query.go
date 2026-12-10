@@ -58,6 +58,16 @@ type QueryInput struct {
 	// tool turns so the model learns when background work finishes.
 	Tasks *tool.Manager
 
+	// PendingNotes, when non-nil, is polled at every tool-turn boundary. Each call
+	// returns completion blocks that arrived since the previous poll (host-owned
+	// queue: e.g. conversation subagents whose results are delivered by the server,
+	// not by a tool.Manager). Non-empty blocks are appended as a user message and
+	// the loop takes another turn, exactly like Tasks notifications — so a parent
+	// that is still working picks up a child's result WITHOUT waiting for its own
+	// turn to end. The host must return each block exactly once (drain semantics);
+	// the loop does not de-duplicate.
+	PendingNotes func() []string
+
 	// Todos, when non-nil, enables todo system-reminders: when the model hasn't
 	// used TodoWrite for TodoReminderTurnsSinceWrite turns (and it's been at least
 	// TodoReminderTurnsBetweenReminder turns since the last reminder), the current
@@ -279,24 +289,39 @@ func (l *loop) record(m llm.Message, u llm.Usage) {
 // manager and appends them to the conversation as a user message, so the model is
 // told when background work finishes. Returns true if any were injected.
 func (l *loop) injectTaskNotifications() bool {
-	if l.in.Tasks == nil {
-		return false
-	}
-	notes := l.in.Tasks.DrainNotifications()
-	if len(notes) == 0 {
-		return false
-	}
-	var b strings.Builder
-	for i, n := range notes {
-		if i > 0 {
-			b.WriteString("\n")
+	injected := false
+	if l.in.Tasks != nil {
+		notes := l.in.Tasks.DrainNotifications()
+		if len(notes) > 0 {
+			var b strings.Builder
+			for i, n := range notes {
+				if i > 0 {
+					b.WriteString("\n")
+				}
+				b.WriteString(n.String())
+			}
+			l.appendUserNote(b.String())
+			injected = true
 		}
-		b.WriteString(n.String())
 	}
-	msg := llm.UserText(b.String())
+	// Host-owned queue (conversation subagents): poll it at the same boundary so a
+	// parent that is still working reacts to a finished child immediately instead
+	// of only after its own turn ends.
+	if l.in.PendingNotes != nil {
+		if blocks := l.in.PendingNotes(); len(blocks) > 0 {
+			l.appendUserNote(strings.Join(blocks, "\n"))
+			injected = true
+		}
+	}
+	return injected
+}
+
+// appendUserNote appends a host-injected user message (completion notification)
+// to the conversation and records it, so the model sees it and a resume replays it.
+func (l *loop) appendUserNote(text string) {
+	msg := llm.UserText(text)
 	l.messages = append(l.messages, msg)
 	l.record(msg, llm.Usage{})
-	return true
 }
 
 // recordNewBoundary persists a boundary that compaction just inserted (detected

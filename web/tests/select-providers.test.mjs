@@ -4,7 +4,7 @@ import { readdirSync, readFileSync } from "node:fs";
 import { join } from "node:path";
 import { fileURLToPath } from "node:url";
 import { matchOption, nextOption, optionText } from "../src/lib/select.js";
-import { groupProviders, modelLabel, providerLabel } from "../src/lib/providers.js";
+import { modelLabel, providerDisplayName, providerLabel, providerList } from "../src/lib/providers.js";
 
 const options = [{ value: "a", label: "Alpha" }, { value: "b", label: "Beta", disabled: true }, { value: "c", label: "Charlie" }];
 test("select navigation skips disabled options and wraps in both directions", () => {
@@ -21,20 +21,24 @@ test("typeahead matches labels and skips disabled options", () => {
   assert.equal(matchOption(options, "missing"), -1);
   assert.equal(optionText(["模型", { props: { children: [" · ", "高"] } }]), "模型 · 高");
 });
-test("provider grouping respects custom names without overwriting model names", () => {
+test("providers keep their own labels and models keep provider-qualified labels", () => {
   const profiles = [
     { id: 1, provider_name: "主账号", format: "openai", base_url: "https://api.example/v1", model: "alpha", name: "模型 A" },
-    { id: 2, provider_name: "备用账号", format: "openai", base_url: "https://api.example/v1", model: "alpha" },
-    { id: 3, provider_name: "主账号", format: "openai", base_url: "https://api.example/v1", model: "beta" },
     { id: 4, format: "openai", base_url: "https://legacy.example/v1", model: "legacy" },
   ];
-  const groups = groupProviders(profiles);
-  assert.equal(groups.length, 3);
-  assert.deepEqual(groups[0].models.map(p => p.id), [1, 3]);
   assert.equal(modelLabel(profiles[0]), "主账号 · 模型 A");
-  assert.equal(providerLabel(profiles[3]), "legacy.example");
+  assert.equal(providerLabel(profiles[1]), "legacy.example");
   assert.equal(providerLabel({ format: "anthropic" }), "Anthropic");
   assert.equal(profiles[0].name, "模型 A");
+
+  assert.equal(providerDisplayName({ name: "主账号", base_url: "https://api.example/v1" }), "主账号");
+  assert.equal(providerDisplayName({ name: "", base_url: "https://legacy.example/v1" }), "legacy.example");
+  assert.equal(providerDisplayName({ name: "", format: "anthropic" }), "Anthropic");
+
+  // Empty providers are valid containers: the list shape is trusted as-is.
+  const providers = [{ id: "7", name: "空供应商", models: [] }];
+  assert.deepEqual(providerList({ providers }), providers);
+  assert.throws(() => providerList({}), /供应商列表格式无效/);
 });
 test("all frontend selectors use the themed component instead of native dropdowns", () => {
   const root = fileURLToPath(new URL("../src", import.meta.url));

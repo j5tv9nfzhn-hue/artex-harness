@@ -7,50 +7,6 @@ function approval(body, key) {
     input: typeof data?.input === "string" ? data.input : JSON.stringify(data?.input ?? body ?? {}, null, 2), decided: false };
 }
 
-/** AG-UI projection shared by the subscriber and regression tests. */
-export function applyEvent(rows, ev) {
-  const key = (suffix) => ev.seq ? `${ev.seq}-${suffix}` : `${rows.length}-${suffix}`;
-  const upsert = (index, value) => index < 0 ? [...rows, value] : replace(rows, index, value);
-  switch (ev.type) {
-    case "STEP_STARTED": {
-      if (rows.at(-1)?.type === "turn") return rows;
-      return [...rows, { type: "turn", key: key("t"), label: ev.stepName || "本轮" }];
-    }
-    case "TEXT_MESSAGE_START": {
-      const i = lastIndex(rows, r => r.type === "msg" && r.msgId === ev.messageId);
-      return upsert(i, { type: "msg", key: key("m"), role: ev.role || "assistant", text: "", msgId: ev.messageId, isError: ev.status === "error" });
-    }
-    case "TEXT_MESSAGE_CONTENT": {
-      const i = lastIndex(rows, r => r.type === "msg" && r.msgId === ev.messageId);
-      const row = i < 0 ? { type: "msg", key: key("m"), role: "assistant", text: "", msgId: ev.messageId } : rows[i];
-      return upsert(i, { ...row, text: row.text + (ev.delta || "") });
-    }
-    case "TOOL_CALL_START": {
-      const i = lastIndex(rows, r => r.type === "tool" && r.callId === ev.toolCallId);
-      return upsert(i, { type: "tool", key: key("x"), callId: ev.toolCallId, name: ev.toolCallName || "工具", args: "", done: false });
-    }
-    case "TOOL_CALL_ARGS": {
-      const i = lastIndex(rows, r => r.type === "tool" && r.callId === ev.toolCallId);
-      return i < 0 ? rows : replace(rows, i, { ...rows[i], args: rows[i].args + (ev.delta || "") });
-    }
-    case "TOOL_CALL_END": {
-      const i = lastIndex(rows, r => r.type === "tool" && r.callId === ev.toolCallId);
-      return i < 0 ? rows : replace(rows, i, { ...rows[i], done: true });
-    }
-    case "TOOL_CALL_RESULT": {
-      const i = lastIndex(rows, r => r.type === "tool" && r.callId === ev.toolCallId);
-      const row = i < 0 ? { type: "tool", key: key("x"), callId: ev.toolCallId, name: "工具结果", args: "" } : rows[i];
-      return upsert(i, { ...row, done: true, result: ev.content ?? "", isError: ev.status === "error" });
-    }
-    case "INTERCEPT_REQUEST": {
-      const row = approval(ev.content, key("ap"));
-      const i = lastIndex(rows, r => r.type === "approval" && row.pendingId != null && r.pendingId === row.pendingId);
-      return i < 0 ? [...rows, row] : rows;
-    }
-    default: return rows;
-  }
-}
-
 /** Conversation activities are already complete rows; duplicate polls are safe. */
 export function applyActivity(rows, a) {
   const seq = a.seq ?? a.id;
@@ -65,7 +21,20 @@ export function applyActivity(rows, a) {
       if (a.kind === "result" && /^(用户暂停了对话|运行已中断|调用失败|已达运行上限)/.test(a.summary || "")) {
         return [...rows, { type: "msg", key, role: "notice", text: (a.summary || "").split("\n")[0], isError: !!a.is_error }];
       }
-      return [...rows, { type: "msg", key, role: a.kind === "user" ? "user" : a.kind === "thinking" ? "thinking" : "assistant", text: body, isError: !!a.is_error }];
+      if (a.kind === "user") {
+        // 附件消息的 detail 是 {text, attachments} JSON；图片缩略由行渲染器拼 URL。
+        // 插队消息额外带 insert/insert_state，气泡上会标注「插队」。
+        let text = body, attachments = [], insert = "";
+        if (body.startsWith("{")) {
+          try {
+            const j = JSON.parse(body);
+            if (typeof j.text === "string") { text = j.text; attachments = Array.isArray(j.attachments) ? j.attachments : []; }
+            if (typeof j.insert === "string") insert = j.insert;
+          } catch { /* 纯文本以 { 开头时按原文 */ }
+        }
+        return [...rows, { type: "msg", key, seq, role: "user", text, attachments, insert, isError: !!a.is_error }];
+      }
+      return [...rows, { type: "msg", key, seq, role: a.kind === "thinking" ? "thinking" : "assistant", text: body, isError: !!a.is_error }];
     }
     case "tool_use": return [...rows, { type: "tool", key, callId, name: a.tool || "工具", args: body, done: false }];
     case "tool_result": {
@@ -75,6 +44,16 @@ export function applyActivity(rows, a) {
       return i < 0 ? [...rows, result] : replace(rows, i, result);
     }
     case "intercept_request": return [...rows, approval(body, key)];
+    // 插队送达回执：以居中分界行显示精确的送达点（工具边界 / 新一轮）。
+    case "steer_ack": {
+      let boundary = "";
+      try { boundary = JSON.parse(body || "{}")?.boundary || ""; } catch { /* 以摘要为准 */ }
+      const fallback = boundary === "new-turn" ? "插队指令已作为新一轮执行" : "插队指令已送达（工具边界）";
+      return [...rows, { type: "msg", key, role: "notice", text: a.summary || fallback }];
+    }
+    // 上下文压缩：SDK 只在历史真的变化后回调，渲染成一条居中过程行，
+    // 让“模型忘了”有据可查（微压缩清工具结果 / 自动摘要）。
+    case "compaction": return [...rows, { type: "msg", key, role: "notice", text: a.summary || "上下文已压缩" }];
     default: return rows;
   }
 }

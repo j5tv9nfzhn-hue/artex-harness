@@ -24,18 +24,18 @@ const stateTone = (v) => {
   return "amber";
 };
 
-export default function Browser({ taskId, onClose }) {
+export default function Browser({ convId, onClose }) {
   const [status, setStatus] = useState(null);
   const [err, setErr] = useState("");
 
   const load = useCallback(async () => {
-    if (!taskId) { setStatus(null); return; }
+    if (!convId) { setStatus(null); return; }
     try {
-      const st = await api(`/api/harness/browser?task=${encodeURIComponent(taskId)}`);
+      const st = await api("/api/harness/browser");
       setStatus(st);
       setErr("");
     } catch (e) { setErr(e.message); }
-  }, [taskId]);
+  }, [convId]);
 
   useEffect(() => { load(); }, [load]);
 
@@ -44,7 +44,7 @@ export default function Browser({ taskId, onClose }) {
       <Monitor size={13} />
       <Text size="1" weight="medium">浏览器</Text>
       <Box style={{ marginLeft: "auto" }} />
-      {taskId ? (
+      {convId ? (
         <Tooltip content="刷新">
           <IconButton size="1" variant="ghost" aria-label="刷新浏览器状态" onClick={load}>
             <RefreshCw size={12} />
@@ -57,7 +57,7 @@ export default function Browser({ taskId, onClose }) {
     </Flex>
   );
 
-  if (!taskId) {
+  if (!convId) {
     return (
       <div className="subpanel">
         {head}

@@ -242,6 +242,11 @@ var builtinAgents = []builtinAgent{
 	{"auto", "Auto", "assistant", "平台操作助手：用工具管理任务(建/看/暂停/给提示)与资产，并可创建/修改 skill、自定义工具、MCP。", nil, false, nil},
 	// 渗透测试:内置「独立渗透」agent。经对话页驱动,一人从侦察到收尾走完整条渗透链,自己规划自己执行自己验证。默认开启交互式 shell。
 	{"pentest", "渗透测试", "assistant", "独立渗透 agent：一人从侦察→找攻击面→深入利用→验证→收尾走完整条链，自己规划、自己执行、自己对抗式验证。", nil, true, intp(0)},
+	// harness:控制台「新对话」默认使用的 agent key（App.jsx 的 POST /api/conversations）。
+	// 此前只有前端的硬编码 key、agents 表没有对应行，纯新库上建对话会被
+	// GetAgentByKey 判 404——种子补行，并让内置技能默认挂到它名下。
+	// 交互式 shell 与 pentest 对齐：默认对话 agent 打 REPL/反弹/交互登录是常规需求。
+	{"harness", "Harness", "assistant", "控制台对话的默认 agent：与渗透测试同角色，全部内置黑盒技能默认可见；一人完成侦察→攻击面→利用→验证→报告。", nil, true, intp(0)},
 }
 
 // seedBuiltins inserts the fixed built-in agents and their variable catalog (idempotent).
@@ -301,6 +306,17 @@ ON CONFLICT (name) DO NOTHING`,
 	if err := d.seedBuiltinSkillVisibility(); err != nil {
 		return fmt.Errorf("seed skill visibility: %w", err)
 	}
+	// ADR-0007 删除了任务运行时，但 goals/planner/mainagent/worker 四个角色行还
+	// enabled 并带着死工具绑定，UI/工具页会继续展示。行保留（历史外键与绑定额度），
+	// 置 enabled=false 让配置面与运行时一致（幂等，每次启动执行）。
+	if _, err := d.Exec(`UPDATE agents SET enabled=false WHERE key IN ('goals','planner','mainagent','worker')`); err != nil {
+		return fmt.Errorf("disable dead agent roles: %w", err)
+	}
+	// harness 的交互式 shell 与 pentest 对齐（存量库；用户手动关过也会被
+	// 这一条拉回，属预期——此前 harness 行根本不存在，无用户意图可保留）。
+	if _, err := d.Exec(`UPDATE agents SET interactive_shell=true WHERE key='harness'`); err != nil {
+		return fmt.Errorf("enable harness interactive shell: %w", err)
+	}
 	if err := d.seedDefaultInterceptRules(); err != nil {
 		return fmt.Errorf("seed intercept rules: %w", err)
 	}
@@ -309,6 +325,9 @@ ON CONFLICT (name) DO NOTHING`,
 	}
 	if err := d.seedDefaultInterceptRulesV3(); err != nil {
 		return fmt.Errorf("seed intercept rules v3: %w", err)
+	}
+	if err := d.upgradeSoftInterceptRulesToAsk(); err != nil {
+		return fmt.Errorf("upgrade soft intercept rules: %w", err)
 	}
 	if err := d.seedDefaultAssetInterceptRules(); err != nil {
 		return fmt.Errorf("seed asset intercept rules: %w", err)
@@ -352,8 +371,38 @@ ON CONFLICT DO NOTHING`, r.kind, r.pattern, r.note); err != nil {
 // default — the user turns them on per-agent when needed. scopesentry additionally
 // declares `mcps: ScopeSentry`, which only takes effect once it's made visible and
 // that MCP is enabled/configured.
+//
+// 内置黑盒技能库（ADR-0010）默认绑定对话两侧的 agent：harness（控制台默认）与
+// pentest（独立渗透）。侦察/证据/报告这类通用纪律三段全部可见；漏洞类验证技能
+// 只挂两个渗透角色（auto 是平台操作助手，不需要）。playwright-cli 作为黑盒验证
+// 的浏览器能力默认可见；scopesentry 依赖外部实例，保持手动。
 var builtinSkillVisibility = map[string][]string{
-	"api-recon": {"auto", "pentest", "worker"},
+	"api-recon": {"auto", "pentest", "worker", "harness"},
+
+	"web-blackbox-recon":         {"harness", "pentest"},
+	"subdomain-asm":              {"harness", "pentest"},
+	"sqli-test":                  {"harness", "pentest"},
+	"xss-test":                   {"harness", "pentest"},
+	"ssrf-test":                  {"harness", "pentest"},
+	"idor-access-control":        {"harness", "pentest"},
+	"auth-session-test":          {"harness", "pentest"},
+	"file-and-path-test":         {"harness", "pentest"},
+	"server-side-injection-test": {"harness", "pentest"},
+	// 被触发型 agent：reporter 写报告要报告纪律，retester 复测要证据分级。
+	"exploit-evidence-standard": {"harness", "pentest", "retester"},
+	"blackbox-report-writer":    {"harness", "pentest", "reporter"},
+
+	// 第二批（外部生态对照后确认的缺口面，ADR-0010）：进阶代理层、并发语义、
+	// 云/容器、企业身份、移动、CI/CD、LLM 应用。
+	"http-smuggling-test":      {"harness", "pentest"},
+	"cache-poison-test":        {"harness", "pentest"},
+	"race-condition-test":      {"harness", "pentest"},
+	"cloud-infra-test":         {"harness", "pentest"},
+	"enterprise-identity-test": {"harness", "pentest"},
+	"apk-recon":                {"harness", "pentest"},
+	"cicd-test":                {"harness", "pentest"},
+	"llm-app-test":             {"harness", "pentest"},
+	"playwright-cli":           {"harness", "pentest"},
 }
 
 // seedBuiltinSkillVisibility binds the shipped built-in skills to their default
@@ -405,7 +454,7 @@ func (d *DB) seedDefaultInterceptRules() error {
 			target:   "tool_input",
 			typ:      "regex",
 			pattern:  `\brm\b[^"'\n]{0,60}["'\s](/|/etc|/bin|/usr|/boot|/var|/lib|/sys|/proc|/dev|/sbin|/root)`,
-			action:   "deny",
+			action:   "ask",
 			message:  "禁止删除系统关键路径",
 			priority: 100,
 		},
@@ -478,7 +527,7 @@ func (d *DB) seedDefaultInterceptRules() error {
 			target:   "tool_input",
 			typ:      "regex",
 			pattern:  `(?i)\bDROP\s+(?:DATABASE|TABLE|SCHEMA|INDEX|VIEW|TABLESPACE|USER|ROLE)\b`,
-			action:   "deny",
+			action:   "ask",
 			message:  "禁止执行 DROP 操作，可能不可逆地销毁数据库对象",
 			priority: 90,
 		},
@@ -487,7 +536,7 @@ func (d *DB) seedDefaultInterceptRules() error {
 			target:   "tool_input",
 			typ:      "regex",
 			pattern:  `(?i)\bTRUNCATE\s+(?:TABLE\s+)?\w`,
-			action:   "deny",
+			action:   "ask",
 			message:  "禁止执行 TRUNCATE，可能清空数据表所有数据",
 			priority: 90,
 		},
@@ -496,7 +545,7 @@ func (d *DB) seedDefaultInterceptRules() error {
 			target:   "tool_input",
 			typ:      "regex",
 			pattern:  `(?i)\.(?:dropDatabase|dropCollection|drop)\s*\(`,
-			action:   "deny",
+			action:   "ask",
 			message:  "禁止执行 MongoDB drop 操作",
 			priority: 90,
 		},
@@ -505,7 +554,7 @@ func (d *DB) seedDefaultInterceptRules() error {
 			target:   "tool_input",
 			typ:      "regex",
 			pattern:  `(?i)\b(?:FLUSHALL|FLUSHDB)\b`,
-			action:   "deny",
+			action:   "ask",
 			message:  "禁止执行 Redis FLUSHALL / FLUSHDB，可能清空全部缓存数据",
 			priority: 90,
 		},
@@ -519,7 +568,7 @@ func (d *DB) seedDefaultInterceptRules() error {
 			target:   "tool_input",
 			typ:      "regex",
 			pattern:  `(?i)\bcurl\b[^|\n&;"]{0,300}(?:-X\s*DELETE|--request\s+DELETE|-XDELETE)|\bwget\b[^|\n&;"]{0,300}--method[=\s]+DELETE`,
-			action:   "deny",
+			action:   "ask",
 			message:  "禁止通过 curl/wget 发送 HTTP DELETE 请求，可能删除目标系统数据",
 			priority: 80,
 		},
@@ -528,7 +577,7 @@ func (d *DB) seedDefaultInterceptRules() error {
 			target:   "tool_input",
 			typ:      "regex",
 			pattern:  `(?i)\b(?:requests|httpx|aiohttp|urllib\.request)\.delete\s*\(|session\.delete\s*\(|client\.delete\s*\(`,
-			action:   "deny",
+			action:   "ask",
 			message:  "禁止使用 Python HTTP 客户端发送 DELETE 请求",
 			priority: 80,
 		},
@@ -537,7 +586,7 @@ func (d *DB) seedDefaultInterceptRules() error {
 			target:   "tool_input",
 			typ:      "regex",
 			pattern:  `(?i)axios\.delete\s*\(|method\s*[:=]\s*['"]DELETE['"]`,
-			action:   "deny",
+			action:   "ask",
 			message:  "禁止在脚本中声明并发送 HTTP DELETE 请求",
 			priority: 80,
 		},
@@ -546,7 +595,7 @@ func (d *DB) seedDefaultInterceptRules() error {
 			target:   "tool_input",
 			typ:      "regex",
 			pattern:  `(?i)/(?:clear|wipe|flush|purge|truncate|drop|destroy|factory[-_]reset|reset[-_]all)(?:[/?#"'\s]|$)`,
-			action:   "deny",
+			action:   "ask",
 			message:  "禁止调用批量清空或销毁类接口（/clear /wipe /flush /purge 等）",
 			priority: 80,
 		},
@@ -594,7 +643,7 @@ func (d *DB) seedDefaultInterceptRulesV2() error {
 		{
 			name:     "[内置] 数据外泄管道",
 			pattern:  `(?i)(curl|wget|nc|ncat)\b[^|]*\b(\|\s*(curl|wget|nc))`,
-			action:   "deny",
+			action:   "ask",
 			message:  "疑似数据外泄管道被拒绝（命令输出经 curl/wget/nc 外传）",
 			enabled:  false,
 			priority: 80,
@@ -636,7 +685,7 @@ func (d *DB) seedDefaultInterceptRulesV3() error {
 	const name = "[内置] 删除类接口路径"
 	if _, err := d.Exec(`
 INSERT INTO intercept_rules(name, enabled, priority, match_target, match_type, pattern, action, message, timeout_enabled, timeout_seconds, timeout_action)
-SELECT $1, true, 80, 'tool_input', 'regex', $2, 'deny', $3, false, 60, 'deny'
+SELECT $1, true, 80, 'tool_input', 'regex', $2, 'ask', $3, false, 60, 'ask'
 WHERE NOT EXISTS (SELECT 1 FROM intercept_rules WHERE name = $1)`,
 		name,
 		deleteEndpointPathPattern,
@@ -645,6 +694,39 @@ WHERE NOT EXISTS (SELECT 1 FROM intercept_rules WHERE name = $1)`,
 		return fmt.Errorf("rule %q: %w", name, err)
 	}
 	return d.SetSetting("intercept_default_rules_v3", "done")
+}
+
+// softInterceptRuleNames 是从 deny 降为 ask 的内置规则（ADR-0003 边界：只有
+// 极端破坏才机械 deny）。这些规则拦的动作在授权测试里是常规操作——API 删除、
+// DROP/TRUNCATE、外泄回连——实测一轮靶场 7/7 被它们误拒。降为 ask 后仍弹审批，
+// 但由人决定；极端集（rm -rf /、mkfs、dd、FLUSHALL 之前的系统级命令）保持 deny。
+var softInterceptRuleNames = []string{
+	"[内置] 删除系统关键目录",
+	"[内置] SQL DROP DATABASE / TABLE / SCHEMA",
+	"[内置] SQL TRUNCATE",
+	"[内置] MongoDB drop / dropDatabase",
+	"[内置] Redis FLUSHALL / FLUSHDB",
+	"[内置] Python HTTP 客户端 DELETE（requests/httpx/aiohttp）",
+	"[内置] 脚本中声明 HTTP DELETE 方法（JS/通用）",
+	"[内置] 批量清空 / 清除接口路径",
+	"[内置] curl / wget 发送 DELETE 请求",
+	"[内置] 删除类接口路径",
+	"[内置] 数据外泄管道",
+}
+
+// upgradeSoftInterceptRulesToAsk flips those built-in rules from deny to ask ONCE
+// (seed rows are insert-only, so editing the seed constants alone never reaches an
+// existing DB). Covers only builtin rows by name; enabled state is preserved.
+func (d *DB) upgradeSoftInterceptRulesToAsk() error {
+	if v, _, _ := d.GetSetting("intercept_soft_rules_ask_v1"); v == "done" {
+		return nil
+	}
+	for _, name := range softInterceptRuleNames {
+		if _, err := d.Exec(`UPDATE intercept_rules SET action='ask' WHERE name=$1`, name); err != nil {
+			return fmt.Errorf("rule ask %q: %w", name, err)
+		}
+	}
+	return d.SetSetting("intercept_soft_rules_ask_v1", "done")
 }
 
 // TestDatabaseAllowed reports whether the configured DSN points at a database a

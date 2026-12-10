@@ -201,6 +201,14 @@ type Options struct {
 
 	// Deps optionally overrides side-effect boundaries (testing/advanced use).
 	Deps harness.QueryDeps
+
+	// PendingNotes, when non-nil, is polled at every tool-turn boundary of each
+	// Prompt. Each call returns completion blocks that arrived since the last
+	// poll (host-owned, drain-once). Non-empty blocks are injected as a user
+	// message and the loop takes another turn, so work that finishes while the
+	// session is still running is picked up immediately rather than only on the
+	// next Prompt. See harness.QueryInput.PendingNotes.
+	PendingNotes func() []string
 }
 
 // PlanOptions configures plan mode.
@@ -501,6 +509,7 @@ func (s *Session) Prompt(ctx context.Context, input string) iter.Seq2[harness.Ev
 		ToolOutputDir:      s.opts.ToolOutputDir,
 		MaxToolOutputChars: s.opts.MaxToolOutputChars,
 		Tasks:              s.tasks,
+		PendingNotes:       s.opts.PendingNotes,
 		BashEnv:            s.opts.BashEnv,
 		PermissionMode:     s.opts.PermissionMode,
 		Allowed:            s.opts.AllowedTools,

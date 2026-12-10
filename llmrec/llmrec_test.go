@@ -2,6 +2,8 @@ package llmrec
 
 import (
 	"context"
+	"errors"
+	"fmt"
 	"iter"
 	"os"
 	"testing"
@@ -126,5 +128,23 @@ FROM llm_usage WHERE profile_name=$1`, profile).Scan(&count, &input, &output, &w
 		if count != 1 || input != 23 || output != 5 || worker != "btw" || status != wantStatus {
 			t.Fatalf("early=%v: count=%d usage=%d/%d worker=%q status=%q", early, count, input, output, worker, status)
 		}
+	}
+}
+
+// A cancelled call is an operator action, not a provider failure: the usage
+// ledger must not report it as "error" (deleting a conversation cancels every
+// in-flight main/subagent call at once).
+func TestLLMStatusMapsCancellation(t *testing.T) {
+	if got := llmStatus(nil); got != "ok" {
+		t.Fatalf("nil err status=%q want ok", got)
+	}
+	if got := llmStatus(context.Canceled); got != "canceled" {
+		t.Fatalf("context.Canceled status=%q want canceled", got)
+	}
+	if got := llmStatus(fmt.Errorf("stream: %w", context.Canceled)); got != "canceled" {
+		t.Fatalf("wrapped cancel status=%q want canceled", got)
+	}
+	if got := llmStatus(errors.New("boom")); got != "error" {
+		t.Fatalf("provider error status=%q want error", got)
 	}
 }

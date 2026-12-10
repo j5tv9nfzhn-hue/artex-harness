@@ -1,5 +1,9 @@
 # 10 · 贯穿项 gate → 长会话观测 → F12 面板
 
+> **历史记录（2026-11-15）**：文中按任务运行的 gate/观测端点（`/api/harness/replay?task=`、
+> `/api/agui/agent`、`HarnessAgent.Run` 的 `HARNESS_RUN_BUDGET`）已随 ADR-0007 删除。
+> 当前回放按对话读取（`GET /api/conversations/{id}/replay`），`eval/cmd/harness-gate` 仍在。
+
 日期：2026-11-15　基线：`1318042`
 
 ## 一、贯穿项 gate：判定条件与产出

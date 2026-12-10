@@ -79,6 +79,9 @@ export default function StorageManager({ toast }) {
       const done = r.deleted ?? r.trashed ?? r.copied ?? r.moved ?? 0;
       const failed = (r.failed || []).length;
       toast.success(`${done} 项已${kind === "delete" ? "永久删除" : kind === "trash" ? "移入垃圾桶" : kind === "copy" ? "复制" : "移动"}${failed ? `，${failed} 项失败` : ""}`);
+      // The server pauses the embedded traffic recorder around traffic entries;
+      // a restart failure must not be silent (capture would stay off).
+      if (r.warning) toast.info(r.warning);
       setSelected(new Set());
       await load();
     } catch (e) { toast.error(e.message); }
@@ -111,6 +114,7 @@ export default function StorageManager({ toast }) {
     try {
       const r = await requestJSON("/api/storage/trash/restore", { method: "POST", body: JSON.stringify({ ids }) });
       toast.success(`已恢复 ${r.restored} 项${(r.failed || []).length ? `，${r.failed.length} 项失败` : ""}`);
+      if (r.warning) toast.info(r.warning);
       await load();
     } catch (e) { toast.error(e.message); }
     finally { setBusy(false); }

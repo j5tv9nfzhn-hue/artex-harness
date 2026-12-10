@@ -11,7 +11,8 @@
 > - **我们自己的截图随仓库分发**：`docs/screenshots/harness/`（17 张，1440×900 为主，含深色与
 >   900px 窄窗口各一张）。它们是用 `docs/screenshots/seed-demo.sh` + `capture.mjs` 从**真实运行的
 >   服务**里抓的，每个状态都有 DOM 断言；生成方式与"哪些内容是构造的"见
->   [`screenshots/README.md`](screenshots/README.md)。下文每一节都给出一一对应的我们的画面。
+>   [`screenshots/README.md`](screenshots/README.md)。部分截图含已移除的 DIFF/检查点等界面，
+>   当前行为以 [`15-FEATURES.md`](15-FEATURES.md) 为准。
 > - 品牌边界见 `docs/design/DESIGN.md` §零：取设计语言，不取品牌标识。
 >
 > **配套**：每项功能的入口与行为 → [`15-FEATURES.md`](15-FEATURES.md)；
@@ -55,11 +56,11 @@
 | 分组标题「工作区」+ 右侧两个小图标（滑块、加号） | `group-head`「会话」+ 右侧 `筛选`（SlidersHorizontal）与 `多选`（批量删除对话）。「工作区」是参考产品的说法，本项目不引入该概念；已无「新建任务」入口（对话即任务） | 🔶 |
 | 项目子分组「demo-project」，其下若干行 | **没有项目分组层**。侧栏是按状态分组的平铺列表，每行 = 一个对话或一个运行；界面不提供目录归属概念 | ⛔ |
 | 每行右侧的相对时间（「19分钟」「1小时」） | 行尾 `date-fns` `formatDistanceToNowStrict` zhCN（「19 分钟」「1 小时」） | ✅ |
-| 行文案形态「Claude · Fix flaky onboarding…」（工具名 + 摘要） | 行标题回落链 `name → goal → description → task#id`，**没有「工具名 ·」前缀** | 🔶 |
-| 中间大标题「What's up next, Ada?」 | **没有首页/欢迎屏**。控制台打开就是会话视图，未选任务时中栏显示空态文案 | ⛔ |
+| 行文案形态「Claude · Fix flaky onboarding…」（工具名 + 摘要） | 行标题回落到对话标题（未命名时显示「新对话」），**没有「工具名 ·」前缀** | 🔶 |
+| 中间大标题「What's up next, Ada?」 | **没有首页/欢迎屏**。控制台打开就自动开一条对话，欢迎页可直接输入 | ⛔ |
 | 六张统计数字卡片（会话数 401 / 消息数 13,262 / Token 123.5M / 活跃天数 137 / 高峰时段 / 最常用模型） | **没有首页统计卡片**。用一个**用量热力图**（`HeatGrid`）回答"我这些天用了多少"，逐日按 UTC 聚合全部任务的 token；没有"高峰时段""最常用模型"两个衍生指标 | 🔶 |
 | 输入框占位「How can I help you today?」 | 占位随状态变：「今天要我做什么？」/「先新建一个对话，或在左侧选择会话」 | 🔶 |
-| 输入框上方两个控件「demo-project」「标准模式」 | composer 芯片行只剩「标准模式」（`ShieldCheck`）。**目录芯片已移除**：界面不提供工作目录／项目目录选择，运行统一使用任务自有目录 | 🔶 |
+| 输入框上方两个控件「demo-project」「标准模式」 | composer 芯片行只剩「标准模式」（`ShieldCheck`）。**目录芯片已移除**：界面不提供工作目录／项目目录选择，统一使用会话目录 `<data>/sessions/conv-<id>/` | 🔶 |
 | 输入框下方一行：`Read` `Edit`（选中）`Yolo` `+` `DeepSeek V4 Flash` `High` | 下方一行：`模型选择` · `思考深度` · `平台管控`（只读）· `插入文件` · `上下文占用 %` · `生成速度` · `发送`。**`Read/Edit/Yolo` 这类"工具白名单 + 自动执行强度"没有对应**——我们的等价物是审批规则（设置 → 权限与审批），不放在输入框上 | 🔶 |
 | 右下角橙色像素吉祥物 | **没有吉祥物**。参考项目自己在 LICENSE 里写明形象归 Anthropic；我们用 ARTEX 无穷大标 `artex-mark.png` | ⛔ |
 | 暖米白纸面 + 单一赤陶强调色 | `--c-canvas: #fcfcfb`、`--c-accent: #d97757`，浅/深两套（实测值见 `web/src/tokens.css` 注释） | ✅ |
@@ -70,7 +71,7 @@
 
 ![事件流：工具卡与就地审批](screenshots/harness/harness-03-conversation-light.png)
 
-> 一轮里的思考块、连续 `Bash × N` 合并卡、`Write` 调用，以及**就地审批卡片**（拒绝 / 允许）。
+> 一轮里的单行思考过程、连续 `Bash × N` 合并行、`Write` 调用行，以及**就地审批卡片**（拒绝 / 允许）。
 > 参考图把审批做成全局档位，这里做成逐次卡片——这是 harness 的差异，不是缺失。
 
 | 图片中的内容 | 我们的实现 | 状态 |
@@ -78,19 +79,19 @@
 | 三区：左栏 / 中栏 / 顶栏；无右侧栏展开 | `.app` 网格：侧栏 + 主区（+ 右栏按需，互斥单一面板） | ✅ |
 | 顶栏左：会话标题「Markdown rendering tour」 | 标题回落链 + 状态徽标（`created/running/done/…`，颜色 + 文字双信号） | ✅ |
 | 顶栏左：齿轮图标 +「标准模式」 | 模式在 **composer 芯片行**而不是顶栏；顶栏放状态徽标。同一信息的两个位置，我们只保留一处，避免两处状态打架 | 🔶 |
-| 顶栏中：「对话」「轨迹」切换（选中态底色更深） | `SegmentedView`：**对话 / 轨迹 / 检查点 / 用量** 四页签，`role="tablist"` + `aria-selected` | ✅（多两页） |
-| 顶栏右：图标按钮组、`…` 更多、侧栏切换 | 搜索 · 子代理 · 工作台 · 浏览器 · 系统 · 暂停 / 恢复 · 审批徽标 | 🔶 |
+| 顶栏中：「对话」「轨迹」切换（选中态底色更深） | `SegmentedView`：**对话 / 用量 / 发现 / 轨迹** 四页签，`role="tablist"` + `aria-selected`；检查点已并入气泡回滚，无独立页签 | ✅（页签构成不同） |
+| 顶栏右：图标按钮组、`…` 更多、侧栏切换 | 搜索 · 子代理 · 工作台 · 浏览器 · 系统 · 停止生成 · 审批徽标 | 🔶 |
 | 左栏：品牌行、「新会话」、「插件」、「工作区」+ 两个小图标 | 同 §一（无「插件」项） | 🔶 |
 | 左栏：`demo-project` 项目文件夹，其下 4 条会话，时间戳「20分钟 / 1小时 / 2小时」 | 平铺列表 + 状态分组 + 相对时间；无项目文件夹层 | ⛔ |
 | 左栏：`notes-app` `theme-lab` `docs-site` `sample-app` 多个项目可折叠 | 同上，无项目树 | ⛔ |
 | 左栏底部：头像 + 用户名 | `rail-foot`：头像（`账户与菜单`）+ 通知铃（带待审批数量徽标）+ 设置 | ✅ |
 | 中栏第一块：用户消息，右对齐 | 用户消息块（`msg-wrap`），正文取自 `activity.detail` | ✅ |
-| 中栏：「用时1秒」过程行，带展开箭头 | 思考块单独标注 + 轮次块头「步数 · 错误 · 令牌」+ 可折叠工具卡 | ✅ |
+| 中栏：「用时1秒」过程行，带展开箭头 | 单行思考过程（生成中显示最新一行）+ 轮次块头「步数 · 错误 · 令牌」+ 无边框工具过程行（点开看详情） | ✅ |
 | 助手回复含 Markdown 示例（标题/粗体/列表/表格/行内代码/代码块） | `react-markdown` + `remark-gfm`；代码块带复制按钮 | ✅ |
 | 代码块的语言标签 + 复制按钮 + 高亮 | 复制按钮 ✅；**语言标签没有**；**语法高亮没有**——`highlight.js` 主题与 `rehype-highlight` 插件在统一主题时都移除了（它们自带一套写死的浅色配色，深色模式下会与令牌打架），代码块现在只用 `--c-surface-2` + 令牌描边着色，靠字体与留白区分。要恢复高亮，需要一套**读 `data-theme` 的自有配色**，不能直接装回 GitHub 主题 | ⛔ |
-| 工具调用卡片 / diff 视图 | 工具调用 ↔ 结果按 `tool_use_id` 配对成一张卡；连续同类合并成「Bash × 6」；DIFF 在工作台「DIFF」页（与基线对比的 unified diff） | ✅ |
+| 工具调用卡片 / diff 视图 | 工具调用 ↔ 结果按 `tool_use_id` 配对成一张卡；连续同类合并成「Bash × 6」；工作台只有文件与终端，不提供 DIFF 页签 | ✅（工具卡）/ ⛔（DIFF） |
 | 底部输入框 + 下方控件行 | 同 §一 | ✅ |
-| 最底部状态栏（时间/字数之类） | `.statusbar`：实时状态点 + 文案 · `#任务id` · `N 条事件` · `N 轮 · 压缩 N` | ✅（内容不同） |
+| 最底部状态栏（时间/字数之类） | `.statusbar`：实时状态点 + 文案 · `对话 #id` · `N 条事件` | ✅（内容不同） |
 
 ## 三、`claude-home-dark.png`（首页 · 深色）
 
@@ -119,19 +120,19 @@
 
 | 类别 | 数量 | 项 |
 |---|---|---|
-| ✅ 采用 | 20 | 纸张画布与单一强调色、浅深两套令牌、侧栏折叠与品牌行、新对话芯片、相对时间、四页签切换、用户/助手消息块、过程行与折叠、Markdown（表格/列表/行内代码/代码块 + 复制）、工具卡配对与合并、DIFF 视图、状态栏、头像与通知、深色"高光边框"、首帧主题应用 … |
+| ✅ 采用 | 20 | 纸张画布与单一强调色、浅深两套令牌、侧栏折叠与品牌行、新对话芯片、相对时间、四页签切换（对话/用量/发现/轨迹）、用户/助手消息块、过程行与折叠、Markdown（表格/列表/行内代码/代码块 + 复制）、工具卡配对与合并、文件树与终端、状态栏、头像与通知、深色"高光边框"、首帧主题应用 … |
 | 🔶 改做 | 12 | 品牌标记换自有、插件入口移到设置、行文案无工具名前缀、首页统计换成用量热力图、占位文案中文化、工具白名单/自动执行强度改为审批规则、模式位置从顶栏移到 composer、顶栏按钮组按 harness 能力重排、状态栏内容改为运行观测、分组标题去掉「工作区」概念（改为「会话」）、composer 目录芯片移除（只留标准模式）… |
 | ⛔ 未采用 | 4 | **侧栏项目目录树**、**首页欢迎屏与六张统计卡片**、**吉祥物形象**、**代码块语法高亮**（连同语言标签） |
 
 ### 四个 ⛔ 项的理由（不是遗漏）
 
-1. **侧栏项目目录树**：参考产品是"一个应用管理多个项目、每项目多个会话"。本项目的运行模型是
-   **一个运行 = 一个任务自有目录**，并且界面**不提供目录选择或改绑入口**——目录归属会引入互斥、
-   重绑与数据库状态一致性问题，收益不抵风险。后端仍保留 `tasks.project_dir` 与
-   `PUT /api/tasks/{id}/project`（供 API/自动化使用），但控制台只读地按任务目录展示文件、DIFF 与终端。
+1. **侧栏项目目录树**：参考产品是"一个应用管理多个项目、每项目多个会话"。本项目的模型是
+   **一条对话 = 一个会话目录**（`<data>/sessions/conv-<id>/`），界面**不提供目录选择或改绑入口**——
+   目录归属会引入互斥、重绑与数据库状态一致性问题，收益不抵风险。任务侧的
+   `tasks.project_dir` 与 `PUT /api/tasks/{id}/project` 已随任务运行时（ADR-0007）删除。
 2. **首页欢迎屏 + 六张统计卡片**：控制台打开即进入会话视图（侧栏列表本身就是"最近在做什么"）。
    额外做一张首页，会让"点进来→再点一次"成为必经路径。真正缺的信息（这些天用了多少）
-   由 `HeatGrid` 用量热力图回答，它按 UTC 日历日聚合全部任务的 token。
+   由 `HeatGrid` 用量热力图回答，它按 UTC 日历日聚合全部对话（及历史任务）的 token。
    两个衍生指标（高峰时段、最常用模型）后端有原始数据但没有对应端点，**因此不做**——
    不画一个没有数据源的卡片。
 3. **吉祥物**：参考项目 LICENSE 声明形象权归 Anthropic。我们用 ARTEX 无穷大标 `web/public/artex-mark.png`。
@@ -163,22 +164,22 @@
 | 我们多出的 | 为什么参考图里没有 | 我们的画面 |
 |---|---|---|
 | 子代理面板（委派注册表、隔离目录、后台徽标、单独停止） | 参考产品没有"子代理派生与审计"这一层暴露给操作者 | [`09`](screenshots/harness/harness-09-subagents.png) |
-| 工作台：项目 / 文件树 / DIFF / 终端（人执行的命令以 `human.sh` 入流） | 参考产品的文件与 diff 在对话流里，没有"人接管执行"的入口 | [`05`](screenshots/harness/harness-05-workbench-files.png) [`06`](screenshots/harness/harness-06-workbench-diff.png) [`07`](screenshots/harness/harness-07-workbench-diff-file.png) [`08`](screenshots/harness/harness-08-workbench-terminal.png) |
-| 浏览器：会话 / F12 console / 截图（一任务一会话） | 参考产品不做浏览器自动化审计 | [`10`](screenshots/harness/harness-10-browser-session.png) [`11`](screenshots/harness/harness-11-browser-f12.png) |
-| 系统：就绪自检 / 能力注册表 / 回放 / 取证完整性 | 参考产品没有"这台机器还缺什么才能跑"的显式自检，也没有回放与取证概念 | [`12`](screenshots/harness/harness-12-system-ready.png) [`13`](screenshots/harness/harness-13-system-capabilities.png) |
+| 工作台：文件树 / 终端（人执行的命令以 `worker=human` 入流） | 参考产品的文件与 diff 在对话流里，没有"人接管执行"的入口；DIFF 页签已随任务运行时移除 | [`05`](screenshots/harness/harness-05-workbench-files.png) [`08`](screenshots/harness/harness-08-workbench-terminal.png) |
+| 浏览器：MCP 状态 / F12 console（工具走 `mcp__browser__*`） | 参考产品不做浏览器自动化审计 | [`10`](screenshots/harness/harness-10-browser-session.png) [`11`](screenshots/harness/harness-11-browser-f12.png) |
+| 系统：就绪自检 / 能力注册表 / 回放 / 流量 / 日志 | 参考产品没有"这台机器还缺什么才能跑"的显式自检，也没有回放与流量留痕概念 | [`12`](screenshots/harness/harness-12-system-ready.png) [`13`](screenshots/harness/harness-13-system-capabilities.png) |
 | 就地审批卡片（事件流内允许/拒绝） | 参考产品的权限模式是全局档位，不是逐次审批 | [`03`](screenshots/harness/harness-03-conversation-light.png) |
-| 轨迹 / 检查点 / 用量 三个页签 | 参考产品的轨迹在顶栏「轨迹」里，没有检查点与上下文预算视图 | [`04`](screenshots/harness/harness-04-usage-light.png) |
+| 轨迹 / 用量 / 发现 三个页签 | 参考产品的轨迹在顶栏「轨迹」里，没有上下文预算与全局发现视图；检查点没有独立页签（随消息回滚） | [`04`](screenshots/harness/harness-04-usage-light.png) |
 
-### 6.1 工作台：文件树 / DIFF / 终端
+### 6.1 工作台：文件树 / 终端
+
+> 早期截图里的「DIFF」页签已随 ADR-0007 移除，当前工作台只有文件与终端。
 
 ![工作台 · 文件树](screenshots/harness/harness-05-workbench-files.png)
 
-![工作台 · DIFF 正文](screenshots/harness/harness-07-workbench-diff-file.png)
-
 ![工作台 · 终端：人执行的命令也进事件流](screenshots/harness/harness-08-workbench-terminal.png)
 
-> 终端那一张里，`human.sh` 那一行就是"人接管执行一步"的留痕：命令与输出都写进 activity，
-> 所以回放与事件流里能区分"agent 做的"和"人做的"。
+> 终端那一张里，`human` 那一行就是"人接管执行一步"的留痕：命令与输出都写进 activity
+> （`worker=human`），所以回放与事件流里能区分"agent 做的"和"人做的"。
 
 ### 6.2 子代理 / 浏览器 / 系统
 

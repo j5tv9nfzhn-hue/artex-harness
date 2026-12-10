@@ -594,6 +594,52 @@ Julie 2026-11-21 18:08 CST 指示：不再重跑整轮真实任务，只确保�
 **遗留**：浏览器 MCP 工具是否响应上下文取消未验证——若某轮次卡在浏览器工具里，`ForceStop` 会在 30 秒后报超时，删除仍会继续（带警告），归档会失败并报出卡住的计数。真机上遇到时再按那条工具链路修。
 
 
+### 3.36 子代理完成通知：运行中即可注入，不再等父轮次结束（2026-12-08，本仓库新增）
+
+**问题**（用户实测）：AI 派发后台子代理后继续自己干活；子代理先完成时，前端既看不到「某子代理已完成」的卡片，运行中的父轮次也拿不到结果——通知只进了 `Server.convNotes` 内存队列，而该队列只在父轮次**整体结束**后由 `runConversationTurn` 的 defer 投递。结果是父轮次白跑完剩余工作，之后才插入子代理结果，浪费时间和上下文。
+
+**修复**：
+- **SDK 注入点**（`third_party/norma/harness/query.go`、`agentcore/agentcore.go`）：新增 `QueryInput.PendingNotes` / `Options.PendingNotes`，在**每个工具轮边界**轮询宿主队列；非空则作为一条 user 消息追加并多跑一轮（复用既有的 `ContinueTaskNotification` 路径），与后台 Bash 任务的 `Tasks.DrainNotifications()` 同一语义。`injectTaskNotifications` 改为同时排空两者，抽出 `appendUserNote`。
+- **宿主接线**（`agent/chat.go`、`server/server.go`）：`ChatAgent.SetPendingNotes` 接收按会话 id 解析的队列；三个 `ChatAgent` 构造点都接上 `s.convPendingNotes`。
+- **队列语义**（`server/conversation_notifications.go`）：新增 `takeConvNotes`（drain-once）与 `convPendingNotes`（映射 `conv-<id>` 并套上「继续推进」前导）；`drainConvNotifications` 改用它，避免轮内注入与轮末投递各取一次。
+- **立即可见**：通知到达时立刻写一条 `kind='user'` 活动（`appendDelegationNotice`，worker=agent key），控制台据 `<task-notification>` 前缀渲染成卡片，不必等父轮次结束。
+- **重启保护**（`server/conversations.go`）：该卡片也是 `kind='user'`，若进程在父轮次写 `result` 前崩溃，`resumeInterruptedConversations` 会把原始 XML 当人话重发；现检测前缀并补回「继续推进」前导。
+
+**验证**：`go build ./...`、`go vet ./agent/... ./server/...` 通过；norma `go build ./...` 通过。新增 `TestPendingNotesInjectedMidTurn`（norma，验证工具轮边界注入并多跑一轮、drain-once）与 `TestTakeConvNotesDrainsOnce` / `TestConvPendingNotesWrapsAndParsesSession` / `TestConvPendingNotesIgnoresNonConversationSessions` / `TestClearConversationNotes`（server，验证队列语义与边界）。既有 `TestTaskNotificationInjected` 与 `agent`/`harness`/`config`/`guard` 单元子集全过。数据库集成与前端未跑（本机沙箱与在跑服务）。
+
+**影响面**：只改通知的**到达时机**，不改子代理定义、工具白名单、审批门或提示词措辞；`Tasks` 的既有后台任务通知行为不变（同一函数内并列处理）。
+
+
+### 3.37 子代理可插队：`subagent.Config` 透传 PendingNotes（2026-12-10，本仓库新增）
+
+**问题**：用户要在子代理运行期间插入新要求（ADR-0013）。工具轮边界注入已存在（3.36），但只接了父对话；`third_party/norma/subagent/subagent.go` 构造 `harness.QueryInput` 时没有把宿主的 `PendingNotes` 传进去，子代理无法被引导。
+
+**改动**：
+
+- `third_party/norma/subagent/subagent.go`：`Config` 新增可选字段 `PendingNotes func() []string`；`run()` 把它写入 `QueryInput.PendingNotes`。队列由宿主按委派 id 持有并 drain-once（`harness/delegation.Registry.InjectNote/DrainNotes`）。
+- **宿主接线**（`agent/conversation_delegation.go`）：前台与后台两条子代理路径都设置该闭包；子代理结束仍未送达的指令转投父对话队列并标注「未送达」，不静默丢弃。
+- **服务端**（`server/harness_delegations.go`、`server/harness_files.go`）：`POST /api/harness/delegations/{id}/{did}/insert`；workers 列表与子代理明细返回 `pending_notes` 计数，面板显示「待送达 N」。
+
+**验证**：norma `TestPendingNotesReachChild`（子代理在自然收尾前收到注入并多跑一轮）与 `go test ./subagent ./harness`；`harness/delegation` 新增 drain-once/终态拒绝测试；`server` 新增插队端点测试；`server`/`agent`/`db` 全量套件在隔离库通过（`-p 1`）。
+
+**影响面**：只增加一个可选字段与一次透传；`PendingNotes` 为 nil 时子代理行为与上游一致。
+
+
+### 3.38 压缩后工作集回填：`compaction.Config.PostCompact`（2026-12-10，本仓库新增）
+
+**问题**：摘要保留决策与结论，不保留文件原文。长任务压缩后模型会忘记刚读过的 `recon/` 报告与当前计划，重复侦察；Claude Code 用 PostCompact 附件回填最近文件/技能，我们的 vendored compactor 已有技能回填与结构化摘要，但没有文件工作集。
+
+**改动**：
+
+- `third_party/norma/compaction/compaction.go`：`Config` 新增可选 `PostCompact func() []llm.Message`；`autoCompact` 在 summary + 技能回填之后、保留尾部之前插入主机消息。nil 时行为与上游完全一致；不改阈值、摘要 prompt、PTL 重试与 3 次失败熔断。
+- **宿主接线**（`agent/chat.go`、`agent/workingset.go`、`agent/runstate.go`）：ChatStream 设置 `PostCompact`，回填当前 TodoWrite 计划 + 最近 Read/Write/Edit 的至多 5 个会话文件（6KB/个、24KB 总量、UTF-8、禁止越出会话目录）。
+- 同时新增运行中活动工具台账（`noteToolActivity`），供「立即打断」判断正在跑的工具是否只读；服务端在存在不可安全取消工具时把 interrupt 降级为 steer（`server/conversations.go`）。
+
+**验证**：`compaction` 新增 `TestAutoCompactInsertsHostWorkingSetAfterSummary`；`agent` 新增 `TestInterruptSafeBlocksOnSideEffectingTools` / `TestWorkingSetReinjectsRecentFilesAndTodos` / `TestWorkingSetEmptyIsNil` / `TestInterruptSafeUnknownToolFailsClosed`；`server` 插队测试覆盖安全打断与降级两条分支。
+
+**影响面**：PostCompact 为 nil 时压缩行为不变；工作集只增加一条有界用户消息，不新增表/端点。
+
+
 ## 4. Go module 路径为什么保持不变
 
 本仓库继续使用 `module github.com/Autumn-27/artex`，不改为新路径。原因：

@@ -150,3 +150,32 @@ func TestNotificationString(t *testing.T) {
 func contains(s, sub string) bool {
 	return len(s) >= len(sub) && (s == sub || len(sub) == 0 || strings.Contains(s, sub))
 }
+
+// User inserts queue per delegation and drain exactly once at a boundary.
+func TestInjectNotesDeliveredAtBoundary(t *testing.T) {
+	r := New(t.TempDir())
+	id := r.Start("recon", "scan hosts", "", "", true, time.Unix(1000, 0))
+	if !r.InjectNote(id, "  改为只测 /login  ") {
+		t.Fatal("running delegation must accept a note")
+	}
+	if got := r.PendingNoteCount(id); got != 1 {
+		t.Fatalf("pending=%d want 1", got)
+	}
+	notes := r.DrainNotes(id)
+	if len(notes) != 1 || notes[0] != "改为只测 /login" {
+		t.Fatalf("drained=%q", notes)
+	}
+	if got := r.DrainNotes(id); got != nil {
+		t.Fatalf("notes must drain once, got %q", got)
+	}
+	if r.InjectNote("missing", "x") {
+		t.Fatal("unknown delegation must reject inserts")
+	}
+	r.Finish(id, StatusDone, "done", "")
+	if r.InjectNote(id, "late") {
+		t.Fatal("a terminal delegation must reject inserts")
+	}
+	if got := r.PendingNoteCount(id); got != 0 {
+		t.Fatalf("finished pending=%d want 0", got)
+	}
+}

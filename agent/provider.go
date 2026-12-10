@@ -223,6 +223,18 @@ func FromEnv() (Config, bool) {
 // 不是连接失败——本地场景应放行，拿占位值发 Authorization（本地服务忽略它）。
 const LocalNoKeySentinel = "artex-local-no-key"
 
+// dockerHostGatewayNames 是「容器看宿主机」的规范名集合：Docker Desktop 内置解析
+// host.docker.internal（Linux Docker 需 compose 的 extra_hosts host-gateway 才有），
+// Podman 用 host.containers.internal，另含两个旧版 Desktop 名与 gateway.docker.internal。
+// 它们都按定义指向运行容器的宿主机，按本地目标对待（见 IsLocalHost）。
+var dockerHostGatewayNames = map[string]bool{
+	"host.docker.internal":         true,
+	"host.containers.internal":     true,
+	"gateway.docker.internal":      true,
+	"docker.for.mac.host.internal": true,
+	"docker.for.win.host.internal": true,
+}
+
 // IsLocalHost 报告主机名是否指向本机/局域网：localhost（含 *.localhost）、
 // 回环或私有 IP、以及无点单标签主机名（只能由本机解析/LAN DNS 解析）。
 // 这类目标绝不该走（全局）代理：代理在远端执行 CONNECT 时连的是它自己眼里的
@@ -233,6 +245,12 @@ func IsLocalHost(host string) bool {
 		return false
 	}
 	if host == "localhost" || strings.HasSuffix(host, ".localhost") {
+		return true
+	}
+	// Docker/Podman 的宿主机网关名：容器内的视角它就是「本机」，只是拼写带点。
+	// 无此豁免时 base_url 填 host.docker.internal 会被当公网域名——裸地址误补
+	// https://（本地网关多是明文 http）、不给免 key、全局代理还会把它往代理上送。
+	if dockerHostGatewayNames[host] {
 		return true
 	}
 	if ip := net.ParseIP(host); ip != nil {
@@ -396,9 +414,14 @@ func (c Config) Provider() string {
 // limiter lives on the single provider instance — so planner + all workers +
 // main agent (which share this provider) are bounded by one shared rate limit.
 func (c Config) NewProvider() (agentsdk.Provider, error) {
-	client, err := quotaAwareHTTPClient(c.Proxy, c.SessionHeaderKey)
+	client, err := quotaAwareHTTPClient(c.Proxy, c.SessionHeaderKey, responseHeaderTimeoutFor(c.BaseURL))
 	if err != nil {
 		return nil, err
+	}
+	// Bound a silent SSE body: ResponseHeaderTimeout stops at the headers, so a
+	// gateway that stops emitting bytes would otherwise hang the turn forever.
+	if d := llmIdleTimeoutFor(c.BaseURL); d > 0 {
+		client.Transport = &idleTimeoutTransport{base: client.Transport, timeout: d}
 	}
 	lc := agentsdk.ProviderConfig{
 		Format:     c.Format,
@@ -544,7 +567,7 @@ func requestBodySnapshot(req *http.Request) string {
 }
 
 const (
-	// responseHeaderTimeout 约束「请求写完 → 收到响应头」的等待时长。
+	// responseHeaderTimeout 约束「请求写完 → 收到响应头」的等待时长（云端端点）。
 	// 见 quotaAwareHTTPClient 里的说明：用 ResponseHeaderTimeout 而不是
 	// http.Client.Timeout，因为该 client 同时承载长连接流式（SSE）调用。
 	responseHeaderTimeout = 60 * time.Second
@@ -555,7 +578,27 @@ const (
 	maxErrorBodyBytes = 64 << 10
 )
 
-func quotaAwareHTTPClient(proxy, sessionHeaderKey string) (*http.Client, error) {
+// responseHeaderTimeoutFor 决定响应头等待上限：云端端点保持 60s（供应商都是立刻回
+// 200 + event-stream，超过即是挂死、值得早失败）；本地端点【不限】（0），等多久由
+// 上层 ctx 兜底（用户停止 / 服务关闭 / 连接测试的自有超时）。
+//
+// 为什么本地必须放开：本地推理网关（Ollama/LMStudio/llama.cpp 类，常跑在 Docker
+// 宿主机上经 host.docker.internal 接入）算力串行——多对话并行时第二个连接在 TCP
+// 层已建立，只是响应头要排队等前一个生成完，这个等待可达数分钟。给它套 60s 上限
+// 会把合法排队误报成「连接失败」（且 norma 的建立期重试次数有限、每次重等同一上限，
+// 仍救不回来）；单对话时响应头立即返回，所以单跑正常、并行必挂。挂死保护对这两个
+// 场景的正解不同：云端靠头超时早失败，本地靠轮次预算与人工停止收口。
+func responseHeaderTimeoutFor(baseURL string) time.Duration {
+	if IsLocalBaseURL(baseURL) {
+		return 0
+	}
+	return responseHeaderTimeout
+}
+
+// headerTimeout 是响应头等待上限（0 = 不设，由上层 ctx 兜底），由调用方按端点
+// 本地性经 responseHeaderTimeoutFor 给出——逻辑不在这里猜，因为同一个工厂也服务
+// 测试里直连的任意端点。
+func quotaAwareHTTPClient(proxy, sessionHeaderKey string, headerTimeout time.Duration) (*http.Client, error) {
 	transport := http.DefaultTransport.(*http.Transport).Clone()
 	// 响应头等待加界。刻意【不】用 http.Client.Timeout：这个 client 同时承载流式
 	// (SSE) 调用（Config.Stream，以及下面交给 norma 的 HTTPClient），Client.Timeout
@@ -563,10 +606,17 @@ func quotaAwareHTTPClient(proxy, sessionHeaderKey string) (*http.Client, error) 
 	// ResponseHeaderTimeout 只约束「请求写完 → 收到响应头」这一段：供应商都是立刻回
 	// 200 + text/event-stream，真正的"思考"延迟发生在响应头之后，故不影响流式。
 	// DefaultTransport 已经限制了建连（30s）与 TLS 握手（10s），唯独把
-	// ResponseHeaderTimeout 留成 0——即"连上了但永不作答"的网关原先没有任何上限。
+	// ResponseHeaderTimeout 留成 0——即"连上了但永不作答"的云端网关原先没有任何上限。
 	// 60s 取得偏宽松：网关排队的合法等待不可忽略（nginx 自己的
-	// proxy_read_timeout 默认也是 60s）。
-	transport.ResponseHeaderTimeout = responseHeaderTimeout
+	// proxy_read_timeout 默认也是 60s）。本地端点传 0（见 responseHeaderTimeoutFor）：
+	// 排队等推理槽位是正常等待不是故障，挂死由轮次预算/停止收口。
+	transport.ResponseHeaderTimeout = headerTimeout
+	// 一个 provider 被同 profile 的全部并行对话共享（server 按 profile 缓存单例），
+	// DefaultTransport 的 per-host 空闲连接上限只有 2：多轮同时收尾时大部分连接被
+	// 关掉，下一轮再同时重拨——对小 backlog 的本地网关（host.docker.internal 背后
+	// 常常就是个单机 dev server）是无谓的连接风暴。放宽空闲保留即可，不限制并发
+	// （MaxConnsPerHost 仍为 0=不限，SSE 长连接本来就要各占一条）。
+	transport.MaxIdleConnsPerHost = 16
 	proxy = strings.TrimSpace(proxy)
 	if proxy == "" {
 		transport.Proxy = nil // 留空=直连,不回退 HTTP_PROXY/HTTPS_PROXY 环境变量

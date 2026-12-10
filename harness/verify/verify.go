@@ -103,6 +103,45 @@ func Check(in Input) Decision {
 		Reasons: append([]string{"人工越过验证门：" + override}, reasons...)}
 }
 
+// EvidenceStatus 报告门（ADR-0009）：一条发现是否被真实利用或独立复测证明。
+//
+// 与 Check 的分工：Check 守的是处置状态迁移（→confirmed 需要全套证据或人工
+// override）；这里守的是【结论资格】——统计、导出与正式报告只把已验证计入
+// 正式结论，待验证只作候选附录。两门共用同一组信号（EvidenceBindings / Retest），
+// 不另立第二套判据，避免口径漂移。
+//
+// 判定信号（历史事实口径）：
+//   - Retest == reproduced：独立复测曾复现该漏洞（不论之后是否 fixed——它确实被利用过）；
+//   - EvidenceBindings > 0：绑有真实流量证据快照（请求/响应可复核）。
+//
+// 任一成立即 verified。source 返回 "traffic" / "retest" / "traffic+retest" / ""，
+// 供界面与报告标注验证来源；人工越过确认门（Check 的 Overridden）的发现证据信号
+// 仍为空——报告面如实标「人工确认」，不冒充证据验证。
+func EvidenceStatus(in Input) (verified bool, source string) {
+	traffic := in.EvidenceBindings > 0
+	retest := in.Retest == RetestReproduced
+	switch {
+	case traffic && retest:
+		return true, "traffic+retest"
+	case retest:
+		return true, "retest"
+	case traffic:
+		return true, "traffic"
+	default:
+		return false, ""
+	}
+}
+
+// ReproducedVerdict 把「存在 reproduced 复测」的布尔信号转回 RetestVerdict，
+// 供只读侧（列表/导出）按 EvidenceStatus 判定时组装 Input；它不携带 fixed/
+// inconclusive 等后续状态——那是确认门（Check，看最新结论）才关心的。
+func ReproducedVerdict(reproduced bool) RetestVerdict {
+	if reproduced {
+		return RetestReproduced
+	}
+	return RetestNone
+}
+
 // RiskScore maps a severity to a CVSS-style numeric band. It is a
 // coarse, documented mapping for report ordering — not a CVSS calculation:
 // the harness does not score vectors, it only orders by declared severity.

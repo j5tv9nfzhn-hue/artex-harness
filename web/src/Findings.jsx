@@ -65,6 +65,13 @@ const STATUS = {
 
 function sevOf(f) { return SEVERITY[f.severity] || { label: f.severity || "—", color: "gray" }; }
 function statusOf(f) { return STATUS[f.status] || { label: f.status || "—", color: "gray" }; }
+
+const VERIFY_SOURCE_LABEL = { traffic: "流量证据", retest: "独立复测复现", "traffic+retest": "流量证据+独立复测复现" };
+function verifyBadge(f) {
+  return f.verified
+    ? <Badge size="1" variant="soft" color="green" title={VERIFY_SOURCE_LABEL[f.verify_source] || "已验证"}>已验证</Badge>
+    : <Badge size="1" variant="soft" color="gray" title="尚无流量绑定/复测复现，不计入正式报告统计">待验证</Badge>;
+}
 function displayName(f) { return f.name || f.vulnclass || `发现 #${f.finding_id || f.id}`; }
 function findingKey(f) { return String(f.finding_id || f.id); }
 
@@ -88,13 +95,14 @@ async function downloadExport(qs, fallbackName) {
   setTimeout(() => URL.revokeObjectURL(a.href), 5000);
 }
 
-export default function Findings({ initialTaskId, onOpenTask, onClose }) {
+export default function Findings({ onClose }) {
   const [stats, setStats] = useState(null);
   const [statsErr, setStatsErr] = useState("");
   const [severity, setSeverity] = useState("");
   const [status, setStatus] = useState("");
+  const [verified, setVerified] = useState(""); // 报告门筛选: "1"=仅已验证 ""=不过滤
   const [vulnclass, setVulnclass] = useState("");
-  const [taskId, setTaskId] = useState(initialTaskId ? String(initialTaskId) : "");
+  const [taskId, setTaskId] = useState("");
   const [q, setQ] = useState("");
   const [sort, setSort] = useState("severity");
   const [page, setPage] = useState(1);
@@ -124,12 +132,13 @@ export default function Findings({ initialTaskId, onOpenTask, onClose }) {
     const qs = new URLSearchParams();
     if (severity) qs.set("severity", severity);
     if (status) qs.set("status", status);
+    if (verified) qs.set("verified", verified);
     if (vulnclass) qs.set("vulnclass", vulnclass);
     if (taskId) qs.set("task_id", taskId);
     if (q.trim()) qs.set("q", q.trim());
     if (sort) qs.set("sort", sort);
     return qs;
-  }, [severity, status, vulnclass, taskId, q, sort]);
+  }, [severity, status, verified, vulnclass, taskId, q, sort]);
 
   const load = useCallback(async (p) => {
     setBusy(true); setErr("");
@@ -215,6 +224,7 @@ export default function Findings({ initialTaskId, onOpenTask, onClose }) {
   const applyFilter = (patch) => {
     if (patch.severity !== undefined) setSeverity(patch.severity);
     if (patch.status !== undefined) setStatus(patch.status);
+    if (patch.verified !== undefined) setVerified(patch.verified);
     if (patch.vulnclass !== undefined) setVulnclass(patch.vulnclass);
     if (patch.taskId !== undefined) setTaskId(patch.taskId);
     // page resets via the load effect (filterParams changes -> load(1)).
@@ -237,14 +247,14 @@ export default function Findings({ initialTaskId, onOpenTask, onClose }) {
       <FindingDetail
         findingId={selectedId}
         onBack={() => { setSelectedId(null); load(page); loadStats(); }}
-        onOpenTask={onOpenTask}
       />
     );
   }
 
   const statCards = [
-    { key: "total", label: "全部", value: stats?.total ?? "—", onClick: () => applyFilter({ severity: "", status: "" }), active: !severity && !status },
+    { key: "total", label: "全部", value: stats?.total ?? "—", onClick: () => applyFilter({ severity: "", status: "", verified: "" }), active: !severity && !status && !verified },
     { key: "pending", label: "待确认", value: stats?.pending ?? "—", onClick: () => applyFilter({ status: "pending", severity: "" }), active: status === "pending" },
+    { key: "verified", label: "已验证", value: stats?.verified ?? "—", onClick: () => applyFilter({ verified: verified === "1" ? "" : "1", severity: "", status: "" }), active: verified === "1" },
     { key: "critical", label: "严重", value: stats?.critical ?? "—", onClick: () => applyFilter({ severity: "critical", status: "" }), active: severity === "critical" },
     { key: "high", label: "高", value: stats?.high ?? "—", onClick: () => applyFilter({ severity: "high", status: "" }), active: severity === "high" },
     { key: "medium", label: "中", value: stats?.medium ?? "—", onClick: () => applyFilter({ severity: "medium", status: "" }), active: severity === "medium" },
@@ -307,8 +317,8 @@ export default function Findings({ initialTaskId, onOpenTask, onClose }) {
                       onChange={(e) => setQ(e.target.value)}
                       onKeyDown={(e) => { if (e.key === "Enter") load(1); }} style={{ width: 170 }} />
           <Button size="1" variant="soft" onClick={() => load(1)} disabled={busy}>筛选</Button>
-          {(severity || status || taskId || vulnclass || q.trim()) ? (
-            <Button size="1" variant="ghost" onClick={() => { setSeverity(""); setStatus(""); setTaskId(""); setVulnclass(""); setQ(""); }}>清除筛选</Button>
+          {(severity || status || verified || taskId || vulnclass || q.trim()) ? (
+            <Button size="1" variant="ghost" onClick={() => { setSeverity(""); setStatus(""); setVerified(""); setTaskId(""); setVulnclass(""); setQ(""); }}>清除筛选</Button>
           ) : null}
         </Flex>
 
@@ -358,6 +368,7 @@ export default function Findings({ initialTaskId, onOpenTask, onClose }) {
                 ) : null}
                 <Badge size="1" variant="soft" color={sev.color}>{sev.label}</Badge>
                 <Badge size="1" variant="soft" color={st.color}>{st.label}</Badge>
+                {verifyBadge(f)}
                 <Text size="2" weight="medium" truncate>{displayName(f)}</Text>
                 <Box style={{ marginLeft: "auto" }} />
                 <Text size="1" color="gray" style={{ whiteSpace: "nowrap" }}>{fmtTime(f.ts)}</Text>
@@ -419,7 +430,7 @@ export default function Findings({ initialTaskId, onOpenTask, onClose }) {
 }
 
 // --- Detail --------------------------------------------------------------
-function FindingDetail({ findingId, onBack, onOpenTask }) {
+function FindingDetail({ findingId, onBack }) {
   const [f, setF] = useState(null);
   const [lineage, setLineage] = useState(null);
   const [retests, setRetests] = useState([]);
@@ -562,16 +573,13 @@ function FindingDetail({ findingId, onBack, onOpenTask }) {
         <Flex align="center" gap="2" wrap="wrap">
           <Badge size="1" variant="soft" color={sev.color}>{sev.label}</Badge>
           <Badge size="1" variant="soft" color={st.color}>{st.label}</Badge>
+                {verifyBadge(f)}
           {isActive ? <Badge size="1" variant="soft" color="blue">复测中</Badge> : null}
           <Text size="3" weight="medium" style={{ minWidth: 0 }}>{displayName(f)}</Text>
         </Flex>
         <Text size="1" color="gray" className="mono">
           {f.vulnclass ? `${f.vulnclass} · ` : ""}发现 #{findingKey(f)}
-          {f.task_id ? (
-            <> · <button type="button" className="linkbtn" onClick={() => onOpenTask?.(f.task_id)}>
-              {taskLabel(f)}
-            </button></>
-          ) : null}
+          {f.task_id ? <> · {taskLabel(f)}</> : null}
           {` · ${fmtTime(f.ts)}`}
         </Text>
         {err ? <Text size="1" color="red">{err}</Text> : null}

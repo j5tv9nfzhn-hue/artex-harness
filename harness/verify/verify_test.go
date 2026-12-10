@@ -93,3 +93,36 @@ func TestAllowTransition(t *testing.T) {
 		t.Fatalf("gated confirm should be allowed")
 	}
 }
+
+// EvidenceStatus is the reporting gate (ADR-0009): historical proof signals
+// only — either bound traffic evidence or a reproduced retest qualifies;
+// repro text, severity validity and human override do not (by design: text is
+// a claim, override is recorded separately by Check's Overridden flag).
+func TestEvidenceStatus(t *testing.T) {
+	cases := []struct {
+		name    string
+		in      Input
+		wantOK  bool
+		wantSrc string
+	}{
+		{"neither signal", Input{}, false, ""},
+		{"repro text alone is a claim, not proof", Input{HasRepro: true, Severity: "high"}, false, ""},
+		{"traffic binding only", Input{EvidenceBindings: 2}, true, "traffic"},
+		{"retest reproduced only", Input{Retest: RetestReproduced}, true, "retest"},
+		{"both signals", Input{EvidenceBindings: 1, Retest: RetestReproduced}, true, "traffic+retest"},
+		{"retest fixed is not a proof of exploitation now", Input{Retest: RetestFixed}, false, ""},
+		{"retest inconclusive proves nothing", Input{Retest: RetestInconclusive}, false, ""},
+		{"human override does not fabricate evidence status", Input{HumanOverride: "人工判定", Severity: "high", HasRepro: true, EvidenceBindings: 1}, true, "traffic"},
+	}
+	for _, tc := range cases {
+		t.Run(tc.name, func(t *testing.T) {
+			ok, src := EvidenceStatus(tc.in)
+			if ok != tc.wantOK || src != tc.wantSrc {
+				t.Fatalf("EvidenceStatus(%+v) = (%v, %q), want (%v, %q)", tc.in, ok, src, tc.wantOK, tc.wantSrc)
+			}
+		})
+	}
+	if ReproducedVerdict(true) != RetestReproduced || ReproducedVerdict(false) != RetestNone {
+		t.Fatalf("ReproducedVerdict mapping wrong")
+	}
+}

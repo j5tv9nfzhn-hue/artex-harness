@@ -55,7 +55,7 @@ func TestChatStreamOpeningGateControlsAgentTool(t *testing.T) {
 
 	run := func(ctx context.Context) []string {
 		prov.toolNames = nil
-		_, err := ca.ChatStream(ctx, "pentest", "conv-opening-test", "hello", 1, 0, false, emit, nil)
+		_, err := ca.ChatStream(ctx, "pentest", "conv-opening-test", "hello", 1, false, emit, nil)
 		if err != nil {
 			t.Fatalf("ChatStream: %v", err)
 		}

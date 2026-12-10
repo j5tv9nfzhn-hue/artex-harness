@@ -11,13 +11,8 @@ import { TrafficPanel } from "./Stage2.jsx";
  *
  *   GET /api/harness/ready                  pg / llm / skills / browser_mcp 四项，各带 hint
  *   GET /api/harness/capabilities           surface/name/enabled/exec/concurrency_safe/deferred
- *   GET /api/harness/evidence-integrity?task=  有取证绑定 / 无绑定 的发现清单（仅报告）
  *
- * 阶段二（S6-P1）又加了三个面，渲染在 web/src/Stage2.jsx：
- *   审计链  GET /api/harness/audit-chain?task=   哈希链验证 + 条目
- *   流量    GET /api/traffic + POST /api/traffic/replay  F12 表 + 重放
- *   报告    GET /api/report/pentest?task=       专业报告 Markdown + 下载
- * 管理面恢复（S6-RESTORE）又加了日志面：
+ * 流量面渲染在 web/src/Stage2.jsx（GET /api/traffic），日志面：
  *   日志    GET /api/logs?limit=500            最近的后端日志（newest-last）
  *           GET /api/logs/history?before=<db_id> 更早的已落库日志（newest-first）
  *           GET /api/stats                     引擎状态 / 流量条数 / 资产数
@@ -48,15 +43,13 @@ const READY_ORDER = [
   ["browser_mcp", "浏览器 MCP"],
 ];
 
-export default function System({ taskId, onClose }) {
+export default function System({ convId, onClose }) {
   const [tab, setTab] = useState("ready");
   const [ready, setReady] = useState(null);
   const [caps, setCaps] = useState(null);
-  const [ev, setEv] = useState(null);
   const [err, setErr] = useState("");
-  const [evErr, setEvErr] = useState("");
   const [busy, setBusy] = useState(false);
-  // 回放面：/api/harness/replay 是只读投影（与 harness-gate 同源），
+  // 回放面：/api/conversations/{id}/replay 是只读投影（与 harness-gate 同源），
   // 控制台此前没有渲染入口。这里给出指纹 + 拒绝事件 + markdown 原文。
   const [replay, setReplay] = useState(null);
   const [replayErr, setReplayErr] = useState("");
@@ -80,14 +73,14 @@ export default function System({ taskId, onClose }) {
   useEffect(() => { load(); }, [load]);
 
   const loadReplay = useCallback(async () => {
-    if (!taskId) return;
+    if (!convId) return;
     setReplayBusy(true); setReplayErr("");
     try {
-      const d = await api(`/api/conversations/${encodeURIComponent(taskId)}/replay`);
+      const d = await api(`/api/conversations/${encodeURIComponent(convId)}/replay`);
       setReplay(d);
     } catch (e) { setReplayErr(e.message); }
     finally { setReplayBusy(false); }
-  }, [taskId]);
+  }, [convId]);
 
   useEffect(() => {
     if (tab !== "replay") return;
@@ -98,7 +91,7 @@ export default function System({ taskId, onClose }) {
   // 日志面：/api/logs 是内存环的最近行（newest-last），/api/logs/history 是
   // 已落库的更早行（newest-first）。界面统一按 newest-first 展示：初载把
   // logs 倒序，翻更早时把 history 的一批直接拼在前面（那批整体更早）。
-  // stats 只读全局字段（不带 ?task= 时不绑定任务）。
+  // stats 只读全局字段，不按对话过滤。
   const [sysLogs, setSysLogs] = useState(null); // LogLine[]，newest-first
   const [logsErr, setLogsErr] = useState("");
   const [logsBusy, setLogsBusy] = useState(false);
@@ -211,7 +204,7 @@ export default function System({ taskId, onClose }) {
             </Text>
             {ready?.workspace ? (
               <Text size="1" color="gray" className="mono" style={{ display: "block", marginTop: 6 }}>
-                任务目录：{ready.workspace}
+                会话目录：{ready.workspace}
               </Text>
             ) : null}
           </Box>
@@ -260,8 +253,8 @@ export default function System({ taskId, onClose }) {
       {tab === "replay" ? (
         <ScrollArea style={{ flex: 1, minHeight: 0 }}>
           <Box px="3" py="2">
-            {!taskId ? (
-              <Text size="1" color="gray">先选择一个运行（任务）——回放是按任务重建的历史。</Text>
+            {!convId ? (
+              <Text size="1" color="gray">先选择一个对话——回放是按对话重建的历史。</Text>
             ) : null}
             {replayErr ? (
               <Text size="1" color="red">{replayErr} <Button size="1" variant="soft" onClick={loadReplay}>重试</Button></Text>
@@ -337,12 +330,12 @@ export default function System({ taskId, onClose }) {
                 ) : null}
               </>
             ) : null}
-            {!replay && !replayErr && taskId ? (
+            {!replay && !replayErr && convId ? (
               <Text size="1" color="gray">读取中…</Text>
             ) : null}
             <Text size="1" color="gray" style={{ display: "block", marginTop: 8, lineHeight: 1.7 }}>
-              回放是只读投影：它不触碰探索状态，所以对正在跑的任务做回放也不会扰动它。
-              非终态任务也可以回放；上面那一行「拒绝事件」与 harness-gate 用的是同一份数据。
+              回放是只读投影：它不触碰运行状态，所以对正在跑的对话做回放也不会扰动它。
+              进行中的对话也可以回放；上面那一行「拒绝事件」与 harness-gate 用的是同一份数据。
             </Text>
           </Box>
         </ScrollArea>
@@ -396,7 +389,7 @@ export default function System({ taskId, onClose }) {
         </ScrollArea>
       ) : null}
 
-      {tab === "traffic" ? <TrafficPanel taskId={taskId} /> : null}
+      {tab === "traffic" ? <TrafficPanel /> : null}
     </div>
   );
 }

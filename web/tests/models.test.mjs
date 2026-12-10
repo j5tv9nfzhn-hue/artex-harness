@@ -1,6 +1,6 @@
 import assert from "node:assert/strict";
 import test from "node:test";
-import { conversationProfileId, defaultProfileId, effortValidForProfile, firstNewDefaultId, profileList, reasoningOptionsForProfile, taskModelChange, taskProfileId } from "../src/lib/models.js";
+import { conversationProfileId, defaultProfileId, effortValidForProfile, firstNewDefaultId, normalizeMaxTokens, profileList, reasoningOptionsForProfile, taskModelChange, taskProfileId } from "../src/lib/models.js";
 
 const profiles = [{ id: "1", is_default: true }, { id: "2" }, { id: 3 }];
 
@@ -68,4 +68,15 @@ test("reasoning options follow the selected model's catalog, never a hardcoded l
   assert.equal(effortValidForProfile("high", { reasoning_efforts: ["low"] }), false);
   assert.equal(effortValidForProfile("low", { reasoning_efforts: ["low"] }), true);
   assert.equal(effortValidForProfile("", { reasoning_efforts: ["low"] }), true);
+});
+
+test("max output tokens: blank means no forced cap, negatives clamp, fractions truncate", () => {
+  // 空/非法输入 = 不限制（0）：请求不携带上限参数，由供应商默认值决定。
+  for (const blank of ["", "  ", null, undefined, "abc", NaN, Infinity]) assert.equal(normalizeMaxTokens(blank), 0);
+  assert.equal(normalizeMaxTokens("8192"), 8192);
+  assert.equal(normalizeMaxTokens(8192), 8192);
+  assert.equal(normalizeMaxTokens("2048.9"), 2048);
+  assert.equal(normalizeMaxTokens(-5), 0);
+  assert.equal(normalizeMaxTokens("-2048"), 0);
+  assert.equal(normalizeMaxTokens(0), 0);
 });

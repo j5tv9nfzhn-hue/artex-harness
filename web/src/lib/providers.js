@@ -7,22 +7,25 @@ export function providerLabel(profile) {
   return formatLabel(profile?.format);
 }
 
+/** Providers own their label now; profiles only carry a copy for model pickers. */
+export function providerDisplayName(provider) {
+  const custom = provider?.name?.trim();
+  if (custom) return custom;
+  try { if (provider?.base_url) return new URL(provider.base_url).host; } catch { /* Protocol fallback for legacy addresses. */ }
+  return formatLabel(provider?.format);
+}
+
 export function modelLabel(profile) {
   if (!profile) return "未配置模型";
   return `${providerLabel(profile)} · ${profile.name || profile.model}`;
 }
 
-/** A display name is distinct from the protocol and each model's own name. */
-export function groupProviders(profiles) {
-  const groups = new Map();
-  for (const profile of profiles) {
-    const provider_name = profile.provider_name?.trim() || "";
-    const key = JSON.stringify([provider_name, profile.format || "openai", profile.base_url || "", profile.proxy || ""]);
-    if (!groups.has(key)) groups.set(key, { key, id: profile.id, provider_name, format: profile.format,
-      base_url: profile.base_url, proxy: profile.proxy, api_key_hint: profile.api_key_hint, models: [] });
-    const group = groups.get(key);
-    if (profile.api_key_hint) group.api_key_hint = profile.api_key_hint;
-    group.models.push(profile);
-  }
-  return [...groups.values()];
+/** Settings uses the provider list (empty providers included); never regroup by
+ *  connection tuple client-side — that grouping was a display-only stand-in for
+ *  the persisted container and made a deleted last model look like a deleted
+ *  provider. */
+export function providerList(data) {
+  const list = Array.isArray(data) ? data : data?.providers;
+  if (!Array.isArray(list)) throw new Error("供应商列表格式无效，请重试");
+  return list;
 }

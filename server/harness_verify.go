@@ -34,6 +34,16 @@ func firstNonEmpty(vals ...string) string {
 	return ""
 }
 
+// findingEvidenceStatus 把一条发现的证据信号折算成报告门状态（ADR-0009）。
+// 规则唯一定义在 harness/verify.EvidenceStatus；这里只负责组装信号：流量绑定数
+// 与「存在 reproduced 复测」布尔（列表查询已算好，避免逐条查复测表）。
+func findingEvidenceStatus(bindings int, reproduced bool) (bool, string) {
+	return verify.EvidenceStatus(verify.Input{
+		EvidenceBindings: bindings,
+		Retest:           verify.ReproducedVerdict(reproduced),
+	})
+}
+
 // findingVerifyGate builds the gate input for one finding from the
 // database: traffic bindings count (GetFinding.TrafficCount), repro text
 // (report or evidence), and the latest retest verdict.

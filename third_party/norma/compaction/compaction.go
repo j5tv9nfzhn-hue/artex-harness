@@ -50,6 +50,13 @@ type Config struct {
 	// "a compaction happened" is observed rather than inferred from token deltas —
 	// the two are not the same thing when a new turn also resets the count.
 	OnCompact func(kind string, preTokens int)
+	// PostCompact, when set, is called after a compaction that actually changed
+	// history and returns extra messages inserted AFTER the summary (and any
+	// re-injected skills) but BEFORE the preserved recent tail. Hosts use it to
+	// re-surface a working set whose verbatim contents the prose summary cannot
+	// preserve (current todo plan, recently read/written files). Messages must be
+	// self-contained text/user messages with no tool_use/tool_result blocks.
+	PostCompact func() []llm.Message
 	// AutoRatio / MicroRatio express the two gates as fractions of the EFFECTIVE
 	// window instead of "window minus a fixed buffer".
 	//
@@ -415,6 +422,14 @@ func (c *Compactor) autoCompact(ctx context.Context, msgs []llm.Message, preTok 
 	// (post-boundary → sent to the model). Retained history keeps the originals; we
 	// only re-surface skills that fell behind the new boundary.
 	reinjected := reinjectSkills(msgs, tailStart)
+	// Host working-set reinjection: the summary preserves decisions, not the
+	// verbatim contents of files the model is actively using. Optional, bounded
+	// by the host, and inserted before the tail so the API view starts with
+	// summary → skills → working set → recent history.
+	var extra []llm.Message
+	if c.cfg.PostCompact != nil {
+		extra = c.cfg.PostCompact()
+	}
 	boundary := llm.BoundaryMessage(llm.BoundaryMeta{
 		Trigger:            trigger,
 		PreTokens:          preTok,
@@ -425,11 +440,13 @@ func (c *Compactor) autoCompact(ctx context.Context, msgs []llm.Message, preTok 
 		llm.TextBlock(compactContinuationPreamble + summary),
 	}}
 	// Retain everything before tailStart (non-destructive); insert the new
-	// boundary + summary (+ re-injected skills) just before the preserved recent tail.
-	out := make([]llm.Message, 0, len(msgs)+2+len(reinjected))
+	// boundary + summary (+ re-injected skills / host working set) just before
+	// the preserved recent tail.
+	out := make([]llm.Message, 0, len(msgs)+2+len(reinjected)+len(extra))
 	out = append(out, msgs[:tailStart]...)
 	out = append(out, boundary, summaryMsg)
 	out = append(out, reinjected...)
+	out = append(out, extra...)
 	out = append(out, msgs[tailStart:]...)
 	return out, true
 }

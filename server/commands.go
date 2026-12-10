@@ -145,17 +145,6 @@ func (s *Server) pgUsageStats(w http.ResponseWriter, r *http.Request) {
 	writeJSON(w, 200, map[string]any{"by_profile": byProfile, "daily": daily})
 }
 
-// pgLLMTasks returns distinct recorded tasks with counts, for the page's task
-// picker (pick a task → filter the list, then delete its conversations).
-func (s *Server) pgLLMTasks(w http.ResponseWriter, r *http.Request) {
-	tasks, err := s.m.PG().LLMTasks()
-	if err != nil {
-		writeErr(w, 500, err.Error())
-		return
-	}
-	writeJSON(w, 200, map[string]any{"tasks": tasks})
-}
-
 // pgDeleteLLMRecords removes all LLM records for one exact task_id (the same
 // match the task picker uses). Empty task → 400. Returns rows deleted.
 func (s *Server) pgDeleteLLMRecords(w http.ResponseWriter, r *http.Request) {

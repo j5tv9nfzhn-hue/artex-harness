@@ -18,6 +18,7 @@ import (
 	"fmt"
 	"io"
 	"io/fs"
+	"log"
 	"net/http"
 	"os"
 	"os/exec"
@@ -239,6 +240,24 @@ func (s *Server) trashRestore(w http.ResponseWriter, r *http.Request) {
 		writeErr(w, http.StatusBadRequest, err.Error())
 		return
 	}
+	// Restoring a traffic entry writes back under <data>/traffic; release the
+	// recorder's handles first, exactly like delete/trash/move.
+	refs := make([]storageItemRef, 0, len(req.IDs))
+	for _, id := range req.IDs {
+		parts := strings.SplitN(id, "-", 3)
+		if len(parts) != 3 {
+			continue
+		}
+		if _, cerr := strconv.ParseInt(parts[0], 10, 64); cerr != nil {
+			continue
+		}
+		refs = append(refs, storageItemRef{Category: parts[1], Name: parts[2]})
+	}
+	resume, perr := s.pauseTrafficForStorage(refs)
+	if perr != nil {
+		writeErr(w, http.StatusInternalServerError, "暂停流量记录失败："+perr.Error())
+		return
+	}
 	restored, failed := 0, []string{}
 	for _, id := range req.IDs {
 		if strings.ContainsAny(id, `/\`) || id == "" || strings.HasPrefix(id, ".") {
@@ -286,7 +305,11 @@ func (s *Server) trashRestore(w http.ResponseWriter, r *http.Request) {
 		}
 		restored++
 	}
-	writeJSON(w, http.StatusOK, map[string]any{"restored": restored, "failed": failed})
+	resp := map[string]any{"restored": restored, "failed": failed}
+	if warning := resumeTraffic(resume); warning != "" {
+		resp["warning"] = warning
+	}
+	writeJSON(w, http.StatusOK, resp)
 }
 
 func (s *Server) trashEmpty(w http.ResponseWriter, r *http.Request) {
@@ -341,11 +364,45 @@ func decodeStorageRefs(r *http.Request) ([]storageItemRef, string, error) {
 	return req.Items, strings.TrimSpace(req.Target), nil
 }
 
+// pauseTrafficForStorage releases the embedded recorder's proxy + SQLite handles
+// before a filesystem operation under <data>/traffic. Windows keeps the index
+// (WAL) open, so without this pause RemoveAll/Rename report "failed" even though
+// the operator explicitly chose to delete storage. Returns a resume func; nil
+// when no traffic entry is involved. Callers must resume before writing the
+// response so a restart failure is visible.
+func (s *Server) pauseTrafficForStorage(refs []storageItemRef) (func() error, error) {
+	if s.m == nil {
+		return nil, nil
+	}
+	for _, ref := range refs {
+		if ref.Category == "traffic" {
+			return s.m.PauseTraffic()
+		}
+	}
+	return nil, nil
+}
+
+func resumeTraffic(resume func() error) string {
+	if resume == nil {
+		return ""
+	}
+	if err := resume(); err != nil {
+		log.Printf("[storage] 流量记录器恢复失败: %v", err)
+		return "流量记录器恢复失败：" + err.Error()
+	}
+	return ""
+}
+
 // storageTrash serves POST /api/storage/trash (move to <data>/trash).
 func (s *Server) storageTrash(w http.ResponseWriter, r *http.Request) {
 	refs, _, err := decodeStorageRefs(r)
 	if err != nil {
 		writeErr(w, http.StatusBadRequest, err.Error())
+		return
+	}
+	resume, perr := s.pauseTrafficForStorage(refs)
+	if perr != nil {
+		writeErr(w, http.StatusInternalServerError, "暂停流量记录失败："+perr.Error())
 		return
 	}
 	moved, failed := 0, []string{}
@@ -367,7 +424,11 @@ func (s *Server) storageTrash(w http.ResponseWriter, r *http.Request) {
 		}
 		moved++
 	}
-	writeJSON(w, http.StatusOK, map[string]any{"trashed": moved, "failed": failed})
+	resp := map[string]any{"trashed": moved, "failed": failed}
+	if warning := resumeTraffic(resume); warning != "" {
+		resp["warning"] = warning
+	}
+	writeJSON(w, http.StatusOK, resp)
 }
 
 // storageDelete serves POST /api/storage/delete (permanent).
@@ -375,6 +436,11 @@ func (s *Server) storageDelete(w http.ResponseWriter, r *http.Request) {
 	refs, _, err := decodeStorageRefs(r)
 	if err != nil {
 		writeErr(w, http.StatusBadRequest, err.Error())
+		return
+	}
+	resume, perr := s.pauseTrafficForStorage(refs)
+	if perr != nil {
+		writeErr(w, http.StatusInternalServerError, "暂停流量记录失败："+perr.Error())
 		return
 	}
 	removed, failed := 0, []string{}
@@ -390,7 +456,11 @@ func (s *Server) storageDelete(w http.ResponseWriter, r *http.Request) {
 		}
 		removed++
 	}
-	writeJSON(w, http.StatusOK, map[string]any{"deleted": removed, "failed": failed})
+	resp := map[string]any{"deleted": removed, "failed": failed}
+	if warning := resumeTraffic(resume); warning != "" {
+		resp["warning"] = warning
+	}
+	writeJSON(w, http.StatusOK, resp)
 }
 
 func validateCopyTarget(target string) error {
@@ -467,6 +537,11 @@ func (s *Server) storageCopy(w http.ResponseWriter, r *http.Request) {
 		writeErr(w, http.StatusBadRequest, err.Error())
 		return
 	}
+	resume, perr := s.pauseTrafficForStorage(refs)
+	if perr != nil {
+		writeErr(w, http.StatusInternalServerError, "暂停流量记录失败："+perr.Error())
+		return
+	}
 	copied, failed := 0, []string{}
 	for _, ref := range refs {
 		abs, rerr := s.resolveChecked(ref)
@@ -485,7 +560,11 @@ func (s *Server) storageCopy(w http.ResponseWriter, r *http.Request) {
 		}
 		copied++
 	}
-	writeJSON(w, http.StatusOK, map[string]any{"copied": copied, "failed": failed})
+	resp := map[string]any{"copied": copied, "failed": failed}
+	if warning := resumeTraffic(resume); warning != "" {
+		resp["warning"] = warning
+	}
+	writeJSON(w, http.StatusOK, resp)
 }
 
 // storageMove serves POST /api/storage/move {items, target}.
@@ -497,6 +576,11 @@ func (s *Server) storageMove(w http.ResponseWriter, r *http.Request) {
 	}
 	if err := validateCopyTarget(target); err != nil {
 		writeErr(w, http.StatusBadRequest, err.Error())
+		return
+	}
+	resume, perr := s.pauseTrafficForStorage(refs)
+	if perr != nil {
+		writeErr(w, http.StatusInternalServerError, "暂停流量记录失败："+perr.Error())
 		return
 	}
 	moved, failed := 0, []string{}
@@ -524,7 +608,11 @@ func (s *Server) storageMove(w http.ResponseWriter, r *http.Request) {
 		}
 		moved++
 	}
-	writeJSON(w, http.StatusOK, map[string]any{"moved": moved, "failed": failed})
+	resp := map[string]any{"moved": moved, "failed": failed}
+	if warning := resumeTraffic(resume); warning != "" {
+		resp["warning"] = warning
+	}
+	writeJSON(w, http.StatusOK, resp)
 }
 
 // storagePickDir opens the native Windows folder picker so the operator can

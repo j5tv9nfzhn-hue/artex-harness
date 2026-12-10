@@ -5,7 +5,7 @@ import { ArrowLeft, ChevronRight, Clock, Coins, Copy, Search, Wrench, X } from "
 import { toast } from "./toast.jsx";
 import { authedFetch, errorText } from "./lib/auth.js";
 
-/* 轨迹视图（Sprint 2）：把 /api/harness/trajectory 的按轮次行模型渲染成流水表。
+/* 轨迹视图：把 /api/conversations/{id}/trajectory 的按轮次行模型渲染成流水表。
  * 与对话流分开：对话回答"说了什么"，轨迹回答"按什么顺序发生了什么、花了多少"。
  * 数据来自 replay 历史的只读投影，与 harness-gate 同源，不会和判定口径分叉。 */
 
@@ -22,7 +22,7 @@ const kindLabel = (k) => ({
   system: "系统", user: "用户", context: "上下文", assistant: "助手", tool: "工具",
 }[k] || k);
 
-export default function Trajectory({ taskId, convId, onClose, onLocate }) {
+export default function Trajectory({ convId, onClose, onLocate }) {
   const [data, setData] = useState(null);
   const [err, setErr] = useState("");
   const [agent, setAgent] = useState("");
@@ -34,18 +34,15 @@ export default function Trajectory({ taskId, convId, onClose, onLocate }) {
   const scroller = useRef(null);
 
   const load = useCallback(async () => {
-    if (!taskId && !convId) { setData(null); return; }
+    if (!convId) { setData(null); return; }
     setLoading(true); setErr("");
     try {
-      // Conversations share the same trajectory surface, keyed by conversation.
-      const u = convId
-        ? `/api/conversations/${encodeURIComponent(convId)}/trajectory`
-        : `/api/harness/trajectory?task=${encodeURIComponent(taskId)}${agent ? "&agent=" + encodeURIComponent(agent) : ""}`;
+      const u = `/api/conversations/${encodeURIComponent(convId)}/trajectory${agent ? "?agent=" + encodeURIComponent(agent) : ""}`;
       const d = await api(u);
       setData(d);
     } catch (e) { setErr(e.message); setData(null); }
     finally { setLoading(false); }
-  }, [taskId, convId, agent]);
+  }, [convId, agent]);
   useEffect(() => { load(); }, [load]);
 
   const turns = data?.view?.turns || [];

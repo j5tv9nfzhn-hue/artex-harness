@@ -245,46 +245,6 @@ func (s *Server) interceptGetOne(w http.ResponseWriter, r *http.Request) {
 	writeJSON(w, 200, p)
 }
 
-func (s *Server) interceptListTaskItems(w http.ResponseWriter, r *http.Request) {
-	pg := s.pg(w)
-	if pg == nil {
-		return
-	}
-	taskID := r.PathValue("taskID")
-	if taskID == "" {
-		writeErr(w, 400, "bad task id")
-		return
-	}
-	q := r.URL.Query()
-	filter, err := interceptFilterParams(q)
-	if err != nil {
-		writeErr(w, 400, err.Error())
-		return
-	}
-	if q.Get("page") == "" && q.Get("size") == "" && filter == (db.InterceptApprovalFilter{}) {
-		items, err := pg.ListTaskIntercepts(taskID)
-		if err != nil {
-			writeErr(w, 500, err.Error())
-			return
-		}
-		if items == nil {
-			items = []db.InterceptApprovalRow{}
-		}
-		writeJSON(w, 200, map[string]any{"items": items, "total": len(items)})
-		return
-	}
-	page, size := interceptPageParams(q)
-	items, total, err := pg.ListTaskInterceptsPage(taskID, page, size, filter)
-	if err != nil {
-		writeErr(w, 500, err.Error())
-		return
-	}
-	if items == nil {
-		items = []db.InterceptApprovalRow{}
-	}
-	writeJSON(w, 200, map[string]any{"items": items, "total": total, "page": page, "page_size": size})
-}
-
 func (s *Server) interceptHistory(w http.ResponseWriter, r *http.Request) {
 	pg := s.pg(w)
 	if pg == nil {

@@ -1,5 +1,11 @@
 # 09 · 长会话预算、浏览器会话管理器、截图管线、项目目录
 
+> **历史记录（2026-11-15）**：文中的 `HARNESS_RUN_BUDGET`、`harness/browser.Manager`、
+> `/api/harness/shot`、`tasks.project_dir` 与 `projectGuard` 均已在 ADR-0007 随任务运行时删除。
+> 当前主对话与子代理**均不设墙钟预算**（ADR-0014 移除；`agents.run_seconds` 仅为休眠列），
+> 浏览器工具走 MCP 工具面，工作目录固定为 `<data>/sessions/conv-<id>/`。行为以
+> [15-FEATURES.md](15-FEATURES.md) 为准。
+
 日期：2026-11-15　基线：`8cfd7cf`
 
 ## 一、长会话健壮性（已实现）

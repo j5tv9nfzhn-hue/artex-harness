@@ -8,14 +8,13 @@ import (
 	"github.com/Autumn-27/artex/db"
 )
 
-// 重试策略的服务端解析，见 docs/LLM重试设计.md。五层里：
+// 重试策略的服务端解析，见 docs/LLM重试设计.md：
 //   - 建连 / 空响应 / 同 provider 安全窗口 是「跟着端点走」的，每个 LLM 配置可以覆盖
 //     全局默认（profile 的某项留空就继承全局，全局也没配就用内置默认）；
-//   - 熔断 / 意图重跑 是进程级的，只有全局一份。
+//   - 意图重跑是进程级的，只有全局一份。
 //
 // 全局策略读一次 DB 一行 settings，调用点都在低频路径（构建 provider、work 收尾、
-// 保存配置），不值得再加一层缓存；熔断参数是例外——它在失败路径上每次都要读，所以
-// 由 applyRetryPolicy 推给 Registry 保存。
+// 保存配置），不值得再加一层缓存。路由轮询的熔断层已随 ADR-0015 移除。
 
 // retryPolicy reads the global policy; a nil DB yields the zero policy (all
 // layers on their built-in defaults).
@@ -50,18 +49,7 @@ func (s *Server) applyProfileRetry(cfg *agent.Config, p *db.LLMProfile) {
 	cfg.Retry = resolveRetry(p.Retry, s.retryPolicy())
 }
 
-// 熔断(轮询冷却)的默认值,与 llmpool 内置的一致 —— 这里只在「用户配了值」时才覆盖。
 // 意图重跑的默认值见 engine.go 的 modelErrorRetries / modelErrorRetryBackoff。
-
-// applyRetryPolicy pushes the process-wide layers of the policy into the objects
-// that consume them on a hot path: the circuit-breaker registry. Called at
-// startup and whenever the policy is saved.
-func (s *Server) applyRetryPolicy() {
-	pol := s.retryPolicy()
-	if s.llmHealth != nil {
-		s.llmHealth.SetPolicy(pol.Breaker.Attempts, pol.Breaker.Interval())
-	}
-}
 
 // ── same-provider stream retry policy ─────────────────────────────────────
 // (Relocated from the deleted task runtime in ADR-0007; still the SSOT for
@@ -95,7 +83,7 @@ func isQuotaExhaustedError(err error) bool {
 
 // isRetryableStreamError 判断「提交前的流失败」是否值得在同一 provider 上重放。
 // 瞬时的传输中断 / 供应商过载 / 限流会自行恢复,可安全重试;而以下三类不重试:
-// 额度耗尽(交给故障转移)、上下文过长(重放没用)、4xx 确定性拒绝。
+// 额度耗尽(重放没用，直接报给用户)、上下文过长(重放没用)、4xx 确定性拒绝。
 func isRetryableStreamError(err error) bool {
 	if err == nil {
 		return false
