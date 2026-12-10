@@ -13,6 +13,26 @@ import (
 // 设置 → 供应商与模型：一次保存必须把模型运行参数完整持久化，并能从列表 DTO
 // 原样回读。这条测试盯住 UI ↔ saveProfileRequest ↔ db 列这段契约——漏接一个
 // 字段时，界面保存后重新打开会悄悄回落成默认值（用户看到的是「设置没生效」）。
+// testID accepts both JSON number and string ids: provider saves return the id
+// as a string (i64s, same as the DTOs) while profile saves return a number.
+// The settings UI round-trips either form, so the test must not assume one.
+func testID(t *testing.T, v any) int64 {
+	t.Helper()
+	switch n := v.(type) {
+	case float64:
+		return int64(n)
+	case string:
+		id, err := strconv.ParseInt(n, 10, 64)
+		if err != nil {
+			t.Fatalf("invalid id %q: %v", n, err)
+		}
+		return id
+	default:
+		t.Fatalf("unexpected id type %T (%v)", v, v)
+		return 0
+	}
+}
+
 func TestProfileParamsPersistThroughAPI(t *testing.T) {
 	m, err := NewManager(t.TempDir(), "")
 	if err != nil {
@@ -70,7 +90,7 @@ func TestProfileParamsPersistThroughAPI(t *testing.T) {
 	if code != 200 {
 		t.Fatalf("provider save=%d %v", code, out)
 	}
-	providerID := int64(out["id"].(float64))
+	providerID := testID(t, out["id"])
 	t.Cleanup(func() {
 		m.pg.Exec(`DELETE FROM llm_profiles WHERE provider_id=$1`, providerID)
 		m.pg.Exec(`DELETE FROM llm_providers WHERE id=$1`, providerID)
@@ -87,7 +107,7 @@ func TestProfileParamsPersistThroughAPI(t *testing.T) {
 	if code != 200 {
 		t.Fatalf("save=%d %v", code, out)
 	}
-	id := int64(out["id"].(float64))
+	id := testID(t, out["id"])
 	key := strconv.FormatInt(id, 10)
 
 	p, ok := load()[key]
