@@ -206,6 +206,15 @@ func (p *boundProvider) Stream(ctx context.Context, req agentsdk.CompletionReque
 				}
 			}
 			if !yield(ev, err) {
+				// The consumer stopped early (for example the UI stopped the
+				// turn). Publish the pre-stream request as the terminal
+				// checkpoint, but never append the accumulator's partial
+				// assistant message: a cancelled stream is not a completed
+				// reply. Keeping the second snapshot preserves the version
+				// cadence expected by side-question capture.
+				if ctx.Err() == nil {
+					c.save(req, p.model)
+				}
 				return
 			}
 		}
