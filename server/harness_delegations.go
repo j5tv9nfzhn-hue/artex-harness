@@ -58,7 +58,7 @@ func (s *Server) cancelConversationDelegations(convID int64) {
 		if rec.Status != delegation.StatusRunning {
 			continue
 		}
-		if reg.Kill(rec.ID) {
+		if reg.KillSilent(rec.ID) {
 			killed++
 		}
 	}

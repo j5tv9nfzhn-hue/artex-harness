@@ -71,6 +71,10 @@ const (
 	// running subagents (delegations). 0/unset = unlimited. Read by the Agent
 	// tool at dispatch time; the model is told to wait when the cap is hit.
 	settingSubagentMax = "subagent_max_parallel"
+	// settingToolMaxConcurrency caps simultaneously executing tool calls in one
+	// conversation turn (the harness semaphore). 0/unset = built-in default.
+	// Read per turn, so a UI change applies without restarting the process.
+	settingToolMaxConcurrency = "tool_max_concurrency"
 	// 实验功能:noa 模型驱动上下文压缩(norma v0.4.0)。默认关闭——开启后平台接入的四类
 	// agent(planner/worker/主 agent/对话)由 noa 接管上下文压缩,取代内置 compaction。
 	// 每 run 读一次,切换只影响之后启动的 run。
@@ -102,6 +106,32 @@ func (m *Manager) SetSubagentMax(n int) error {
 		return fmt.Errorf("subagent_max_parallel 不能为负")
 	}
 	return m.pg.SetSetting(settingSubagentMax, strconv.Itoa(n))
+}
+
+// maxToolConcurrencyLimit bounds the UI value; the fallback itself lives in
+// agent.DefaultToolMaxConcurrency so the runtime and the error text cannot drift.
+const maxToolConcurrencyLimit = 256
+
+// ToolMaxConcurrency returns the configured parallel tool-call cap.
+// 0 = unset, meaning the built-in default applies.
+func (m *Manager) ToolMaxConcurrency() int {
+	v, ok, err := m.pg.GetSetting(settingToolMaxConcurrency)
+	if err != nil || !ok {
+		return 0
+	}
+	n, err := strconv.Atoi(strings.TrimSpace(v))
+	if err != nil || n < 0 || n > maxToolConcurrencyLimit {
+		return 0
+	}
+	return n
+}
+
+// SetToolMaxConcurrency persists the parallel tool-call cap (0 = built-in default).
+func (m *Manager) SetToolMaxConcurrency(n int) error {
+	if n < 0 || n > maxToolConcurrencyLimit {
+		return fmt.Errorf("tool_max_concurrency 需在 0 到 %d 之间（0 = 默认 %d）", maxToolConcurrencyLimit, agent.DefaultToolMaxConcurrency)
+	}
+	return m.pg.SetSetting(settingToolMaxConcurrency, strconv.Itoa(n))
 }
 
 // Enrich returns the asset auto-completion engine (may be nil if init failed).

@@ -19,8 +19,8 @@ import (
 	"time"
 
 	"github.com/Autumn-27/artex/agentsdk"
-	"github.com/Autumn-27/artex/harness/delegation"
 	"github.com/Autumn-27/artex/agentsdk/refusal"
+	"github.com/Autumn-27/artex/harness/delegation"
 	"github.com/Autumn-27/norma/harness"
 	acperm "github.com/Autumn-27/norma/permission"
 	"github.com/Autumn-27/norma/subagent"
@@ -286,6 +286,26 @@ func (d *conversationDelegation) finish(reg *delegation.Registry, id string, res
 			reg.DrainNotifications()
 		}
 	}
+}
+
+// parallelToolsSpec is the code-appended batching discipline for conversations.
+// It lives here (not in the editable prompt templates) so a DB prompt edit
+// cannot silently remove the guidance, and it is phrased to divide work with
+// the subagent spec instead of competing with it: parallel calls are for small,
+// independent, immediately-needed actions; delegation is for self-contained
+// work that would flood the main context.
+func parallelToolsSpec(subagents bool) string {
+	spec := "\n\n**并行工具调用（主对话）**：同一回复里，互不依赖、结果都不大的工具调用请一次发出多个" +
+		"（Read/Glob/Grep/LS、只读 Bash 查询、查询类工具），让它们并行执行；后一步要用前一步产出的依赖链必须串行，" +
+		"不要为了凑并行把有依赖的调用塞进同一批。只读 Bash 指不写文件、不改系统状态的命令（ls/cat/grep/ps/git status 等）；" +
+		"重定向、后台任务、写操作与交互式命令不会并行。"
+	if subagents {
+		spec += "并行工具用于“顺手、轻量、马上要用”的独立动作；独立且自包含、会产出大量中间输出、" +
+			"预估 5 步以上或跨目标/接口的工作，仍用 Agent 派发后台子代理——不要用一堆并行工具替代子代理，" +
+			"也不要在派发后重复它正在做的那块。一个回复里可以同时包含若干并行工具调用和后台 Agent 派发；" +
+			"前台 Agent 会阻塞，依赖它结果的步骤要等它返回。"
+	}
+	return spec
 }
 
 // todoSpec is the code-appended TodoWrite discipline for conversational

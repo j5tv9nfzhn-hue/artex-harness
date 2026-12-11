@@ -96,6 +96,11 @@ type Server struct {
 	openingMu    sync.Mutex
 	openingFlags map[int64]bool
 	convNotes    map[int64][]string
+	// convDeleting suppresses completion notifications while a conversation
+	// DELETE is in flight; the row is about to disappear, so a notification
+	// insert would race the DELETE and hit a foreign-key error. Guarded by
+	// convNoteMu (same lifecycle as convNotes).
+	convDeleting map[int64]bool
 	// convSteers queues user instructions inserted while a turn is running.
 	// They are delivered AHEAD of completion notes at the next tool-turn
 	// boundary (convPendingNotes); if the turn ends first, drainConvSteers
@@ -405,6 +410,7 @@ func (s *Server) applyLLM(cfg agent.Config) error {
 	s.chatAgent.SetFindingReporter(s.recordConversationFinding)
 	s.chatAgent.SetFindingLister(s.listConversationFindings)
 	s.chatAgent.SetMaxSubagents(s.m.SubagentMax)
+	s.chatAgent.SetMaxConcurrency(s.m.ToolMaxConcurrency)
 	s.chatAgent.SetSkillCaps(s.skillRuntimeCaps)
 	s.llmCfg = cfg
 	s.llmOn = true
@@ -504,6 +510,7 @@ func (s *Server) chatAgentForConversation(c *db.Conversation) *agent.ChatAgent {
 	ca.SetFindingReporter(s.recordConversationFinding)
 	ca.SetFindingLister(s.listConversationFindings)
 	ca.SetMaxSubagents(s.m.SubagentMax)
+	ca.SetMaxConcurrency(s.m.ToolMaxConcurrency)
 	ca.SetSkillCaps(s.skillRuntimeCaps)
 	return ca
 }
@@ -616,6 +623,7 @@ func (s *Server) chatAgentForProfile(id int64) *agent.ChatAgent {
 	ca.SetFindingReporter(s.recordConversationFinding)
 	ca.SetFindingLister(s.listConversationFindings)
 	ca.SetMaxSubagents(s.m.SubagentMax)
+	ca.SetMaxConcurrency(s.m.ToolMaxConcurrency)
 	ca.SetSkillCaps(s.skillRuntimeCaps)
 	s.profMu.Lock()
 	if ex := s.profChatAgents[id]; ex != nil { // lost the race → keep the winner
@@ -2139,6 +2147,7 @@ func (s *Server) settingsPayload() map[string]any {
 		// 工具调用层的 shell 解析结果（Windows 上是否真的用上 Git Bash、降级到哪档）。
 		"git_bash":              s.shellStatus(),
 		"subagent_max_parallel": s.m.SubagentMax(),
+		"tool_max_concurrency":  s.m.ToolMaxConcurrency(), // 0 = 默认 25（每轮现读）
 		// 操作约束注入范围(默认都开):把本任务的 allow/deny 约束拼进对应 agent 的系统提示。
 		// 实验功能:noa 模型驱动上下文压缩(默认关)。开启后平台接入的四类 agent 由 noa
 		// 接管上下文压缩,取代内置 compaction;每 run 读一次,对之后启动的 run 生效。
@@ -2210,6 +2219,9 @@ func (s *Server) putSettings(w http.ResponseWriter, r *http.Request) {
 		// 保存即生效：执行层每条命令重新解析，不需要重启或重建 agent。
 		GitBashPath *string `json:"git_bash_path"`
 		SubagentMax *int    `json:"subagent_max_parallel"` // 子代理并发上限(0=不限)；下一条派发即生效
+		// 工具执行并发上限(0=默认 25)；下一轮生效。只影响并行工具调用，不改变
+		// 工具自身的并发安全分类、审计钩子或人工授权链。
+		ToolMaxConcurrency *int `json:"tool_max_concurrency"`
 		// 实验功能:noa 上下文压缩开关(默认关);每 run 读,对之后启动的 run 生效,无需重建 agent。
 		NoaCompaction *bool `json:"noa_compaction"`
 		// 漏洞 IM 推送的全局项。三者都由投递引擎每轮读一次，改完即时生效，
@@ -2270,6 +2282,12 @@ func (s *Server) putSettings(w http.ResponseWriter, r *http.Request) {
 	}
 	if req.SubagentMax != nil {
 		if err := s.m.SetSubagentMax(*req.SubagentMax); err != nil {
+			writeErr(w, 400, err.Error())
+			return
+		}
+	}
+	if req.ToolMaxConcurrency != nil {
+		if err := s.m.SetToolMaxConcurrency(*req.ToolMaxConcurrency); err != nil {
 			writeErr(w, 400, err.Error())
 			return
 		}

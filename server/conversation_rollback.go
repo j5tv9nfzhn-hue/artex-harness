@@ -7,6 +7,7 @@ package server
 import (
 	"encoding/json"
 	"errors"
+	"fmt"
 	"log"
 	"net/http"
 	"os"
@@ -31,15 +32,30 @@ func truncateTranscriptBeforeUser(dir, sessionID string, ordinal int64) error {
 	if err != nil {
 		return err
 	}
+	if len(recs) == 0 {
+		return nil // missing/empty transcript: nothing to trim
+	}
+	// A transcript user record is not automatically a human turn: tool results,
+	// injected reminders and subagent completion notes are all RoleUser too. The
+	// DB ordinal counts only kind='user' activities (which exclude notifications),
+	// so counting tool results here would cut after the first few tool calls and
+	// silently drop every completed turn — the next Resume then starts from the
+	// initial prompt. Match the DB's definition exactly.
 	isHuman := func(r transcript.Record) bool {
 		if r.Type != "message" || r.Message == nil || r.Message.Role != llm.RoleUser {
 			return false
 		}
 		text := ""
-		if len(r.Message.Content) > 0 {
-			text = strings.TrimSpace(r.Message.Content[0].Text)
+		for _, b := range r.Message.Content {
+			if b.Type == llm.BlockToolResult {
+				return false
+			}
+			if b.Type == llm.BlockText && text == "" {
+				text = strings.TrimSpace(b.Text)
+			}
 		}
-		return !strings.HasPrefix(text, "<task-notification>")
+		return !strings.HasPrefix(text, "<task-notification>") &&
+			!strings.HasPrefix(text, "<system-reminder>")
 	}
 	cut := -1
 	var seen int64
@@ -53,8 +69,8 @@ func truncateTranscriptBeforeUser(dir, sessionID string, ordinal int64) error {
 			break
 		}
 	}
-	if cut <= 0 {
-		return nil
+	if cut < 0 {
+		return fmt.Errorf("transcript 中未找到第 %d 条人类消息（共 %d 条记录）", ordinal, len(recs))
 	}
 	tmp, err := os.CreateTemp(dir, ".truncate-*")
 	if err != nil {

@@ -56,6 +56,9 @@ func TestRollbackLastTurn(t *testing.T) {
 	if out.Revision != rev2 || out.Draft != "第二问" {
 		t.Fatalf("rollback result = %+v", out)
 	}
+	if out.CutOrdinal != 2 {
+		t.Fatalf("cut ordinal = %d, want 2 (the rolled-back message is the 2nd human turn)", out.CutOrdinal)
+	}
 	rows, _, err := d.ConvActivityList(conv.ID, 0, 100)
 	if err != nil {
 		t.Fatal(err)
@@ -108,6 +111,9 @@ func TestRollbackFromMiddleTurn(t *testing.T) {
 	if out.Draft != "二" || out.Revision != rev2 {
 		t.Fatalf("result=%+v", out)
 	}
+	if out.CutOrdinal != 2 {
+		t.Fatalf("cut ordinal=%d want 2", out.CutOrdinal)
+	}
 	rows, _, _ := d.ConvActivityList(conv.ID, 0, 100)
 	if len(rows) != 2 || rows[0].Summary != "一" || rows[1].Summary != "答一" {
 		t.Fatalf("remaining=%+v", rows)
@@ -118,6 +124,14 @@ func TestRollbackFromMiddleTurn(t *testing.T) {
 	}
 	if revisions != 1 {
 		t.Fatalf("revisions left=%d want 1", revisions)
+	}
+	// 中间回滚删掉 rev2、rev3 两个 revision；计数器必须回到 rev1，而不是只减一。
+	var convRev int64
+	if err := d.QueryRow(`SELECT revision FROM conversations WHERE id=$1`, conv.ID).Scan(&convRev); err != nil {
+		t.Fatal(err)
+	}
+	if convRev != rev1 {
+		t.Fatalf("conversation revision=%d want %d", convRev, rev1)
 	}
 	// 切点校验：非 user / 别的会话的消息报 ErrNothingToRollback。
 	if _, err := d.RollbackFromTurn(ctx, conv.ID, rows[1].ID); !errors.Is(err, ErrNothingToRollback) {
@@ -141,5 +155,45 @@ func TestRollbackAttachmentDraftAndNoRevision(t *testing.T) {
 	}
 	if out.Draft != "看这个包" || !out.HasAttach || out.Revision != 0 {
 		t.Fatalf("result = %+v", out)
+	}
+}
+
+// 人类消息可能插进一个由通知启动的轮次：该轮 revision 早于消息 id。回滚这条消息
+// 必须连它的整个 revision 一起撤，否则消息之前的活动会残留并在下一次复用 revision
+// 时重新出现在界面上。
+func TestRollbackDropsWholeCutRevision(t *testing.T) {
+	d := testDB(t)
+	ctx := context.Background()
+	conv, err := d.CreateConversation("harness", "rollback-orphan", nil)
+	if err != nil {
+		t.Fatal(err)
+	}
+	appendAct(t, d, conv.ID, 0, "user", "一")
+	rev1, _ := d.NextConversationRevision(ctx, conv.ID, "harness", "chat", "一")
+	appendAct(t, d, conv.ID, rev1, "text", "答一")
+
+	// rev2 starts from a background notification; the human message arrives later.
+	rev2, _ := d.NextConversationRevision(ctx, conv.ID, "harness", "chat", "通知续跑")
+	appendAct(t, d, conv.ID, rev2, "text", "通知后的工作")
+	mid := appendAct(t, d, conv.ID, 0, "user", "二")
+	appendAct(t, d, conv.ID, rev2, "text", "二之后的工作")
+
+	out, err := d.RollbackFromTurn(ctx, conv.ID, mid)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if out.Revision != rev2 || out.CutOrdinal != 2 {
+		t.Fatalf("result=%+v", out)
+	}
+	rows, _, _ := d.ConvActivityList(conv.ID, 0, 100)
+	if len(rows) != 2 || rows[0].Summary != "一" || rows[1].Summary != "答一" {
+		t.Fatalf("cut revision left orphans: %+v", rows)
+	}
+	var convRev int64
+	if err := d.QueryRow(`SELECT revision FROM conversations WHERE id=$1`, conv.ID).Scan(&convRev); err != nil {
+		t.Fatal(err)
+	}
+	if convRev != rev1 {
+		t.Fatalf("conversation revision=%d want %d", convRev, rev1)
 	}
 }

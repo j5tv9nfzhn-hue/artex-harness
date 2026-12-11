@@ -187,14 +187,16 @@ func ToNormaUsage(u agentsdk.Usage) llm.Usage {
 func FromNormaStreamEvent(ev llm.StreamEvent) agentsdk.StreamEvent {
 	return agentsdk.StreamEvent{
 		Type: agentsdk.StreamEventType(ev.Type), Text: ev.Text, ToolID: ev.ToolID,
-		ToolName: ev.ToolName, StopReason: ev.StopReason, Usage: FromNormaUsage(ev.Usage),
+		ToolName: ev.ToolName, ToolIndex: ev.ToolIndex, StopReason: ev.StopReason,
+		Usage: FromNormaUsage(ev.Usage),
 	}
 }
 
 func ToNormaStreamEvent(ev agentsdk.StreamEvent) llm.StreamEvent {
 	return llm.StreamEvent{
 		Type: llm.StreamEventType(ev.Type), Text: ev.Text, ToolID: ev.ToolID,
-		ToolName: ev.ToolName, StopReason: ev.StopReason, Usage: ToNormaUsage(ev.Usage),
+		ToolName: ev.ToolName, ToolIndex: ev.ToolIndex, StopReason: ev.StopReason,
+		Usage: ToNormaUsage(ev.Usage),
 	}
 }
 

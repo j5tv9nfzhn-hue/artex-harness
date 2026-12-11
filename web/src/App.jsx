@@ -13,11 +13,16 @@ import Markdown from "react-markdown";
 import remarkGfm from "remark-gfm";
 import { Toaster, toast } from "./toast.jsx";
 import Palette from "./Palette.jsx";
-import { CheckCircle2, ChevronRight, CircleDot, Copy, FileText, Globe, Menu, Plus, Search, ShieldAlert, ShieldCheck, Square, Undo2, Users, Wrench } from "lucide-react";
+import { CheckCircle2, ChevronRight, Copy, FileText, Globe, Menu, Plus, Search, ShieldAlert, ShieldCheck, Square, Undo2, Users, Wrench } from "lucide-react";
 import Sidebar from "./Sidebar.jsx";
 import Composer from "./Composer.jsx";
 import TodoStrip from "./TodoStrip.jsx";
 import ThinkingLine from "./ThinkingLine.jsx";
+import { ProcessGroup, TurnWorklog } from "./Process.jsx";
+import { buildTranscript } from "./lib/process.js";
+import { hasReadingPosition, isAtBottom, readScrollMemory, reconcileFollowing, scrollMetrics, USER_INTENT_TTL_MS, wheelIntent, writeScrollMemory } from "./lib/scroll.js";
+import { useDisclosure } from "./hooks/useDisclosure.js";
+import { useInnerFollow } from "./hooks/useInnerFollow.js";
 const SettingsView = lazy(() => import("./SettingsView.jsx"));
 const Findings = lazy(() => import("./Findings.jsx"));
 const Subagents = lazy(() => import("./Subagents.jsx"));
@@ -88,6 +93,8 @@ function Console({ theme, onLogout }) {
   const [convId, setConvId] = useState(null);
   const [convTitle, setConvTitle] = useState("");
   const { rows, live, running: feedRunning, error: feedError, retry: retryNow, reset: feedReset, draft: feedDraft } = useActivityFeed(convId);
+  const currentConversation = convs.find(c => String(c.id) === String(convId));
+  const conversationRunning = !!convId && conversationIsRunning(currentConversation, feedRunning);
   const [dataErrors, setDataErrors] = useState({});
   const [loading, setLoading] = useState(true);
   const selection = useRef({ convId });
@@ -199,7 +206,13 @@ function Console({ theme, onLogout }) {
   const [modelsError, setModelsError] = useState("");
   const modelRequest = useRef(null);
   const scroller = useRef(null);
-  const stick = useRef(true);
+  const following = useRef(true);
+  const lastObservedScrollTop = useRef(0);
+  const userIntent = useRef({ kind: "none", until: 0 });
+  const widthChangingUntil = useRef(0);
+  const restoringScroll = useRef(false);
+  const restoreTarget = useRef(null);
+  const scrollKey = convId ? `conv:${convId}` : "";
   // 长任务的事件上千条，全量渲染会拖死主线程；虚拟化只渲染视口内的行。
   // 连续的同类工具调用先合并成一行（如 "Bash × 6"），展开才渲染每一次。
   // The streaming preview is appended as a throwaway row so the answer paints while
@@ -207,11 +220,14 @@ function Console({ theme, onLogout }) {
   // Grouping is O(rows) and rows only change when a durable activity lands. The
   // streaming draft changes 2–3 times a second, so it must not drag the whole
   // transcript through the grouper on every token.
-  const groupedRows = useMemo(() => groupRows(rows), [rows]);
+  const transcriptRows = useMemo(
+    () => buildTranscript(rows, { running: conversationRunning }),
+    [rows, conversationRunning],
+  );
   const displayRows = useMemo(() => {
-    if (!feedDraft?.text) return groupedRows;
-    return [...groupedRows, { type: "msg", key: "__draft", role: feedDraft.kind === "thinking" ? "thinking" : "assistant", text: feedDraft.text, draft: true }];
-  }, [groupedRows, feedDraft]);
+    if (!feedDraft?.text) return transcriptRows;
+    return [...transcriptRows, { type: "msg", key: "__draft", role: feedDraft.kind === "thinking" ? "thinking" : "assistant", text: feedDraft.text, draft: true }];
+  }, [transcriptRows, feedDraft]);
   const rowVirtualizer = useVirtualizer({
     count: displayRows.length,
     getScrollElement: () => scroller.current,
@@ -454,51 +470,124 @@ function Console({ theme, onLogout }) {
   useEffect(() => {
     const el = scroller.current;
     if (!el) return;
-    if (!rows.length) { el.scrollTop = 0; return; }
-    if (!stick.current) return;
+    if (!rows.length) { el.scrollTop = 0; lastObservedScrollTop.current = 0; return; }
+    const metrics = scrollMetrics(el);
+    const next = reconcileFollowing({
+      following: following.current,
+      metrics,
+      lastObservedScrollTop: lastObservedScrollTop.current,
+      intent: userIntent.current,
+      now: performance.now(),
+      widthChanging: performance.now() < widthChangingUntil.current,
+      restoring: restoringScroll.current,
+    });
+    following.current = next;
+    if (!next) { setShowJump(true); return; }
     const raf = requestAnimationFrame(() => {
-      if (stick.current && scroller.current) scroller.current.scrollTop = scroller.current.scrollHeight;
+      const sc = scroller.current;
+      if (!sc || !following.current || performance.now() < widthChangingUntil.current) return;
+      sc.scrollTop = sc.scrollHeight;
+      lastObservedScrollTop.current = sc.scrollTop;
     });
     return () => cancelAnimationFrame(raf);
   });
 
-  // Wheel gives an immediate intent signal; a programmatic/measurement scroll
-  // alone must not re-arm stickiness while the operator is reading above.
-  const onStreamWheel = useCallback((e) => {
-    if (e.deltaY < 0) { stick.current = false; setShowJump(true); return; }
-    const el = scroller.current;
-    if (e.deltaY > 0 && el && el.scrollHeight - el.scrollTop - el.clientHeight < 24) {
-      stick.current = true; setShowJump(false);
-    }
+  const noteIntent = useCallback((kind) => {
+    userIntent.current = { kind, until: performance.now() + USER_INTENT_TTL_MS };
   }, []);
+
+  // Wheel gives an immediate intent signal; a programmatic/measurement scroll
+  // alone must not re-arm following while the operator is reading above.
+  const onStreamWheel = useCallback((e) => {
+    const kind = wheelIntent(e.deltaY);
+    if (kind === "none") return;
+    noteIntent(kind);
+    restoreTarget.current = null;
+    restoringScroll.current = false;
+    if (kind === "away") { following.current = false; setShowJump(true); return; }
+    const el = scroller.current;
+    if (el && isAtBottom(scrollMetrics(el))) { following.current = true; setShowJump(false); }
+  }, [noteIntent]);
+
+  const touchY = useRef(0);
+  const onStreamTouchStart = useCallback((e) => {
+    touchY.current = e.touches[0]?.clientY ?? 0;
+  }, []);
+  const onStreamTouchMove = useCallback((e) => {
+    const y = e.touches[0]?.clientY ?? 0;
+    const dy = y - touchY.current;
+    touchY.current = y;
+    if (dy > 0) { noteIntent("away"); following.current = false; setShowJump(true); }
+    else if (dy < 0) noteIntent("toward");
+  }, [noteIntent]);
 
   const onStreamScroll = useCallback(() => {
     const el = scroller.current;
     if (!el) return;
-    const atBottom = el.scrollHeight - el.scrollTop - el.clientHeight < 24;
-    stick.current = atBottom;
+    const top = el.scrollTop;
+    // Programmatic pin writes are booked before the browser dispatches scroll;
+    // the echo must not be mistaken for a user gesture.
+    const previousTop = lastObservedScrollTop.current;
+    if (Math.abs(top - previousTop) < 1) return;
+    const atBottom = isAtBottom(scrollMetrics(el));
+    following.current = atBottom;
+    lastObservedScrollTop.current = top;
     setShowJump(!atBottom);
-  }, []);
+    writeScrollMemory(scrollKey, { scrollTop: top, atBottom, atTop: top <= 0 && previousTop > 0 });
+  }, [scrollKey]);
 
   // Pin until the measured height stabilizes: virtual rows below the viewport are
   // only estimated until they render, so one scrollTo (or a fixed frame count)
   // lands mid-list. scrollToIndex warms the tail; the time-boxed pin absorbs the
   // remaining measurement growth ("回到底部只下滑一部分").
   const jumpToBottom = useCallback(() => {
-    stick.current = true;
+    following.current = true;
+    userIntent.current = { kind: "none", until: 0 };
+    restoreTarget.current = null;
+    restoringScroll.current = false;
     const deadline = performance.now() + 3000;
     try { rowVirtualizer.scrollToIndex(displayRows.length - 1, { align: "end" }); } catch { /* empty list */ }
     const pin = () => {
       const el = scroller.current;
       if (!el) { setShowJump(false); return; }
       el.scrollTop = el.scrollHeight;
+      lastObservedScrollTop.current = el.scrollTop;
       const dist = el.scrollHeight - el.scrollTop - el.clientHeight;
       if (dist > 1 && performance.now() < deadline) requestAnimationFrame(pin);
-      else setShowJump(dist > 1);
+      else {
+        setShowJump(dist > 1);
+        writeScrollMemory(scrollKey, { scrollTop: el.scrollTop, atBottom: dist <= 1 });
+      }
     };
     requestAnimationFrame(pin);
-  }, [rowVirtualizer, displayRows.length]);
+  }, [rowVirtualizer, displayRows.length, scrollKey]);
 
+  // A rail/panel drag changes the content width; every row re-wraps and measures.
+  // Do not let per-row measurement compensate against a half-finished reflow.
+  // Once the width is stable, resume following. The observer must outlive draft
+  // ticks, so read the latest jump callback through a ref instead of rebuilding
+  // it every 400 ms.
+  const jumpRef = useRef(jumpToBottom);
+  jumpRef.current = jumpToBottom;
+  useEffect(() => {
+    const el = scroller.current;
+    if (!el || typeof ResizeObserver === "undefined") return;
+    let width = el.clientWidth;
+    let timer = null;
+    const observer = new ResizeObserver(() => {
+      const next = el.clientWidth;
+      if (next === width) return;
+      width = next;
+      widthChangingUntil.current = performance.now() + 250;
+      if (timer) clearTimeout(timer);
+      timer = setTimeout(() => {
+        widthChangingUntil.current = 0;
+        if (following.current) jumpRef.current();
+      }, 260);
+    });
+    observer.observe(el);
+    return () => { observer.disconnect(); if (timer) clearTimeout(timer); };
+  }, []);
 
   // 已经打开的标签页会一直跑旧包（入口 HTML 是 no-store，但已加载的 JS 不会自己换）。
   // 每次重建后行为都会变，用户却看不到，于是把"已经修好"当成"没修"。这里比对入口
@@ -521,15 +610,49 @@ function Console({ theme, onLogout }) {
   }, []);
 
   useEffect(() => {
-    stick.current = true; setShowJump(false);
+    following.current = true;
+    lastObservedScrollTop.current = 0;
+    userIntent.current = { kind: "none", until: 0 };
+    widthChangingUntil.current = 0;
+    restoringScroll.current = false;
+    setShowJump(false);
     setSearchOpen(false); setSearchQ(""); setSearchHits([]);
     searchRequest.current?.abort();
     closeAllTabs();
-    // 打开/切换会话即贴底：单次 rAF 会被虚拟行估高带偏到半截，用 jumpToBottom
-    // 的限时 pin 吸收测量增长（与「回到底部」按钮同一条路径）。
-    jumpToBottom();
+    const saved = readScrollMemory(scrollKey);
+    if (hasReadingPosition(saved)) {
+      restoreTarget.current = saved;
+      restoringScroll.current = true;
+    } else {
+      restoreTarget.current = null;
+      jumpToBottom();
+    }
     // eslint-disable-next-line react-hooks/exhaustive-deps
   }, [convId]);
+
+  // Restore a detached reading position after the virtualizer has measured the
+  // first window. Two frames: one for the rows to mount, one for their heights.
+  useEffect(() => {
+    const saved = restoreTarget.current;
+    if (!saved || !displayRows.length) return;
+    const el = scroller.current;
+    if (!el) return;
+    let cancelled = false;
+    let second = 0;
+    const first = requestAnimationFrame(() => {
+      second = requestAnimationFrame(() => {
+        if (cancelled || restoreTarget.current !== saved) return;
+        const max = Math.max(0, el.scrollHeight - el.clientHeight);
+        el.scrollTop = Math.min(saved.scrollTop, max);
+        lastObservedScrollTop.current = el.scrollTop;
+        following.current = false;
+        restoringScroll.current = false;
+        restoreTarget.current = null;
+        setShowJump(true);
+      });
+    });
+    return () => { cancelled = true; cancelAnimationFrame(first); cancelAnimationFrame(second); };
+  }, [displayRows.length, scrollKey]);
 
   useEffect(() => {
     const onKey = (e) => {
@@ -540,9 +663,6 @@ function Console({ theme, onLogout }) {
     window.addEventListener("keydown", onKey);
     return () => window.removeEventListener("keydown", onKey);
   }, [newConversation]);
-
-  const currentConversation = convs.find(c => String(c.id) === String(convId));
-  const conversationRunning = !!convId && conversationIsRunning(currentConversation, feedRunning);
 
   // Background turns and their list state must update without a page reload.
   // The list is cheap; poll it always so a run started elsewhere also shows up,
@@ -667,7 +787,8 @@ function Console({ theme, onLogout }) {
             <Trajectory convId={convId} onClose={() => setView("chat")} onLocate={() => setView("chat")} />
           ) : (
           <>
-          <div className="stream" ref={scroller} onScroll={onStreamScroll} onWheel={onStreamWheel}>
+          <div className="stream" ref={scroller} onScroll={onStreamScroll} onWheel={onStreamWheel}
+                 onTouchStart={onStreamTouchStart} onTouchMove={onStreamTouchMove}>
             {Object.keys(dataErrors).length || modelsError ? (
               <ConnectionNotice title="部分数据暂时不可用" message={[...new Set([...Object.values(dataErrors), modelsError].filter(Boolean))].join("；")} onRetry={reloadWorkspace} busy={loading || modelsLoading} />
             ) : null}
@@ -681,7 +802,7 @@ function Console({ theme, onLogout }) {
                 return (
                   <div key={r.key} data-index={vi.index} ref={rowVirtualizer.measureElement}
                        style={{ position: "absolute", top: 0, left: 0, width: "100%", transform: `translateY(${vi.start}px)` }}>
-                    <Row row={r} convId={convId} thinkingOpen={thinkingOpen} completed={!conversationRunning} onRollback={setRollbackTarget} />
+                    <Row row={r} convId={convId} thinkingOpen={thinkingOpen} onRollback={setRollbackTarget} />
                   </div>
                 );
               })}
@@ -788,26 +909,20 @@ function Console({ theme, onLogout }) {
   );
 }
 
-const Row = memo(function Row({ row, convId, thinkingOpen = false, completed = false, onRollback }) {
-  if (row.type === "turn")
-    return (
-      <motion.div initial={{ opacity: 0 }} animate={{ opacity: 1 }} transition={{ duration: 0.16 }}>
-        <Flex align="center" gap="3" mt="3">
-          <CircleDot size={12} color="var(--c-status-running)" />
-          <Text size="1" color="gray" style={{ letterSpacing: ".08em" }}>{row.label}</Text>
-          <Box style={{ flex: 1 }}><Separator size="4" /></Box>
-        </Flex>
-      </motion.div>
-    );
+const Row = memo(function Row({ row, convId, thinkingOpen = false, onRollback }) {
+  const renderRow = (child) => (
+    <Row key={child.key} row={child} convId={convId} thinkingOpen={thinkingOpen} onRollback={onRollback} />
+  );
 
+  if (row.type === "turnlog") return <TurnWorklog row={row} scope={convId} renderRow={renderRow} />;
+  if (row.type === "process") return <ProcessGroup row={row} scope={convId} renderRow={renderRow} />;
   if (row.type === "approval") return <ApprovalCard row={row} />;
-
-  if (row.type === "toolgroup") return <ToolGroup row={row} />;
+  if (row.type === "toolgroup") return <ToolGroup row={row} scope={convId} />;
 
   // 思考与工具都用「过程行」呈现：一行灰字 + 细线分隔，无卡片/边框；
   // 生成中思考只显示最新一行（单行流式），历史思考点开看完整正文。
   if (row.role === "thinking") {
-    return <ThinkingLine text={row.text} live={!!row.draft} defaultOpen={completed ? false : thinkingOpen} />;
+    return <ThinkingLine rowKey={`${convId}:${row.key}`} text={row.text} live={!!row.draft} defaultOpen={thinkingOpen} />;
   }
 
   if (row.role === "notice")
@@ -820,10 +935,10 @@ const Row = memo(function Row({ row, convId, thinkingOpen = false, completed = f
       </motion.div>
     );
 
-  if (row.type === "tool") return <ToolCall row={row} />;
+  if (row.type === "tool") return <ToolCall row={row} scope={convId} />;
 
   if (row.role === "user" && String(row.text || "").trimStart().startsWith("<task-notification>")) {
-    return <TaskNotification row={row} />;
+    return <TaskNotification row={row} scope={convId} />;
   }
 
   if (row.role === "user")
@@ -888,8 +1003,8 @@ const Row = memo(function Row({ row, convId, thinkingOpen = false, completed = f
 /* A background subagent's completion arrives as a user turn. Showing the raw
  * XML would look like a human message; render a compact system notice instead,
  * with the exact block one click away. */
-function TaskNotification({ row }) {
-  const [open, setOpen] = useState(false);
+function TaskNotification({ row, scope = "" }) {
+  const [open, setOpen] = useDisclosure(`${scope}:task:${row.key}`, false);
   const text = String(row.text || "");
   const tag = (name) => {
     const m = new RegExp(`<${name}>([\\s\\S]*?)</${name}>`).exec(text);
@@ -899,7 +1014,7 @@ function TaskNotification({ row }) {
   const status = tag("status");
   return (
     <div className="task-note">
-      <button type="button" className="task-note__head" aria-expanded={open} onClick={() => setOpen((v) => !v)}>
+      <button type="button" className="task-note__head" aria-expanded={open} onClick={() => setOpen((v) => !v, { user: true })}>
         <CheckCircle2 size={12} color="var(--c-status-ok)" />
         <Text size="1" weight="medium">子代理完成通知</Text>
         {status ? <Badge size="1" variant="soft" color={status === "done" ? "green" : "red"}>{status}</Badge> : null}
@@ -914,15 +1029,15 @@ function TaskNotification({ row }) {
 /* One tool call, collapsed by default. Long runs emit dozens of these; the
  * closed state is a 28px bar (name + one-line args + status), the open state
  * adds the full input/output. Nothing is hidden from the record, only folded. */
-function ToolCall({ row }) {
-  const [open, setOpen] = useState(false);
+function ToolCall({ row, scope = "" }) {
+  const [open, setOpen] = useDisclosure(`${scope}:tool:${row.key}`, false);
   const preview = String(row.args || "").replace(/\s+/g, " ").trim();
   const errorPreview = String(row.result || "").replace(/\s+/g, " ").trim();
   return (
     <motion.div initial={{ opacity: 0, y: 2 }} animate={{ opacity: 1, y: 0 }} transition={{ duration: 0.12 }}
                 className="tool-call-wrap">
       <div className={"tool-call" + (row.isError ? " tool-call--error" : "")}>
-        <button type="button" className="tool-call__head" aria-expanded={open} onClick={() => setOpen((v) => !v)}>
+        <button type="button" className="tool-call__head" aria-expanded={open} onClick={() => setOpen((v) => !v, { user: true })}>
           <ChevronRight size={11} className="tool-call__chev" style={{ transform: open ? "rotate(90deg)" : "none" }} />
           <Wrench size={11} color="var(--c-ink-3)" />
           <Text size="1" weight="medium" className="tool-call__name">{row.name}</Text>
@@ -1133,8 +1248,9 @@ function ApprovalCard({ row }) {
 
 /* 连续同类工具调用合并（Sprint 4）：一行 "Bash × 6"，点开才逐条渲染。
  * 长任务里几十次 read/grep 会把事件流刷成一堵墙，合并后扫一眼就知道做了什么。 */
-function ToolGroup({ row }) {
-  const [open, setOpen] = useState(false);
+function ToolGroup({ row, scope = "" }) {
+  const [open, setOpen] = useDisclosure(`${scope}:toolgroup:${row.key}`, false);
+  const follow = useInnerFollow(open, row.items);
   const n = row.items.length;
   const failed = row.items.some((x) => x.isError);
   const running = row.items.some((x) => !x.done);
@@ -1142,7 +1258,7 @@ function ToolGroup({ row }) {
     <motion.div initial={{ opacity: 0, y: 2 }} animate={{ opacity: 1, y: 0 }} transition={{ duration: 0.12 }}
                 className="tool-call-wrap">
       <div className={"tool-call" + (failed ? " tool-call--error" : "")}>
-        <button type="button" className="tool-call__head" aria-expanded={open} onClick={() => setOpen((v) => !v)}>
+        <button type="button" className="tool-call__head" aria-expanded={open} onClick={() => setOpen((v) => !v, { user: true })}>
           <ChevronRight size={11} className="tool-call__chev" style={{ transform: open ? "rotate(90deg)" : "none" }} />
           <Wrench size={11} color="var(--c-ink-3)" />
           <Text size="1" weight="medium" className="tool-call__name">{row.name || "工具"} × {n}</Text>
@@ -1152,38 +1268,22 @@ function ToolGroup({ row }) {
             : failed ? <span className="tool-call__state is-error">有失败</span> : null}
         </button>
         {open ? (
-          <div className="tool-call__body">
-            {row.items.map((it) => (
-              <Box key={it.key} style={{ marginBottom: 6 }}>
-                <Code size="1" variant="ghost" className="mono">{it.args || "(无参数)"}</Code>
-                {it.result !== undefined ? (
-                  <Code size="1" variant="ghost" color={it.isError ? "red" : undefined} className="mono" style={{ marginTop: 3 }}>{it.result || "(无输出)"}</Code>
-                ) : null}
-              </Box>
-            ))}
+          <div className="tool-call__scroll" ref={follow.ref} onScroll={follow.onScroll}>
+            <div className="tool-call__body">
+              {row.items.map((it) => (
+                <Box key={it.key} style={{ marginBottom: 6 }}>
+                  <Code size="1" variant="ghost" className="mono">{it.args || "(无参数)"}</Code>
+                  {it.result !== undefined ? (
+                    <Code size="1" variant="ghost" color={it.isError ? "red" : undefined} className="mono" style={{ marginTop: 3 }}>{it.result || "(无输出)"}</Code>
+                  ) : null}
+                </Box>
+              ))}
+            </div>
           </div>
         ) : null}
       </div>
     </motion.div>
   );
-}
-
-function groupRows(rows) {
-  const out = [];
-  for (const r of rows) {
-    if (r.type !== "tool") { out.push(r); continue; }
-    const last = out[out.length - 1];
-    if (last && last.type === "toolgroup" && last.name === r.name) {
-      out[out.length - 1] = { ...last, items: [...last.items, r] };
-      continue;
-    }
-    if (last && last.type === "tool" && last.name === r.name) {
-      out[out.length - 1] = { type: "toolgroup", key: "g:" + last.key, name: r.name, items: [last, r] };
-      continue;
-    }
-    out.push(r);
-  }
-  return out;
 }
 
 function CodeBlock({ children }) {

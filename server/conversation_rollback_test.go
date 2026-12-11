@@ -17,7 +17,9 @@ import (
 	"github.com/Autumn-27/norma/transcript"
 )
 
-// transcript 截断只为下轮 resume：保留最后一条用户消息之前的全部记录。
+// transcript 截断只为下轮 resume：保留切点人类消息之前的全部记录。工具结果与
+// 注入提醒同样是 user role，绝不能被当成人类轮次——否则切点会落在前几次工具调用
+// 之后，已完成的多轮上下文被整段丢掉。
 func TestTruncateTranscriptBeforeLastUser(t *testing.T) {
 	dir := t.TempDir()
 	st := transcript.NewStore(dir)
@@ -25,18 +27,50 @@ func TestTruncateTranscriptBeforeLastUser(t *testing.T) {
 	msg := func(role llm.Role, text string) transcript.Record {
 		return transcript.Record{SessionID: sid, Type: "message", Message: &llm.Message{Role: role, Content: []llm.ContentBlock{llm.TextBlock(text)}}}
 	}
-	if err := st.Append(st.MainPath(sid), msg(llm.RoleUser, "u1"), msg(llm.RoleAssistant, "a1"), msg(llm.RoleUser, "u2"), msg(llm.RoleAssistant, "a2")); err != nil {
+	toolResult := func(id string) transcript.Record {
+		m := llm.Message{Role: llm.RoleUser, Content: []llm.ContentBlock{llm.ToolResultText(id, "ok", false)}}
+		return transcript.Record{SessionID: sid, Type: "message", Message: &m}
+	}
+	recs := []transcript.Record{
+		msg(llm.RoleUser, "u1"),
+		msg(llm.RoleAssistant, "a1"),
+		toolResult("t1"),
+		msg(llm.RoleAssistant, "a2"),
+		msg(llm.RoleUser, "<system-reminder>injected</system-reminder>"),
+		msg(llm.RoleUser, "<task-notification>done</task-notification>"),
+		msg(llm.RoleUser, "u2"),
+		msg(llm.RoleAssistant, "a3"),
+	}
+	if err := st.Append(st.MainPath(sid), recs...); err != nil {
 		t.Fatal(err)
 	}
 	if err := truncateTranscriptBeforeUser(dir, sid, 2); err != nil {
 		t.Fatal(err)
 	}
-	recs, err := st.Load(st.MainPath(sid))
-	if err != nil || len(recs) != 2 {
-		t.Fatalf("recs=%d err=%v", len(recs), err)
+	got, err := st.Load(st.MainPath(sid))
+	if err != nil || len(got) != 6 {
+		t.Fatalf("recs=%d err=%v, want 6 (u1..notification kept)", len(got), err)
 	}
-	if recs[0].Message.Content[0].Text != "u1" || recs[1].Message.Content[0].Text != "a1" {
-		t.Fatalf("wrong tail kept: %+v", recs)
+	if got[0].Message.Content[0].Text != "u1" || got[3].Message.Content[0].Text != "a2" {
+		t.Fatalf("wrong tail kept: %+v", got)
+	}
+
+	// 回滚第一条人类消息 → 清空 transcript，下一轮从零开始，而不是重放旧内容。
+	sid2 := "conv-10"
+	if err := st.Append(st.MainPath(sid2), msg(llm.RoleUser, "only"), msg(llm.RoleAssistant, "answer")); err != nil {
+		t.Fatal(err)
+	}
+	if err := truncateTranscriptBeforeUser(dir, sid2, 1); err != nil {
+		t.Fatal(err)
+	}
+	if got, err := st.Load(st.MainPath(sid2)); err != nil || len(got) != 0 {
+		t.Fatalf("first-turn truncate left %d records (err=%v), want 0", len(got), err)
+	}
+
+	// 序号找不到（transcript 与 DB 不一致）必须报错，让端点以 warning 暴露，
+	// 不能静默保留错误的历史。
+	if err := truncateTranscriptBeforeUser(dir, sid, 99); err == nil {
+		t.Fatal("missing ordinal must be an error")
 	}
 
 	// 无文件 → 无事发生。

@@ -179,3 +179,28 @@ func TestInjectNotesDeliveredAtBoundary(t *testing.T) {
 		t.Fatalf("finished pending=%d want 0", got)
 	}
 }
+
+// 删除对话时用静默 Kill：必须取消子代理、落 killed 状态，但不能排队完成通知——
+// 父对话行随后就会删除，通知插入只会撞外键。
+func TestKillSilent(t *testing.T) {
+	r := New(t.TempDir())
+	id := r.Start("recon", "x", "", "", true, time.Time{})
+	cancelled := false
+	r.AttachCancel(id, func() { cancelled = true })
+	if !r.KillSilent(id) {
+		t.Fatal("KillSilent on a running delegation must succeed")
+	}
+	if !cancelled {
+		t.Fatal("KillSilent must invoke the cancel func")
+	}
+	if r.KillSilent(id) {
+		t.Fatal("KillSilent on a terminal delegation must fail")
+	}
+	rec, _ := r.Get(id)
+	if rec.Status != StatusKilled {
+		t.Fatalf("status = %q, want killed", rec.Status)
+	}
+	if notes := r.DrainNotifications(); len(notes) != 0 {
+		t.Fatalf("KillSilent must not queue a notification: %+v", notes)
+	}
+}

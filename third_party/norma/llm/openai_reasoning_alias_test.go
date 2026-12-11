@@ -12,7 +12,7 @@ import (
 // nothing but reasoning + tool_calls surfaced as an empty message, which the
 // caller then rendered as a text-less run.
 func TestOpenAIStreamReasoningAlias(t *testing.T) {
-	started := map[int]bool{}
+	started := map[int]string{}
 	evs, _, _, _ := parseOpenAIFrame(`{"choices":[{"index":0,"delta":{"reasoning":"I need to verify"}}]}`, started)
 	if len(evs) != 1 || evs[0].Type != SEThinkingDelta || evs[0].Text != "I need to verify" {
 		t.Fatalf("evs=%+v", evs)
@@ -22,7 +22,7 @@ func TestOpenAIStreamReasoningAlias(t *testing.T) {
 // reasoning_content wins when a provider sends both, so DeepSeek-style payloads
 // keep their existing behaviour.
 func TestOpenAIStreamReasoningContentWins(t *testing.T) {
-	started := map[int]bool{}
+	started := map[int]string{}
 	evs, _, _, _ := parseOpenAIFrame(`{"choices":[{"index":0,"delta":{"reasoning":"alias","reasoning_content":"canonical"}}]}`, started)
 	if len(evs) != 1 || evs[0].Text != "canonical" {
 		t.Fatalf("evs=%+v", evs)
@@ -32,7 +32,7 @@ func TestOpenAIStreamReasoningContentWins(t *testing.T) {
 // reasoning_text is the third field name some gateways use; it is read when the
 // other two are absent.
 func TestOpenAIStreamReasoningTextField(t *testing.T) {
-	started := map[int]bool{}
+	started := map[int]string{}
 	evs, _, _, _ := parseOpenAIFrame(`{"choices":[{"index":0,"delta":{"reasoning_text":"third field"}}]}`, started)
 	if len(evs) != 1 || evs[0].Type != SEThinkingDelta || evs[0].Text != "third field" {
 		t.Fatalf("evs=%+v", evs)
@@ -42,7 +42,7 @@ func TestOpenAIStreamReasoningTextField(t *testing.T) {
 // The three reasoning fields are tried in priority order — a gateway that echoes
 // the same text in more than one field contributes it once, not concatenated.
 func TestOpenAIStreamReasoningDedup(t *testing.T) {
-	started := map[int]bool{}
+	started := map[int]string{}
 	evs, _, _, _ := parseOpenAIFrame(`{"choices":[{"index":0,"delta":{"reasoning_content":"once","reasoning":"once","reasoning_text":"once"}}]}`, started)
 	if len(evs) != 1 || evs[0].Text != "once" {
 		t.Fatalf("evs=%+v", evs)
@@ -111,7 +111,7 @@ func TestOpenAIRefusalBecomesText(t *testing.T) {
 }
 
 func TestOpenAIStreamRefusalBecomesText(t *testing.T) {
-	started := map[int]bool{}
+	started := map[int]string{}
 	evs, _, _, _ := parseOpenAIFrame(`{"choices":[{"index":0,"delta":{"refusal":"I can't"}}]}`, started)
 	if len(evs) != 1 || evs[0].Type != SETextDelta || evs[0].Text != "I can't" {
 		t.Fatalf("evs=%+v", evs)

@@ -38,6 +38,7 @@ type ChatAgent struct {
 	nonStreamingFn func() bool  // resolver: use non-streaming (Complete) path? (nil = streaming)
 	noaEnabledFn   func() bool  // resolver: use experimental noa compaction? (nil = off)
 	maxTokensFn    func() int   // resolver: per-reply output cap (nil/0 = send no cap)
+	maxConcFn      func() int   // resolver: parallel tool-call cap (nil/0 = built-in default)
 	// delegationNotify hands a background subagent's completion block to the
 	// conversation; true = accepted (queued/started) and safe to drain. nil = the
 	// Agent tool is not exposed at all (tests, or a runtime without a host).
@@ -110,6 +111,24 @@ func (c *ChatAgent) nonStreaming() bool { return c.nonStreamingFn != nil && c.no
 // noa context-compression mechanism. nil/unset = off (built-in compaction). Read
 // per run so the settings toggle takes effect without rebuilding the agent.
 func (c *ChatAgent) SetNoaEnabled(fn func() bool) { c.noaEnabledFn = fn }
+
+// DefaultToolMaxConcurrency is the parallel tool-call ceiling used when the
+// operator has not configured one.
+const DefaultToolMaxConcurrency = 25
+
+// SetMaxConcurrency wires the resolver for the parallel tool-call ceiling.
+// nil/unset or ≤0 keeps the built-in default; the setting is read per turn so
+// a UI change applies to the next turn without rebuilding the agent.
+func (c *ChatAgent) SetMaxConcurrency(fn func() int) { c.maxConcFn = fn }
+
+func (c *ChatAgent) maxConcurrency() int {
+	if c.maxConcFn != nil {
+		if n := c.maxConcFn(); n > 0 {
+			return n
+		}
+	}
+	return DefaultToolMaxConcurrency
+}
 
 // SetMaxTokens wires a resolver for the per-reply output cap. nil/unset or 0 =
 // send no cap and let the endpoint decide. Read per run, like nonStreaming.
@@ -314,6 +333,7 @@ func (c *ChatAgent) ChatStream(ctx context.Context, agentKey, sessionID, message
 
 	sysBody := chatSystem(agentKey, c.workDir, sessionWorkDir)
 	sysBody += todoSpec()
+	sysBody += parallelToolsSpec(subagents)
 	if subagents {
 		sysBody += convSubagentSpec()
 		if opening != nil && *opening {
@@ -377,10 +397,10 @@ func (c *ChatAgent) ChatStream(ctx context.Context, agentKey, sessionID, message
 		sid := sessionID
 		opts.PendingNotes = func() []string { return c.pendingNotes(sid) }
 	}
-	// 工具执行并发上限显式化：norma 默认 10（信号量兜底）。25 仍远胜默认、
-	// 又不至于无界（并发 goroutine 多在等 IO）；真正的闸口是工具自身的
-	// 并发安全分类（写/Bash 独占）与子代理上限设定，而非执行器数量。
-	opts.MaxConcurrency = 25
+	// 工具执行并发上限：前端可配（Settings → 运行开关），每轮现读；未配置时
+	// 沿用 25（norma 默认 10）。真正的闸口仍是工具自身的并发安全分类
+	// （写/非只读 Bash 独占）与子代理上限，而不是执行器数量。
+	opts.MaxConcurrency = c.maxConcurrency()
 	runCfg.WithTodos(&opts)
 	if c.guard != nil {
 		opts.Hooks = c.guard.Hooks()

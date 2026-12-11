@@ -306,7 +306,7 @@ func (p *openaiProvider) Stream(ctx context.Context, req CompletionRequest) iter
 			// event was yielded — a retry only happens when nothing was, so the
 			// consumer never sees duplicated content across attempts.
 			scan := newSSEScanner(resp.Body)
-			started := map[int]bool{}
+			started := map[int]string{}
 			var stopReason string
 			var usage Usage
 			emitted := false
@@ -507,7 +507,7 @@ func pickReasoning(fields ...string) string {
 	return ""
 }
 
-func parseOpenAIFrame(data string, started map[int]bool) (evs []StreamEvent, stopReason string, usage Usage, hasUsage bool) {
+func parseOpenAIFrame(data string, started map[int]string) (evs []StreamEvent, stopReason string, usage Usage, hasUsage bool) {
 	var f struct {
 		Choices []struct {
 			Delta struct {
@@ -550,12 +550,17 @@ func parseOpenAIFrame(data string, started map[int]bool) (evs []StreamEvent, sto
 		evs = append(evs, StreamEvent{Type: SETextDelta, Text: ch.Delta.Refusal})
 	}
 	for _, tc := range ch.Delta.ToolCalls {
-		if !started[tc.Index] && (tc.ID != "" || tc.Function.Name != "") {
-			started[tc.Index] = true
-			evs = append(evs, StreamEvent{Type: SEToolUseStart, ToolID: tc.ID, ToolName: tc.Function.Name})
+		// A provider that omits the wire index reuses index 0 for every call;
+		// comparing the id keeps the second call from being swallowed as a
+		// continuation of the first.
+		prev, seen := started[tc.Index]
+		newCall := !seen || (tc.ID != "" && tc.ID != prev)
+		if newCall && (tc.ID != "" || tc.Function.Name != "") {
+			started[tc.Index] = tc.ID
+			evs = append(evs, StreamEvent{Type: SEToolUseStart, ToolID: tc.ID, ToolName: tc.Function.Name, ToolIndex: tc.Index})
 		}
 		if tc.Function.Arguments != "" {
-			evs = append(evs, StreamEvent{Type: SEToolInputJSON, Text: tc.Function.Arguments})
+			evs = append(evs, StreamEvent{Type: SEToolInputJSON, Text: tc.Function.Arguments, ToolIndex: tc.Index})
 		}
 	}
 	if ch.FinishReason != "" {

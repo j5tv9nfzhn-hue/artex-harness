@@ -302,6 +302,10 @@ func (s *Server) pgDeleteConversation(w http.ResponseWriter, r *http.Request) {
 	if !ok {
 		return
 	}
+	// Suppress completion cards before cancelling/killing anything: the row is
+	// about to disappear and a notification insert would race the DELETE.
+	s.markConversationDeleting(c.ID, true)
+	defer s.markConversationDeleting(c.ID, false)
 	s.cancelConversation(c.ID)
 	// Detached children must not outlive their conversation: once the row is
 	// gone no harness endpoint can list or stop them any more.
@@ -364,6 +368,14 @@ func (s *Server) pgDeleteConversationsBatch(w http.ResponseWriter, r *http.Reque
 		writeErr(w, http.StatusBadRequest, fmt.Sprintf("ids 数量必须为 1-%d", maxConversationDeleteBatch))
 		return
 	}
+	for _, id := range ids {
+		s.markConversationDeleting(id, true)
+	}
+	defer func() {
+		for _, id := range ids {
+			s.markConversationDeleting(id, false)
+		}
+	}()
 	for _, id := range ids {
 		s.cancelConversation(id)
 		s.cancelConversationDelegations(id)

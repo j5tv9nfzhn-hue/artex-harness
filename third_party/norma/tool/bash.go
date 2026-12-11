@@ -54,7 +54,11 @@ func NewBash() CoreTool {
 			"required":   []any{"command"},
 		},
 		Permissions: bashPermissions,
-		Run:         runBash,
+		// Read-only commands may overlap other safe tools; mutating commands,
+		// redirects, substitutions and background jobs stay exclusive. This only
+		// decides executor overlap — hooks and approvals still run per call.
+		Concurrent: bashConcurrent,
+		Run:        runBash,
 	})
 }
 

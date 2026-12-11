@@ -44,6 +44,9 @@ func (s *Server) notifyConversationDelegation(key, text string) bool {
 	if err != nil || id <= 0 {
 		return false
 	}
+	if s.conversationDeleting(id) {
+		return false
+	}
 	c, err := s.m.pg.GetConversation(id)
 	if err != nil || c == nil || c.Archived {
 		return false
@@ -77,6 +80,12 @@ func (s *Server) appendDelegationNotice(c *db.Conversation, text string) {
 	if _, err := s.m.pg.AppendConvActivity(c.ID, db.Activity{
 		Worker: c.AgentKey, Kind: "user", Summary: firstLine(text, 200), Detail: text,
 	}); err != nil {
+		// A concurrent DELETE can win between the existence check and this
+		// insert; the conversation is gone, so dropping the card is correct and
+		// not an error worth logging.
+		if cur, _ := s.m.pg.GetConversation(c.ID); cur == nil {
+			return
+		}
 		log.Printf("[conv %d] 记录子代理完成通知失败: %v", c.ID, err)
 		return
 	}
@@ -297,4 +306,27 @@ func (s *Server) drainConvSteers(id int64) bool {
 	// instruction. Pass the text as the draft label so the live preview matches.
 	s.runConversation(c, joined, s.convBusyKey(c.ID), joined)
 	return true
+}
+
+// markConversationDeleting suppresses completion notifications while the
+// conversation row is being removed. Cleared by the delete handler after the
+// DELETE commits; a notification that already passed the check is still
+// dropped by appendDelegationNotice's post-error existence check.
+func (s *Server) markConversationDeleting(id int64, deleting bool) {
+	s.convNoteMu.Lock()
+	defer s.convNoteMu.Unlock()
+	if s.convDeleting == nil {
+		s.convDeleting = map[int64]bool{}
+	}
+	if deleting {
+		s.convDeleting[id] = true
+	} else {
+		delete(s.convDeleting, id)
+	}
+}
+
+func (s *Server) conversationDeleting(id int64) bool {
+	s.convNoteMu.Lock()
+	defer s.convNoteMu.Unlock()
+	return s.convDeleting[id]
 }

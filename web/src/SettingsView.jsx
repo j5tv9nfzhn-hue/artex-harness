@@ -365,6 +365,7 @@ export default function SettingsView({ open, onOpenChange, initialSection, appea
   const [runErr, setRunErr] = useState("");
   const [runBusy, setRunBusy] = useState({});
   const [subagentMaxDraft, setSubagentMaxDraft] = useState("0");
+  const [toolMaxDraft, setToolMaxDraft] = useState("0");
   async function clearLogs() {
     if (clearingLogs) return;
     setClearingLogs(true);
@@ -383,6 +384,7 @@ export default function SettingsView({ open, onOpenChange, initialSection, appea
       const d = await jfetch("/api/settings");
       setRunSettings(d || {});
       setSubagentMaxDraft(String(d?.subagent_max_parallel ?? 0));
+      setToolMaxDraft(String(d?.tool_max_concurrency ?? 0));
     } catch (e) { setRunErr(e.message); }
   };
   useEffect(() => {
@@ -414,6 +416,18 @@ export default function SettingsView({ open, onOpenChange, initialSection, appea
     } catch (e) { say(`保存失败：${e.message}`, true); }
     finally { setRunBusy((b) => ({ ...b, subagent_opening_mode: false })); }
   }
+  async function saveToolMax() {
+    const n = Number(toolMaxDraft);
+    if (!Number.isInteger(n) || n < 0 || n > 256) { say("工具并发上限需为 0–256 的整数（0 = 默认 25）", true); return; }
+    setRunBusy((b) => ({ ...b, tool_max_concurrency: true }));
+    try {
+      await jfetch("/api/settings", { method: "PUT", body: JSON.stringify({ tool_max_concurrency: n }) });
+      setRunSettings((s) => ({ ...s, tool_max_concurrency: n }));
+      say(n > 0 ? `工具并发上限已设为 ${n}` : "工具并发已恢复默认（25）");
+    } catch (e) { say(`保存失败：${e.message}`, true); }
+    finally { setRunBusy((b) => ({ ...b, tool_max_concurrency: false })); }
+  }
+
   async function saveSubagentMax() {
     const n = Number(subagentMaxDraft);
     if (!Number.isInteger(n) || n < 0) { say("子代理并发上限需为 ≥ 0 的整数（0 = 不限）", true); return; }
@@ -872,6 +886,19 @@ export default function SettingsView({ open, onOpenChange, initialSection, appea
                       <Button size="1" variant="soft"
                         disabled={!!runBusy.subagent_max_parallel}
                         onClick={saveSubagentMax}>保存</Button>
+                    </Flex>
+                    <Flex align="center" gap="3" style={{ maxWidth: 640 }}>
+                      <Box style={{ flex: 1, minWidth: 0 }}>
+                        <Text size="2">工具最大并发数量</Text>
+                        <Text size="1" color="gray" style={{ display: "block", lineHeight: 1.6 }}>
+                          同一对话轮次内同时执行的工具调用上限；只控制并行度，不改变每个工具自身的审计钩子与人工授权检查。0 = 默认 25，下一轮生效。
+                        </Text>
+                      </Box>
+                      <TextField.Root size="2" style={{ width: 72 }} value={toolMaxDraft}
+                        onChange={(e) => setToolMaxDraft(e.target.value)} />
+                      <Button size="1" variant="soft"
+                        disabled={!!runBusy.tool_max_concurrency}
+                        onClick={saveToolMax}>保存</Button>
                     </Flex>
                     <Flex align="center" gap="3" style={{ maxWidth: 640 }}>
                       <Box style={{ flex: 1, minWidth: 0 }}>

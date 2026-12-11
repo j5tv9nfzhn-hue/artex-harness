@@ -4,6 +4,7 @@ import (
 	"context"
 	"encoding/json"
 	"iter"
+	"sync"
 	"sync/atomic"
 	"testing"
 	"time"
@@ -103,5 +104,96 @@ func TestStreamingToolExecutionOverlapsStream(t *testing.T) {
 		}
 	case <-time.After(3 * time.Second):
 		t.Fatal("deadlock: tool did not execute during streaming (FR-01.4 regression)")
+	}
+}
+
+// TestParallelToolStartsKeepTheirOwnArguments is the regression anchor for
+// providers that announce several tool calls before streaming their arguments
+// (or interleave the fragments). Each call must be reassembled from its own
+// ToolIndex; the old single "current tool" buffer finalized the first call with
+// empty input and appended later fragments to the wrong call.
+func TestParallelToolStartsKeepTheirOwnArguments(t *testing.T) {
+	var seenMu sync.Mutex
+	seen := map[string]string{}
+	probe := tool.Build(tool.Spec{
+		Name: "probe",
+		Schema: map[string]any{
+			"type":       "object",
+			"properties": map[string]any{"id": map[string]any{"type": "string"}},
+		},
+		ReadOnly:   func(json.RawMessage) bool { return true },
+		Concurrent: func(json.RawMessage) bool { return true },
+		Permissions: func(context.Context, json.RawMessage, permission.Context) permission.Decision {
+			return permission.Allowed()
+		},
+		Run: func(_ context.Context, in json.RawMessage, _ *tool.ToolContext) (tool.Result, error) {
+			var v struct {
+				ID string `json:"id"`
+			}
+			json.Unmarshal(in, &v)
+			seenMu.Lock()
+			seen[v.ID] = string(in)
+			seenMu.Unlock()
+			return tool.Text("ok"), nil
+		},
+	})
+
+	var turn int32
+	callModel := func(_ context.Context, _ llm.CompletionRequest) iter.Seq2[llm.StreamEvent, error] {
+		n := atomic.AddInt32(&turn, 1)
+		return func(yield func(llm.StreamEvent, error) bool) {
+			if n > 1 {
+				yield(llm.StreamEvent{Type: llm.SETextDelta, Text: "done"}, nil)
+				yield(llm.StreamEvent{Type: llm.SEMessageDelta, StopReason: "end_turn"}, nil)
+				yield(llm.StreamEvent{Type: llm.SEMessageStop}, nil)
+				return
+			}
+			// Both starts arrive before either call's arguments.
+			yield(llm.StreamEvent{Type: llm.SEToolUseStart, ToolID: "a", ToolName: "probe", ToolIndex: 0}, nil)
+			yield(llm.StreamEvent{Type: llm.SEToolUseStart, ToolID: "b", ToolName: "probe", ToolIndex: 1}, nil)
+			yield(llm.StreamEvent{Type: llm.SEToolInputJSON, Text: `{"id":`, ToolIndex: 0}, nil)
+			yield(llm.StreamEvent{Type: llm.SEToolInputJSON, Text: `{"id":`, ToolIndex: 1}, nil)
+			yield(llm.StreamEvent{Type: llm.SEToolInputJSON, Text: `"a"}`, ToolIndex: 0}, nil)
+			yield(llm.StreamEvent{Type: llm.SEToolInputJSON, Text: `"b"}`, ToolIndex: 1}, nil)
+			yield(llm.StreamEvent{Type: llm.SEMessageDelta, StopReason: "tool_use"}, nil)
+			yield(llm.StreamEvent{Type: llm.SEMessageStop}, nil)
+		}
+	}
+
+	in := QueryInput{
+		Messages:       []llm.Message{llm.UserText("go")},
+		Tools:          tool.NewRegistry(probe),
+		PermissionMode: permission.ModeBypass,
+	}
+	var term *Terminal
+	for ev, err := range Query(context.Background(), in, QueryDeps{CallModel: callModel}) {
+		if err != nil {
+			t.Fatalf("event err: %v", err)
+		}
+		if ev.Kind == KindResult {
+			term = ev.Terminal
+		}
+	}
+	if term == nil || term.Reason != ReasonCompleted {
+		t.Fatalf("terminal=%+v", term)
+	}
+	seenMu.Lock()
+	defer seenMu.Unlock()
+	if seen["a"] != `{"id":"a"}` || seen["b"] != `{"id":"b"}` {
+		t.Fatalf("tool inputs crossed: %+v", seen)
+	}
+	var uses, results int
+	for _, b := range term.Messages[1].Content {
+		if b.Type == llm.BlockToolUse {
+			uses++
+		}
+	}
+	for _, b := range term.Messages[2].Content {
+		if b.Type == llm.BlockToolResult {
+			results++
+		}
+	}
+	if uses != 2 || results != 2 {
+		t.Fatalf("uses=%d results=%d messages=%+v", uses, results, term.Messages)
 	}
 }

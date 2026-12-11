@@ -155,6 +155,7 @@ type StreamEvent struct {
 	Text       string
 	ToolID     string
 	ToolName   string
+	ToolIndex  int // which parallel tool call a start/input fragment belongs to
 	StopReason string
 	Usage      Usage
 }
@@ -209,11 +210,16 @@ type Provider interface {
 type Accumulator struct {
 	blocks     []ContentBlock
 	toolInputs []*strings.Builder
-	textBuf    *strings.Builder
-	thinkBuf   *strings.Builder
-	thinkSig   string
-	StopReason string
-	Usage      Usage
+	// toolByIndex/lastTool keep parallel tool arguments with their own call;
+	// appending to the last builder corrupts a response that starts several
+	// calls together or interleaves their fragments.
+	toolByIndex map[int]*strings.Builder
+	lastTool    *strings.Builder
+	textBuf     *strings.Builder
+	thinkBuf    *strings.Builder
+	thinkSig    string
+	StopReason  string
+	Usage       Usage
 }
 
 // NewAccumulator returns an empty Accumulator.
@@ -242,10 +248,18 @@ func (a *Accumulator) Add(ev StreamEvent) {
 		a.flushText()
 		a.flushThinking()
 		a.blocks = append(a.blocks, ContentBlock{Type: BlockToolUse, ID: ev.ToolID, Name: ev.ToolName})
-		a.toolInputs = append(a.toolInputs, &strings.Builder{})
+		b := &strings.Builder{}
+		a.toolInputs = append(a.toolInputs, b)
+		if a.toolByIndex == nil {
+			a.toolByIndex = map[int]*strings.Builder{}
+		}
+		a.toolByIndex[ev.ToolIndex] = b
+		a.lastTool = b
 	case SEToolInputJSON:
-		if n := len(a.toolInputs); n > 0 {
-			a.toolInputs[n-1].WriteString(ev.Text)
+		if b := a.toolByIndex[ev.ToolIndex]; b != nil {
+			b.WriteString(ev.Text)
+		} else if a.lastTool != nil {
+			a.lastTool.WriteString(ev.Text)
 		}
 	case SEMessageDelta:
 		if ev.StopReason != "" {

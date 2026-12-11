@@ -606,6 +606,13 @@ func (r *Registry) Finish(id string, status Status, result, errText string) {
 // ordinary failure. The journal persists the flag automatically (Record is
 // marshalled whole), so a restarted process still lists it.
 func (r *Registry) FinishWithRefused(id string, status Status, result, errText string, refused bool) {
+	r.finish(id, status, result, errText, refused, true)
+}
+
+// finish records a terminal state. notify=false is used when the parent
+// conversation is being deleted: the parent is gone, so queueing a completion
+// notification can only race the DELETE and fail with a foreign-key error.
+func (r *Registry) finish(id string, status Status, result, errText string, refused, notify bool) {
 	r.mu.Lock()
 	defer r.mu.Unlock()
 	e, ok := r.entries[id]
@@ -621,7 +628,7 @@ func (r *Registry) FinishWithRefused(id string, status Status, result, errText s
 	if e.cancel != nil {
 		e.cancel()
 	}
-	if e.rec.Background {
+	if e.rec.Background && notify {
 		r.pending = append(r.pending, Notification{
 			TaskID: id, AgentType: e.rec.AgentType, Status: status,
 			OutputPath: e.rec.OutputPath, Summary: clip(result, 1500), // 通知正文带到 1500 字：父级无需为读结果多花一次工具调用即可行动；全文仍在 output-file
@@ -631,7 +638,15 @@ func (r *Registry) FinishWithRefused(id string, status Status, result, errText s
 }
 
 // Kill terminates a running delegation. Returns false if unknown/terminal.
-func (r *Registry) Kill(id string) bool {
+func (r *Registry) Kill(id string) bool { return r.kill(id, true) }
+
+// KillSilent terminates a running delegation without queueing a completion
+// notification. The conversation delete/archive path uses it: the parent row
+// disappears immediately afterwards, so a notification would race the DELETE
+// and hit conversation_activities' foreign key.
+func (r *Registry) KillSilent(id string) bool { return r.kill(id, false) }
+
+func (r *Registry) kill(id string, notify bool) bool {
 	r.mu.Lock()
 	e, ok := r.entries[id]
 	if !ok || e.rec.Status.Terminal() {
@@ -643,7 +658,7 @@ func (r *Registry) Kill(id string) bool {
 	if cancel != nil {
 		cancel()
 	}
-	r.Finish(id, StatusKilled, "", "delegation stopped by operator")
+	r.finish(id, StatusKilled, "", "delegation stopped by operator", false, notify)
 	return true
 }
 

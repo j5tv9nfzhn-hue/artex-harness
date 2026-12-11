@@ -12,11 +12,18 @@ import (
 type Accumulator struct {
 	blocks     []ContentBlock
 	toolInputs []*strings.Builder
-	textBuf    *strings.Builder
-	thinkBuf   *strings.Builder
-	thinkSig   string // signature for the current thinking block
-	StopReason string
-	Usage      Usage
+	// toolByIndex routes argument fragments to the tool call they belong to.
+	// Providers stream parallel tool calls with an index; appending to the last
+	// builder corrupts arguments whenever a provider batches starts or
+	// interleaves fragments. lastTool is the fallback for providers that omit
+	// the index (their calls are sequential by definition).
+	toolByIndex map[int]*strings.Builder
+	lastTool    *strings.Builder
+	textBuf     *strings.Builder
+	thinkBuf    *strings.Builder
+	thinkSig    string // signature for the current thinking block
+	StopReason  string
+	Usage       Usage
 }
 
 // NewAccumulator returns an empty Accumulator.
@@ -45,10 +52,20 @@ func (a *Accumulator) Add(ev StreamEvent) {
 		a.flushText()
 		a.flushThinking()
 		a.blocks = append(a.blocks, ContentBlock{Type: BlockToolUse, ID: ev.ToolID, Name: ev.ToolName})
-		a.toolInputs = append(a.toolInputs, &strings.Builder{})
+		b := &strings.Builder{}
+		a.toolInputs = append(a.toolInputs, b)
+		if a.toolByIndex == nil {
+			a.toolByIndex = map[int]*strings.Builder{}
+		}
+		a.toolByIndex[ev.ToolIndex] = b
+		a.lastTool = b
 	case SEToolInputJSON:
-		if n := len(a.toolInputs); n > 0 {
-			a.toolInputs[n-1].WriteString(ev.Text)
+		if b := a.toolByIndex[ev.ToolIndex]; b != nil {
+			b.WriteString(ev.Text)
+		} else if a.lastTool != nil {
+			// Provider omitted the index: calls are sequential, so the most
+			// recently started tool owns the fragment.
+			a.lastTool.WriteString(ev.Text)
 		}
 	case SEMessageDelta:
 		if ev.StopReason != "" {

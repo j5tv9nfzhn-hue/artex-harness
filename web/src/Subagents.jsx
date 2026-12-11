@@ -7,6 +7,8 @@ import { motion } from "motion/react";
 import { ArrowLeft, ChevronRight, Copy, Loader2, RefreshCw, Square, Users, Wrench, X, XCircle } from "lucide-react";
 import { toast } from "./toast.jsx";
 import ThinkingLine from "./ThinkingLine.jsx";
+import { useDisclosure } from "./hooks/useDisclosure.js";
+import { readScrollMemory, writeScrollMemory } from "./lib/scroll.js";
 
 /* 子代理侧栏 —— 按 Zcode 桌面端（packages/tui/src/app-sidebar-subagents.tsx /
  * app-subagent-view.tsx / app-subagents.ts）重做：
@@ -168,9 +170,10 @@ export default function Subagents({ convId, live, thinkingOpen = false, onClose,
   const selRow = (rows || []).find((r) => r.delegation_id && r.delegation_id === sel?.delegation_id) || sel;
 
   // 明细滚动语义（结合 Zcode 与实机体验）：
-  //   · 打开/切换子代理：定位到底部一次；运行中保持跟随（方便盯进度）；
-  //   · 子代理完成瞬间：再定位一次（此时工具与思考已折叠、最终正文在末端），
-  //     随后停止自动跟随——完成后的轮询不再强制滚底；
+  //   · 打开/切换子代理：优先恢复该 child 自己的阅读位置；没有记忆时，运行中
+  //     定位到底部并跟随，已完成则停在顶部，不强制把旧结果拉到底；
+  //   · 子代理完成瞬间：只有原本就在跟随时才定位一次；用户已上滚阅读历史时
+  //     不抢位置；
   //   · 任意手动滚动离开底部立即脱离；用户自己滚回真正底部（≤2px）恢复跟随。
   // 程序化滚动以 lastScrollTop 回声过滤（对应 OpenTUI 的 _isApplyingStickyScroll）。
   const scrollRef = useRef(null);
@@ -179,44 +182,67 @@ export default function Subagents({ convId, live, thinkingOpen = false, onClose,
   const justCompleted = useRef(false);
   const prevState = useRef(null);
   const lastScrollTop = useRef(0);
+  const openTarget = useRef(null);
   const atBottom = (el) => el.scrollHeight - el.scrollTop - el.clientHeight <= 2;
+  const memoryKey = useCallback((row) => (
+    row ? `subagent:${convId}:${row.delegation_id || row.agent_id || ""}` : ""
+  ), [convId]);
   // 先检测 running → 完成 的跃迁，滚动 effect 才好在同一次提交里做“完成定位”。
   useLayoutEffect(() => {
     if (prevState.current === "running" && selRow?.state !== "running") justCompleted.current = true;
     prevState.current = selRow?.state ?? null;
   }, [selRow?.state]);
+  // 切换 child 时只恢复该 child 的记忆；没有记忆就按状态决定初始位置。
+  useLayoutEffect(() => {
+    const saved = readScrollMemory(memoryKey(sel));
+    openTarget.current = saved || null;
+    stickRef.current = saved ? saved.atBottom : true;
+    lastScrollTop.current = 0;
+  }, [sel?.delegation_id, sel?.agent_id, memoryKey]);
   // 滚动必须跟着 DOM 提交走：useEffect 晚于绘制，rAF 也可能赶在 React 提交
   // 之前读到旧 scrollHeight。useLayoutEffect 在提交后、绘制前执行，此时新行
   // 已经在 DOM 里；滚完立刻同步 lastScrollTop，让 scroll 事件回声直接 return。
-  useLayoutEffect(() => {
-    stickRef.current = true;
-    lastScrollTop.current = 0;
-  }, [sel?.delegation_id, sel?.agent_id]);
   useLayoutEffect(() => {
     if (!sel) return;
     const el = scrollRef.current;
     if (!el) return;
     if (pendingOpen.current) {
       if (!detail && !detailErr) return; // 打开的一帧还没有正文，等它就位再定位
-      el.scrollTop = el.scrollHeight;
+      const saved = openTarget.current;
+      const running = selRow?.state === "running";
+      if (saved) {
+        const max = Math.max(0, el.scrollHeight - el.clientHeight);
+        el.scrollTop = saved.atBottom ? el.scrollHeight : Math.min(saved.scrollTop, max);
+        stickRef.current = running && saved.atBottom;
+      } else if (running) {
+        el.scrollTop = el.scrollHeight;
+        stickRef.current = true;
+      } else {
+        el.scrollTop = 0;
+        stickRef.current = false;
+      }
       lastScrollTop.current = el.scrollTop;
       pendingOpen.current = false;
-      // 打开一个已经结束的子代理：定位一次后就不再跟随轮询。
-      if (selRow?.state !== "running") stickRef.current = false;
+      openTarget.current = null;
+      writeScrollMemory(memoryKey(selRow), { scrollTop: el.scrollTop, atBottom: atBottom(el) });
       return;
     }
     if (justCompleted.current) {
-      el.scrollTop = el.scrollHeight;
-      lastScrollTop.current = el.scrollTop;
-      justCompleted.current = false;
+      // 跟随中的操作者期待看到最后结果；已经手动偏离的人不该被拽回底部。
+      if (stickRef.current) {
+        el.scrollTop = el.scrollHeight;
+        lastScrollTop.current = el.scrollTop;
+        writeScrollMemory(memoryKey(selRow), { scrollTop: el.scrollTop, atBottom: true });
+      }
       stickRef.current = false;
+      justCompleted.current = false;
       return;
     }
     if (!stickRef.current) return;
     if (selRow?.state !== "running") return; // 结束后的轮询更新不再强制滚底
     el.scrollTop = el.scrollHeight;
     lastScrollTop.current = el.scrollTop;
-  }, [detail, detailErr, sel, rows]);
+  }, [detail, detailErr, sel, rows, memoryKey, selRow?.state]);
   const onDetailWheel = (e) => {
     if (!sel) return;
     if (e.deltaY < 0) { stickRef.current = false; return; }
@@ -233,10 +259,11 @@ export default function Subagents({ convId, live, thinkingOpen = false, onClose,
     // 平滑滚动/拖滚动条每次只动几像素也要算数。
     stickRef.current = atBottom(el);
     lastScrollTop.current = top;
+    writeScrollMemory(memoryKey(selRow), { scrollTop: top, atBottom: atBottom(el) });
   };
 
   // 进入明细：干净状态下加载；定位由 layout effect 在 detail 就位后执行一次
-  // （pendingOpen），打开运行中的行随后保持跟随，打开已结束的行定位后停止。
+  // （pendingOpen）。运行中无记忆时贴底跟随；已完成无记忆时停在顶部，不强制贴底。
   const open = useCallback((row) => {
     if (!row?.agent_id && !row?.delegation_id) { setSel(row); return; }
     setSel(row);
@@ -252,6 +279,8 @@ export default function Subagents({ convId, live, thinkingOpen = false, onClose,
   // Zcode semantics stay: back restores the list and drops the selection.
   const detailTab = !!(initialAgentId || initialDelegationId);
   const back = useCallback(() => {
+    const el = scrollRef.current;
+    if (el && selRow) writeScrollMemory(memoryKey(selRow), { scrollTop: el.scrollTop, atBottom: atBottom(el) });
     if (detailTab && onClose) {
       onClose();
       return;
@@ -261,7 +290,7 @@ export default function Subagents({ convId, live, thinkingOpen = false, onClose,
     justCompleted.current = false;
     lastScrollTop.current = 0;
     if (scrollRef.current) scrollRef.current.scrollTop = 0;
-  }, [detailTab, onClose]);
+  }, [detailTab, onClose, memoryKey, selRow]);
 
   useEffect(() => { setSel(null); setEndedOpen(false); }, [convId]);
 
@@ -536,10 +565,11 @@ function SubagentRow({ row: r, onPick, onOpen, onStop }) {
  * live 流、步骤记录、空态与错误重试。 */
 function SubagentDetail({ row, detail, err, busy, onRetry, thinkingOpen = false }) {
   const steps = (detail && detail.steps) || [];
-  // 完成后（已完成 / 失败 / 中断）：思考与工具全部折叠，只留最终输出正文；
-  // 每一条都可点开，默认折叠（与 Zcode 的思考行默认 "+" 一致）。运行中思考
-  // 仍按设置（外观）的默认值展开。
+  const detailKey = row?.delegation_id || row?.agent_id || "";
   const completed = row.state !== "running";
+  // 折叠状态按 child + 步骤身份保存：轮询刷新、切走再回来都不丢用户刚展开的
+  // 详情。运行中思考按「外观」默认值；结束后默认收起，但 useDisclosure 会
+  // 保留操作者手动展开的选择，不会被完成事件覆盖。
   return (
     <Flex direction="column" gap="3">
       {row.prompt ? (
@@ -575,7 +605,7 @@ function SubagentDetail({ row, detail, err, busy, onRetry, thinkingOpen = false 
             </Flex>
             {row.live ? (
               row.live_kind === "thinking" ? (
-                <ThinkingLine text={row.live} live />
+                <ThinkingLine rowKey={`${detailKey}:live`} text={row.live} live />
               ) : (
                 <div className="md">
                   <Markdown remarkPlugins={[remarkGfm]}>{row.live}</Markdown>
@@ -592,8 +622,10 @@ function SubagentDetail({ row, detail, err, busy, onRetry, thinkingOpen = false 
         <Text size="1" color="gray">{detail.note || "这个子代理没有可显示的内容。"}</Text>
       ) : null}
 
-      {steps.map((s, i) => (
-        <Flex key={i} direction="column" gap="1">
+      {steps.map((s, i) => {
+        const stepKey = `${detailKey}:step:${i}:${s.ts || ""}`;
+        return (
+        <Flex key={stepKey} direction="column" gap="1">
           <Flex align="center" gap="2">
             <Text size="1" color="gray" style={{ letterSpacing: ".06em" }}>
               {s.role === "user" ? "提示" : s.thinking ? "思考" : s.tool ? "工具" : "回复"}
@@ -609,28 +641,29 @@ function SubagentDetail({ row, detail, err, busy, onRetry, thinkingOpen = false 
               <Markdown remarkPlugins={[remarkGfm]}>{s.text}</Markdown>
             </div>
           )) : null}
-          {s.thinking ? <ThinkingLine text={s.thinking} defaultOpen={completed ? false : thinkingOpen} /> : null}
-          {s.tool ? <SubagentToolStep s={s} /> : null}
+          {s.thinking ? <ThinkingLine rowKey={`${stepKey}:thinking`} text={s.thinking} defaultOpen={completed ? false : thinkingOpen} /> : null}
+          {s.tool ? <SubagentToolStep s={s} stepKey={stepKey} /> : null}
           {!s.text && !s.thinking && !s.tool && s.result ? (
             <Code size="1" variant="ghost" className="mono" style={{ display: "block", maxHeight: 200, overflow: "auto" }}>{s.result}</Code>
           ) : null}
         </Flex>
-      ))}
+        );
+      })}
     </Flex>
   );
 }
 
 /* 子代理的工具调用与主对话流同一折叠习语：28px 条，展开看输入/输出，
  * 关闭时不截断任何内容。 */
-function SubagentToolStep({ s }) {
-  const [open, setOpen] = useState(false);
+function SubagentToolStep({ s, stepKey }) {
+  const [open, setOpen] = useDisclosure(`subtool:${stepKey}`, false);
   const preview = String(s.args || "").replace(/\s+/g, " ").trim();
   const errorPreview = String(s.result || "").replace(/\s+/g, " ").trim();
   return (
     <motion.div initial={{ opacity: 0, y: 2 }} animate={{ opacity: 1, y: 0 }} transition={{ duration: 0.12 }}
                 className="tool-call-wrap">
       <div className={"tool-call" + (s.is_error ? " tool-call--error" : "")}>
-        <button type="button" className="tool-call__head" aria-expanded={open} onClick={() => setOpen((v) => !v)}>
+        <button type="button" className="tool-call__head" aria-expanded={open} onClick={() => setOpen((v) => !v, { user: true })}>
           <ChevronRight size={11} className="tool-call__chev" style={{ transform: open ? "rotate(90deg)" : "none" }} />
           <Wrench size={11} color="var(--c-ink-3)" />
           <Text size="1" weight="medium" className="tool-call__name">{s.tool}</Text>

@@ -28,10 +28,16 @@ const (
 
 // StreamEvent is one normalized model-level streaming event (FR-03.5).
 type StreamEvent struct {
-	Type       StreamEventType
-	Text       string // text/thinking/tool_input JSON fragment
-	ToolID     string // tool_use_start
-	ToolName   string // tool_use_start
+	Type     StreamEventType
+	Text     string // text/thinking/tool_input JSON fragment
+	ToolID   string // tool_use_start
+	ToolName string // tool_use_start
+	// ToolIndex identifies which tool call a tool_use_start/tool_input_delta
+	// belongs to. Consumers must route argument fragments by this index rather
+	// than assuming the last started tool is the one being streamed; parallel
+	// calls can start together or interleave. Providers that omit the wire
+	// index leave it at zero and stream calls sequentially.
+	ToolIndex  int
 	StopReason string // message_delta
 	Usage      Usage  // message_start / message_delta
 }

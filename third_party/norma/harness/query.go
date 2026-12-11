@@ -836,25 +836,49 @@ func (l *loop) streamAndExecute(schemas []llm.ToolSchema) (asst llm.Message, exe
 	exec = newStreamExec(l)
 	acc := llm.NewAccumulator()
 
-	var building bool
-	var curID, curName string
-	var curInput strings.Builder
-	finalizeTool := func() bool { // false = consumer stopped
-		if !building {
+	// Parallel tool calls need one argument buffer per call, not one "current"
+	// buffer: providers may announce several starts in the same frame or
+	// interleave argument fragments. Routing by ToolIndex keeps each call's
+	// JSON intact; a provider that omits the index stays sequential, so the
+	// most recently started open call owns the fragment.
+	type toolBuild struct {
+		id, name string
+		index    int
+		input    strings.Builder
+		gotInput bool
+		open     bool
+	}
+	var open []*toolBuild
+	byIndex := map[int]*toolBuild{}
+	finalizeTool := func(b *toolBuild) bool { // false = consumer stopped
+		if b == nil || !b.open {
 			return true
 		}
-		building = false
-		raw := strings.TrimSpace(curInput.String())
-		curInput.Reset()
+		b.open = false
+		for i, o := range open {
+			if o == b {
+				open = append(open[:i], open[i+1:]...)
+				break
+			}
+		}
+		raw := strings.TrimSpace(b.input.String())
 		if raw == "" || !jsonValid(raw) {
 			raw = "{}"
 		}
-		block := llm.ContentBlock{Type: llm.BlockToolUse, ID: curID, Name: curName, Input: []byte(raw)}
+		block := llm.ContentBlock{Type: llm.BlockToolUse, ID: b.id, Name: b.name, Input: []byte(raw)}
 		if !l.emit(Event{Kind: KindToolUse, ToolUse: &block}) {
 			return false
 		}
 		exec.add(block)
 		return exec.drain()
+	}
+	finalizeAll := func() bool {
+		for len(open) > 0 {
+			if !finalizeTool(open[0]) {
+				return false
+			}
+		}
+		return true
 	}
 
 	for ev, e := range l.deps.CallModel(l.ctx, req) {
@@ -863,14 +887,18 @@ func (l *loop) streamAndExecute(schemas []llm.ToolSchema) (asst llm.Message, exe
 			break
 		}
 		if ev.Type == llm.SEToolInputJSON {
-			if building {
-				curInput.WriteString(ev.Text)
+			b := byIndex[ev.ToolIndex]
+			if b == nil || !b.open {
+				if n := len(open); n > 0 {
+					b = open[n-1]
+				}
+			}
+			if b != nil && b.open {
+				b.input.WriteString(ev.Text)
+				b.gotInput = true
 			}
 			acc.Add(ev)
 			continue
-		}
-		if !finalizeTool() {
-			return asst, exec, "", nil, true, false
 		}
 		switch ev.Type {
 		case llm.SETextDelta:
@@ -882,11 +910,30 @@ func (l *loop) streamAndExecute(schemas []llm.ToolSchema) (asst llm.Message, exe
 				return asst, exec, "", nil, true, false
 			}
 		case llm.SEToolUseStart:
-			curID, curName, building = ev.ToolID, ev.ToolName, true
+			// A start on an index that is still open is a new call reusing the
+			// index (provider omitted it); close the old one first. Otherwise,
+			// close only calls whose arguments already arrived: that preserves
+			// the execute-while-streaming behaviour for sequential providers
+			// without truncating a batch whose starts share one frame.
+			if prev := byIndex[ev.ToolIndex]; prev != nil && prev.open {
+				if !finalizeTool(prev) {
+					return asst, exec, "", nil, true, false
+				}
+			}
+			for _, b := range append([]*toolBuild(nil), open...) {
+				if b.gotInput {
+					if !finalizeTool(b) {
+						return asst, exec, "", nil, true, false
+					}
+				}
+			}
+			b := &toolBuild{id: ev.ToolID, name: ev.ToolName, index: ev.ToolIndex, open: true}
+			open = append(open, b)
+			byIndex[ev.ToolIndex] = b
 		}
 		acc.Add(ev)
 	}
-	if !finalizeTool() {
+	if !finalizeAll() {
 		return asst, exec, "", nil, true, false
 	}
 	l.usage.Add(acc.Usage)

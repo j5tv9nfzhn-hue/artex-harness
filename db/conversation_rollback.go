@@ -22,7 +22,7 @@ type RollbackTurn struct {
 	Draft      string // 原始消息正文（附件消息取 text 字段）
 	LastSeq    int64  // 删除后剩余活动的最大 id，客户端用它重置 since 游标
 	CutID      int64  // 被当作切点的用户活动 id（终点校验）
-	CutOrdinal int64  // 切点是人类第几条消息（跳过通知计数），transcript 截断用
+	CutOrdinal int64  // 切点是人类第几条消息（1-based，含切点；跳过通知计数），transcript 截断用
 	HasAttach  bool
 }
 
@@ -80,25 +80,42 @@ WHERE conversation_id=$1 AND id >= $2 AND revision > 0`, convID, userID).Scan(&r
 		return nil, err
 	}
 
-	if _, err := tx.ExecContext(ctx, `DELETE FROM conversation_activities WHERE conversation_id=$1 AND id >= $2`, convID, userID); err != nil {
+	// Count the cut turn BEFORE deleting it: the transcript truncation consumes
+	// this 1-based ordinal, and counting after the DELETE would point one turn
+	// too early (the previous completed turn would be dropped as well).
+	var cutOrdinal int64
+	if err := tx.QueryRowContext(ctx, `
+SELECT count(*) FROM conversation_activities
+WHERE conversation_id=$1 AND kind='user' AND COALESCE(detail, '') NOT LIKE $2 AND id <= $3`,
+		convID, taskNotificationPrefix+"%", userID).Scan(&cutOrdinal); err != nil {
 		return nil, err
 	}
+
+	// A human message can land inside a turn that started from a notification or
+	// an earlier continuation (its revision predates the message id). Roll back
+	// that whole revision too, not just rows after the message: otherwise its
+	// pre-message activities survive and resurface under the next turn's reused
+	// revision number.
 	if rev > 0 {
+		if _, err := tx.ExecContext(ctx, `DELETE FROM conversation_activities WHERE conversation_id=$1 AND (id >= $2 OR revision >= $3)`, convID, userID, rev); err != nil {
+			return nil, err
+		}
 		if _, err := tx.ExecContext(ctx, `DELETE FROM conversation_revisions WHERE conversation_id=$1 AND revision >= $2`, convID, rev); err != nil {
 			return nil, err
 		}
-		if _, err := tx.ExecContext(ctx, `UPDATE conversations SET revision = GREATEST(revision - 1, 0) WHERE id=$1`, convID); err != nil {
+		// All revisions from the cut on are gone; the next turn must continue at
+		// rev-1, not merely one below the previous counter (a middle rollback can
+		// remove several revisions at once).
+		if _, err := tx.ExecContext(ctx, `UPDATE conversations SET revision = GREATEST($2 - 1, 0) WHERE id=$1`, convID, rev); err != nil {
+			return nil, err
+		}
+	} else {
+		if _, err := tx.ExecContext(ctx, `DELETE FROM conversation_activities WHERE conversation_id=$1 AND id >= $2`, convID, userID); err != nil {
 			return nil, err
 		}
 	}
 
-	out := &RollbackTurn{Revision: rev, Draft: detail.String, CutID: userID}
-	if err := tx.QueryRowContext(ctx, `
-SELECT count(*) FROM conversation_activities
-WHERE conversation_id=$1 AND kind='user' AND COALESCE(detail, '') NOT LIKE $2 AND id <= $3`,
-		convID, taskNotificationPrefix+"%", userID).Scan(&out.CutOrdinal); err != nil {
-		return nil, err
-	}
+	out := &RollbackTurn{Revision: rev, Draft: detail.String, CutID: userID, CutOrdinal: cutOrdinal}
 	if out.Draft == "" {
 		out.Draft = summary.String
 	}
