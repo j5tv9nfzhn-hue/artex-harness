@@ -1,3 +1,11 @@
+> **维护状态：暂停维护与开发**
+>
+> 本项目已暂时停止维护和开发。代码、文档与已发布的构建产物按现状保留；不再保证功能更新、问题响应或安全修复。请自行评估后决定是否继续使用。
+>
+> **Maintenance notice: development paused**
+>
+> This project is temporarily unmaintained. The code, documentation, and published artifacts are kept as-is; no feature updates, issue responses, or security fixes are guaranteed. Please evaluate before continuing to use it.
+
 <div align="center">
 
 <picture>
