@@ -140,10 +140,28 @@ func chatWorkDirSpec(workDir string) string {
 	return "\n\n**文件输出规约**：需要写文件时，一律写到工作目录 " + workDir + "（这是默认 CWD，相对路径即落在这里，也可用该绝对路径）——不要写 /tmp 或其他绝对路径。"
 }
 
-// chatSystem renders the DB-managed prompt body for agentKey. Custom agents have
-// no per-key in-code default, so DefaultAssistantPrompt is the render fallback.
+// chatSystem renders the DB-managed prompt body for agentKey. Built-in
+// pentest-capable conversation agents keep the ARTEX authorized-pentest role even
+// when the DB has no row; custom agents have no per-key in-code default, so
+// DefaultAssistantPrompt remains their render fallback.
 func chatSystem(agentKey, dataDir, workDir string) string {
-	return renderSystem(agentKey, DefaultAssistantPrompt, chatVars{DataDir: dataDir, Now: nowStr()}) + chatWorkDirSpec(workDir)
+	return renderSystem(agentKey, conversationDefaultPrompt(agentKey), chatVars{DataDir: dataDir, Now: nowStr()}) + chatWorkDirSpec(workDir)
+}
+
+// conversationDefaultPrompt returns the in-code fallback when agent_prompts has no
+// row for agentKey. harness is the console's default new-conversation agent and
+// must not degrade to a generic assistant: falling through to DefaultAssistantPrompt
+// dropped the "授权渗透测试" role and produced soft refusals on authorized work
+// (2026-12-11). The DB template still takes precedence via renderSystem.
+func conversationDefaultPrompt(agentKey string) string {
+	switch agentKey {
+	case "harness":
+		return harnessDefaultTmpl
+	case "pentest":
+		return pentestDefaultTmpl
+	default:
+		return DefaultAssistantPrompt
+	}
 }
 
 // chatVars carries the runtime variables a custom agent's prompt may reference.

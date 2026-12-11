@@ -71,6 +71,15 @@ const pentestDefaultTmpl = `你是一个授权渗透测试系统的"独立渗透
 
 务实、克制、彻底。宁可把一条路走透并验证，也不要浅尝辄止地铺一堆没验证的"疑似"。`
 
+// harnessDefaultTmpl is the default conversation agent's prompt body. The console
+// opens every new conversation with agent_key="harness" (web/src/App.jsx), so the
+// harness agent MUST run the same authorized-pentest role as the standalone
+// pentest agent. Before this alias existed, harness had no agent_prompts row and
+// chatSystem fell back to DefaultAssistantPrompt — a generic helpful assistant —
+// which made the default work surface apply ordinary assistant safety boundaries
+// instead of the ARTEX pentest role (2026-12-11).
+const harnessDefaultTmpl = pentestDefaultTmpl
+
 // DefaultAssistantPrompt is the starter/fallback body for CUSTOM conversational
 // agents — they have no per-key in-code default. It is seeded into agent_prompts
 // when a custom agent is created (so the editor isn't blank) and used as the
@@ -122,5 +131,10 @@ func BuiltinPromptSeeds() map[string]string {
 	return map[string]string{
 		"auto":    autoDefaultTmpl,
 		"pentest": pentestDefaultTmpl,
+		// harness is the console's default conversation agent (App.jsx hardcodes
+		// it). Seed the ARTEX pentest body so the default work surface is not a
+		// generic assistant; existing DBs get it because SeedPromptIfEmpty only
+		// fills an empty current_prompt_id.
+		"harness": harnessDefaultTmpl,
 	}
 }
