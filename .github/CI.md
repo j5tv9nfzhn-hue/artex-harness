@@ -19,6 +19,8 @@
 
 完整后端测试在 Linux 执行一次；数据库相关包补跑一次真实 PostgreSQL 测试。Windows 只在 amd64 构建中补基础单测，不在六个目标上重复完整后端测试或重新构建前端。选择单独的 Windows arm64 构建时该 amd64 单测步骤不会执行；全平台首发包含它。Windows arm64 的二进制由原生 Windows runner 交叉编译，不代表 ARM 机器运行验收。
 
+darwin 目标也在 Ubuntu runner 上交叉编译：`build.sh` 固定 `CGO_ENABLED=0`，产物是纯 Go 静态二进制，不需要 macOS 原生工具链。这样 macOS runner 容量紧张或排队时不会阻塞发布，同时减少一类 runner 开销。
+
 ### 隔离 PostgreSQL 门槛
 
 `backend` 的 PostgreSQL service 使用 `postgres:16-alpine`，独立临时数据库与用户均为 `artex_ci`，宿主机端口动态分配。该实例不挂载生产数据卷，job 结束即销毁。密码是只用于 CI 的公开测试字符串，包含引号、反斜线、空格、`$`、`@` 等字符，用于验证 pgx 的分字段环境凭据。

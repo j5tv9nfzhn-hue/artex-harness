@@ -122,7 +122,9 @@ export PLAN_SELECTED="$(printf '%s\n' "${SELECTED[@]}" | paste -sd, -)"
 python3 - <<'PY' > "$ACTION_DIR/matrix.json"
 import json, os
 version = os.environ["PLAN_VERSION"]
-runner = {"linux": "ubuntu-latest", "darwin": "macos-latest", "windows": "windows-latest"}
+# darwin binaries are pure Go (CGO_ENABLED=0), so cross-compile them on Ubuntu.
+# macOS runners are scarce and queue-prone; they buy nothing for a static binary.
+runner = {"linux": "ubuntu-latest", "darwin": "ubuntu-latest", "windows": "windows-latest"}
 items = []
 for t in os.environ["PLAN_SELECTED"].split(","):
     goos, goarch = t.split("/")
