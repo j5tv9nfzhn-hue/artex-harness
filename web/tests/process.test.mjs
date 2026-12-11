@@ -105,6 +105,46 @@ test("running marks only the last turn and its tail process group", () => {
   assert.equal(processGroups(turns[1])[0].running, true);
 });
 
+test("process rows after a mid-turn assistant body stay folded in the worklog", () => {
+  const turns = buildTranscript([
+    user("u1", "开始", 0),
+    thinking("t1", "计划", 1),
+    assistant("body", "我先看一下", 2),
+    tool("b1", "Bash", "one", 3),
+    tool("b2", "Bash", "two", 4),
+    thinking("t2", "继续", 5),
+  ], { running: true });
+  const [turn] = turns;
+
+  // The body is followed by more work, so it is narration, not the final
+  // answer: nothing may leak into the raw tail.
+  assert.equal(turn.work.type, "turnwork");
+  assert.equal(turn.tail.length, 0);
+  assert.equal(turn.work.blocks.some((block) => block.key === "body"), true);
+
+  // The same-name Bash runs collapse, then the following thinking row joins the
+  // same process group. The group is the last block, so it stays marked running.
+  const groups = processGroups(turn);
+  assert.equal(groups.length, 1);
+  assert.equal(groups[0].items.length, 2);
+  assert.equal(groups[0].items[0].items.length, 2);
+  assert.equal(groups[0].running, true);
+});
+
+test("a final assistant text after process rows stays outside the worklog", () => {
+  const turns = buildTranscript([
+    user("u1", "开始", 0),
+    thinking("t1", "计划", 1),
+    assistant("mid", "我先看一下", 2),
+    tool("b1", "Bash", "ls", 3),
+    assistant("final", "完成", 4),
+  ]);
+  const [turn] = turns;
+  assert.equal(turn.tail.length, 1);
+  assert.equal(turn.tail[0].key, "final");
+  assert.equal(turn.work.blocks.some((block) => block.key === "mid"), true);
+});
+
 test("the worklog duration uses the tool result completion time", () => {
   const turns = buildTranscript([
     user("u1", "跑一下", 0),

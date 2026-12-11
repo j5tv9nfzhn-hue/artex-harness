@@ -1420,7 +1420,7 @@ button.chip:hover:not(:disabled) { background: var(--c-hover-plate); color: var(
 .tool-call--error { border-color: var(--c-divider); }
 .tool-call__head {
   display: flex; align-items: center; gap: 7px;
-  width: 100%; min-height: 30px; padding: 5px 0;
+  width: 100%; min-height: 32px; padding: 7px 0;
   border: 0; background: transparent; text-align: left; cursor: pointer;
   color: var(--c-ink-3); font: inherit; font-size: 12px;
 }
@@ -1497,7 +1497,7 @@ button.chip:hover:not(:disabled) { background: var(--c-hover-plate); color: var(
 }
 .think-line__head {
   display: flex; align-items: center; gap: 7px;
-  width: 100%; min-height: 28px; padding: 4px 0;
+  width: 100%; min-height: 30px; padding: 6px 0;
   border: 0; background: transparent; text-align: left; cursor: pointer;
   color: var(--c-ink-3); font: inherit; font-size: 12px;
 }
@@ -1525,10 +1525,11 @@ button.chip:hover:not(:disabled) { background: var(--c-hover-plate); color: var(
  * Same borderless process-log idiom as the tool rows; the container only adds a
  * statistics line and a bounded inner scroll. No card, no surface. */
 .turn-log { display: flex; flex-direction: column; gap: 2px; min-width: 0; }
-.turn-work { min-width: 0; margin: 2px 0 6px; }
+.turn-log > .msg-wrap { margin-top: 4px; }
+.turn-work { min-width: 0; margin: 2px 0 8px; }
 .turn-work__head, .process-group__head {
   display: flex; align-items: center; gap: 7px; width: 100%;
-  min-height: 28px; padding: 4px 0;
+  min-height: 30px; padding: 5px 0;
   border: 0; background: transparent; text-align: left; cursor: pointer;
   color: var(--c-ink-3); font: inherit; font-size: 12px;
 }
@@ -1548,15 +1549,15 @@ button.chip:hover:not(:disabled) { background: var(--c-hover-plate); color: var(
   background: var(--c-status-running, var(--c-accent));
   animation: think-breathe 1.4s ease-in-out infinite;
 }
-.turn-work__body { display: flex; flex-direction: column; min-width: 0; }
-.process-group { border-bottom: 0.5px solid var(--c-divider); min-width: 0; }
+.turn-work__body { display: flex; flex-direction: column; min-width: 0; padding: 2px 0 0; }
+.process-group { border-bottom: 0; min-width: 0; padding-top: 2px; }
+.process-group__head { border-bottom: 0.5px solid var(--c-divider); }
 .process-group__scroll, .tool-call__scroll {
   max-height: 340px; overflow-y: auto; overscroll-behavior: contain;
 }
 .process-group__body {
   display: flex; flex-direction: column; min-width: 0;
-  padding: 2px 0 6px 13px;
-  border-left: 0.5px solid var(--c-divider);
+  padding: 4px 0 8px 8px;
 }
 /* 终态通知分界行：左右横线 + 居中单行文字（用户暂停/调用失败等） */
 .notice-divider { display: flex; align-items: center; gap: 12px; margin: 14px 4px; color: var(--c-ink-3); font-size: 11px; }

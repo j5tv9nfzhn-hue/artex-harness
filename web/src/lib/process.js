@@ -204,13 +204,6 @@ export function buildProcessBlocks(rows, { running = false } = {}) {
   return blocks;
 }
 
-function lastIndex(rows, predicate) {
-  for (let i = rows.length - 1; i >= 0; i -= 1) {
-    if (predicate(rows[i])) return i;
-  }
-  return -1;
-}
-
 function firstTimestamp(rows) {
   for (const row of rows) {
     const n = parseTimestamp(row?.ts);
@@ -230,7 +223,18 @@ function lastTimestamp(rows) {
 function buildTurn(turn, index, total, running) {
   const turnRunning = index === total - 1 && running;
   const body = turn.body;
-  const lastAssistant = lastIndex(body, isAssistantText);
+  // The last assistant text is only the final answer when no process row follows
+  // it. A body text followed by more thinking/tools is mid-turn narration: fold
+  // it and the later process rows into the worklog. Treating it as the tail made
+  // every subsequent tool/thinking row render individually, reverting to the
+  // pre-grouping interaction.
+  let lastProcess = -1;
+  let lastAssistant = -1;
+  for (let i = 0; i < body.length; i += 1) {
+    if (isProcessRow(body[i])) lastProcess = i;
+    if (isAssistantText(body[i])) lastAssistant = i;
+  }
+  if (lastAssistant < lastProcess) lastAssistant = -1;
   const workRows = lastAssistant >= 0 ? body.slice(0, lastAssistant) : body;
   const tail = lastAssistant >= 0 ? body.slice(lastAssistant) : [];
   // Approval cards are blocking UI: never hide one behind a worklog fold.
