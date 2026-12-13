@@ -1,23 +1,34 @@
-# IDE
+# Editor and local agent state
 .idea/
 .vscode/
+.claude/
+.agents/
+.playwright-mcp/
 *.swp
 *.swo
 *~
 *.iml
 
-# Local development tools
-.claude/
-.agents/
-.playwright-mcp/
-
-# Local docs / analysis notes
-docs/
-
-# Build outputs
+# Build and runtime output
 bin/
 dist/
 *.out
+*.exe
+*.test
+*.log
+coverage*
+data/
+transcripts/
+__pycache__/
+
+# Credentials and local configuration
+.env
+.env.*
+!.env.example
+*.key
+*.pem
+credentials.json
+settings.local.json
 
 # OS files
 .DS_Store

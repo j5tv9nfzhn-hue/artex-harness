@@ -1,3 +1,6 @@
+// Modified for the independent artex-harness Norma core (2026-12-12).
+// Original Norma portions: Apache-2.0; derived distribution: AGPL-3.0. See NOTICE.
+
 // Package mcp integrates Model Context Protocol tools (FR-10). It speaks
 // JSON-RPC 2.0 over a newline-delimited stdio transport to external MCP servers
 // and also supports in-process servers (Go functions). Every MCP tool is
@@ -12,9 +15,9 @@ import (
 	"io"
 	"sync"
 
-	"github.com/Autumn-27/norma/llm"
-	"github.com/Autumn-27/norma/permission"
-	"github.com/Autumn-27/norma/tool"
+	"github.com/j5tv9nfzhn-hue/norma/llm"
+	"github.com/j5tv9nfzhn-hue/norma/permission"
+	"github.com/j5tv9nfzhn-hue/norma/tool"
 )
 
 // ToolName builds the three-segment MCP tool name.

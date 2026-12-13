@@ -1,11 +1,3 @@
-> **维护状态：暂停维护与开发**
->
-> 本项目已暂时停止维护和开发。代码、文档与已发布的构建产物按现状保留；不再保证功能更新、问题响应或安全修复。请自行评估后决定是否继续使用。
->
-> **Maintenance notice: development paused**
->
-> This project is temporarily unmaintained. The code, documentation, and published artifacts are kept as-is; no feature updates, issue responses, or security fixes are guaranteed. Please evaluate before continuing to use it.
-
 <div align="center">
 
 <picture>
@@ -283,3 +275,5 @@ CI 的 `frontend` 与 `backend` 是硬门槛：前者测试、构建并检查提
 - [贡献约定](CONTRIBUTING.md)、[来源台账](PROVENANCE.md)、[使用条款](DISCLAIMER.md)。
 
 执行底座来自 [ARTEX](https://github.com/j5tv9nfzhn-hue/ARTEX)，沿用 **AGPL-3.0**。改编或部署为网络服务时，应按许可证开放对应源码。上游说明保留在 [README-ARTEX.md](README-ARTEX.md)，作为历史来源阅读，不作为本项目当前安装指南。
+
+**Norma 核心已独立维护**：[j5tv9nfzhn-hue/norma](https://github.com/j5tv9nfzhn-hue/norma)，Go module 为 `github.com/j5tv9nfzhn-hue/norma`。后续核心开发、版本和修复以我方仓库为准，不再与原 Norma 同步。宿主直接使用 Norma 的模型接口与运行器，不再维护 `agentsdk` 镜像/转换层（[ADR-0017](docs/adr/0017-direct-independent-norma.md)）。Harness 保留 `third_party/norma/` 固定源码快照以支持本地构建，版本与 commit 见 [`third_party/norma.lock.json`](third_party/norma.lock.json)；更新时三者一起变更。原作者 Apache-2.0 许可与版权声明保留在快照的 `LICENSES/`、`NOTICE`，本派生版本按 AGPL-3.0 分发。决策及维护流程见 [ADR-0016](docs/adr/0016-independent-norma-upstream.md)。

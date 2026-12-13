@@ -15,17 +15,16 @@ import (
 	"context"
 	"encoding/json"
 	"fmt"
-	"github.com/Autumn-27/artex/agentsdk/normabackend"
 	"log"
 	"os"
 	"path/filepath"
 	"strings"
 
 	"github.com/Autumn-27/artex/harness/delegation"
-	acperm "github.com/Autumn-27/norma/permission"
-	"github.com/Autumn-27/norma/subagent"
-	actool "github.com/Autumn-27/norma/tool"
-	"github.com/Autumn-27/norma/transcript"
+	acperm "github.com/j5tv9nfzhn-hue/norma/permission"
+	"github.com/j5tv9nfzhn-hue/norma/subagent"
+	actool "github.com/j5tv9nfzhn-hue/norma/tool"
+	"github.com/j5tv9nfzhn-hue/norma/transcript"
 )
 
 // resumedDelegationPrompt 在原 prompt 后附上重启续跑注记与旧 sidechain 尾部。
@@ -99,7 +98,7 @@ func (c *ChatAgent) ResumeInterruptedDelegationsForConversation(convID int64) in
 	base := actool.DefaultTools()
 	registry := actool.NewRegistry(base...)
 	cfg := subagent.Config{
-		Provider:    normabackend.ToNormaProvider(host.prov),
+		Provider:    host.prov,
 		ParentTools: registry,
 		Transcript:  host.tx,
 		CanUseTool: func(context.Context, string, json.RawMessage, acperm.Context) acperm.Decision {
@@ -134,11 +133,9 @@ func (d *conversationDelegation) relaunchBackground(reg *delegation.Registry, id
 	agentType, prompt string) {
 	// No wall clock on resumed children either; only an explicit stop/shutdown
 	// cancels them (ADR: budgets were removed as redundant HARNESS leftovers).
-	bgCtx, cancel := context.WithCancel(transcript.WithSessionID(context.Background(), d.key))
+	bgCtx, cancel := d.backgroundContext(context.Background())
 	reg.AttachCancel(id, cancel)
-	cfg.OnEvent = liveAgentEvent(reg, id)
-	cfg.OnAgentID = func(aid string) { reg.SetAgentID(id, aid) }
-	cfg.WrapContext = subagentWrapContext
+	cfg = configureBackground(cfg, reg, id)
 	iso := filepath.Join(d.outputDir(), id)
 	_ = os.MkdirAll(iso, 0o755)
 	reg.SetWorkDir(id, iso)

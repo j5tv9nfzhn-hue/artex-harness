@@ -1,3 +1,6 @@
+// Modified for the independent artex-harness Norma core (2026-12-12).
+// Original Norma portions: Apache-2.0; derived distribution: AGPL-3.0. See NOTICE.
+
 // Package llm defines a vendor-neutral message model and a pluggable Provider
 // interface, with adapters that speak the Anthropic Messages API and the OpenAI
 // Chat Completions API. The internal model mirrors Anthropic's content-block

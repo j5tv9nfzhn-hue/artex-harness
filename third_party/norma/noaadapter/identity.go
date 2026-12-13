@@ -1,3 +1,6 @@
+// Modified for the independent artex-harness Norma core (2026-12-12).
+// Original Norma portions: Apache-2.0; derived distribution: AGPL-3.0. See NOTICE.
+
 // Package noaadapter wires the pure noa engine into Norma: it projects
 // llm.Message into noa's flat representation and back, persists state and
 // archives, and exposes the Compress tool.
@@ -10,7 +13,7 @@ import (
 	"encoding/hex"
 	"fmt"
 
-	"github.com/Autumn-27/norma/noa"
+	"github.com/j5tv9nfzhn-hue/norma/noa"
 )
 
 // DeriveMessageID computes a message's stable identity.

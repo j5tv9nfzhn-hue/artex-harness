@@ -13,6 +13,38 @@ function feedHarness(fetcher) {
   return { feed, timers, async next() { const [id, timer] = timers.entries().next().value; timers.delete(id); await timer.fn(); await settle(); } };
 }
 
+test("location loads reverse history pages without moving live cursor or clearing preview", async () => {
+  const urls = [];
+  const h = feedHarness(async url => {
+    urls.push(url);
+    if (url.includes("since=")) return Response.json({ items: [{ seq: 100, kind: "user", detail: "latest" }], cursor: 100, running: true,
+      draft: { kind: "text", text: "live", item_id: "p", revision: 3, version: 1 } });
+    if (url.includes("before=90")) return Response.json({ items: [{ seq: 2, kind: "user", detail: "old" }], hasMore: false });
+    return Response.json({ items: [{ seq: 90, kind: "text", detail: "later page" }], hasMore: true });
+  });
+  h.feed.start(); await settle();
+  const preview = h.feed.getSnapshot().draft;
+  const rows = await h.feed.ensureActivity(2);
+  assert.ok(rows.some(row => row.seq === 2));
+  assert.ok(urls.some(url => url.includes("before=90")));
+  assert.equal(h.feed.getSnapshot().draft, preview);
+  assert.equal(h.feed.getSnapshot().running, true);
+  await h.next();
+  assert.match(urls.at(-1), /since=100/);
+  await assert.rejects(h.feed.ensureActivity(3), /未找到/);
+  h.feed.stop();
+});
+
+test("stopping a feed prevents a late history page from publishing", async () => {
+  let resolve;
+  const h = feedHarness(() => new Promise(r => { resolve = r; }));
+  const pending = h.feed.ensureActivity(4);
+  h.feed.stop();
+  resolve(Response.json({ items: [{ seq: 4, kind: "user", detail: "late" }], hasMore: false }));
+  await assert.rejects(pending);
+  assert.equal(h.feed.getSnapshot().rows.length, 0);
+});
+
 test("a stopped conversation ignores a late response and does not schedule a poll", async () => {
   let resolve;
   const h = feedHarness(() => new Promise(r => { resolve = r; }));
@@ -124,4 +156,105 @@ test("compaction is surfaced as a centered process notice", () => {
   const rows = applyActivity([], { seq: 9, kind: "compaction", summary: "上下文已压缩：较早对话已摘要（约 64000 tokens）" });
   assert.equal(rows[0].role, "notice");
   assert.match(rows[0].text, /已压缩/);
+});
+
+test("feed projects previews transactionally, preserves idle identities and follows the server cadence", async () => {
+  const urls = [], draft = { kind: "text", text: "partial", item_id: "answer", revision: 1, version: 1 };
+  let count = 0;
+  const h = feedHarness(async url => {
+    urls.push(url);
+    return Response.json(count++ === 0 ? { items: [], cursor: 0, draft, running: true }
+      : { items: [{ seq: 3, kind: "text", revision: 1, detail: "full answer", metadata: { item_id: "answer" } }], cursor: 3, draft, running: count < 4 });
+  });
+  h.feed.start(); await settle();
+  const initial = h.feed.getSnapshot();
+  assert.equal(initial.rows.length, 0);
+  assert.equal(initial.projectedRows[0].draft, true);
+  assert.equal([...h.timers.values()][0].delay, 400);
+  await h.next();
+  const committed = h.feed.getSnapshot();
+  assert.equal(committed.rows.length, 1);
+  assert.equal(committed.projectedRows.length, 1);
+  assert.equal(committed.projectedRows[0].key, initial.projectedRows[0].key);
+  assert.equal(committed.projectedRows[0].text, "full answer");
+  assert.equal(committed.draft, null);
+  await h.next();
+  assert.match(urls[2], /since=3/);
+  assert.equal(h.feed.getSnapshot(), committed);
+  await h.next();
+  assert.equal(h.feed.getSnapshot().running, false);
+  assert.equal([...h.timers.values()][0].delay, 1200);
+  h.feed.stop();
+});
+
+test("reset discards rollback indexes and ignores a previously in-flight response", async () => {
+  const requests = [];
+  const h = feedHarness((url, options) => new Promise(resolve => requests.push({ url, signal: options.signal, resolve })));
+  h.feed.start();
+  requests[0].resolve(Response.json({ items: [{ seq: 8, kind: "text", revision: 2, detail: "rolled back", metadata: { item_id: "old" } }], cursor: 8, running: true,
+    draft: { kind: "text", text: "old preview", item_id: "preview-old", revision: 2, version: 10 } }));
+  await settle();
+  const pending = h.next();
+  assert.match(requests[1].url, /since=8/);
+  h.feed.reset();
+  assert.equal(requests[1].signal.aborted, true);
+  assert.match(requests[2].url, /since=0/);
+  requests[1].resolve(Response.json({ items: [{ seq: 9, kind: "result", revision: 2, detail: "late old answer" }], cursor: 9, running: false }));
+  requests[2].resolve(Response.json({ items: [{ seq: 1, kind: "user", detail: "retained" }], cursor: 1, running: true,
+    draft: { kind: "text", text: "new run", item_id: "preview-new", revision: 2, version: 1 } }));
+  await pending; await settle();
+  const state = h.feed.getSnapshot();
+  assert.deepEqual(state.rows.map(row => row.text), ["retained"]);
+  assert.deepEqual(state.projectedRows.map(row => row.text), ["retained", "new run"]);
+  assert.equal(state.draft.version, 1, "a reset must also clear version watermarks");
+  assert.equal(h.timers.size, 1);
+  h.feed.stop();
+});
+
+test("a 404 stops retries and removes ephemeral rows but retains durable history", async () => {
+  let count = 0;
+  const h = feedHarness(async () => ++count === 1 ? Response.json({ items: [{ seq: 1, kind: "user", detail: "human" }], cursor: 1, running: true,
+    draft: { kind: "thinking", text: "partial", item_id: "p", revision: 1, version: 1 } }) : new Response("gone", { status: 404 }));
+  h.feed.start(); await settle();
+  const rows = h.feed.getSnapshot().rows;
+  await h.next();
+  const state = h.feed.getSnapshot();
+  assert.equal(state.live, "gone");
+  assert.equal(state.running, false);
+  assert.equal(state.rows, rows);
+  assert.equal(state.projectedRows.length, 1);
+  assert.equal(state.draft, null);
+  assert.equal(h.timers.size, 0);
+  assert.match(state.error, /不存在/);
+  h.feed.stop();
+});
+
+test("transient errors back off, retry the same cursor and recover without losing previews", async () => {
+  let count = 0;
+  const urls = [];
+  const h = feedHarness(async url => {
+    urls.push(url);
+    count += 1;
+    if (count === 1) return Response.json({ items: [{ seq: 5, kind: "user", detail: "human" }], cursor: 5, running: true,
+      draft: { kind: "text", text: "preview", item_id: "p", revision: 1, version: 1 } });
+    if (count < 4) return new Response("temporary service failure", { status: 503 });
+    return Response.json({ items: [], cursor: 5, running: false });
+  });
+  h.feed.start(); await settle();
+  const first = h.feed.getSnapshot();
+  await h.next();
+  const failed = h.feed.getSnapshot();
+  const delay = [...h.timers.values()][0].delay;
+  assert.equal(failed.live, "reconnecting");
+  assert.equal(failed.rows, first.rows);
+  assert.equal(failed.projectedRows, first.projectedRows);
+  assert.match(failed.error, /temporary service failure/);
+  await h.next();
+  assert.ok([...h.timers.values()][0].delay > delay);
+  await h.next();
+  assert.equal(h.feed.getSnapshot().live, "done");
+  assert.equal(h.feed.getSnapshot().error, "");
+  assert.equal(h.feed.getSnapshot().draft, null);
+  assert.ok(urls.slice(1).every(url => /since=5/.test(url)));
+  h.feed.stop();
 });

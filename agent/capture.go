@@ -2,22 +2,131 @@ package agent
 
 import (
 	"context"
-	"github.com/Autumn-27/artex/agentsdk/normabackend"
+	"encoding/json"
 	"strings"
 	"sync"
 	"time"
 	"unicode/utf8"
 
-	"github.com/Autumn-27/artex/agentsdk"
 	"github.com/Autumn-27/artex/db"
 	"github.com/Autumn-27/artex/intercept"
 	"github.com/Autumn-27/artex/sidequestion"
-	"github.com/Autumn-27/norma/agentcore"
-	"github.com/Autumn-27/norma/harness"
+	"github.com/google/uuid"
+	"github.com/j5tv9nfzhn-hue/norma/agentcore"
+	"github.com/j5tv9nfzhn-hue/norma/harness"
+	"github.com/j5tv9nfzhn-hue/norma/llm"
 )
 
 // previewInterval is how often a streaming host gets a partial-text callback.
 const previewInterval = 120 * time.Millisecond
+
+// StreamPreview identifies one contiguous text/thinking item. Empty Text retires
+// that item only AFTER its durable activity has been emitted. Version increases
+// across items and clears within one run (the host supplies its run/revision).
+type StreamPreview struct {
+	Kind      string    `json:"kind"`
+	Text      string    `json:"text"`
+	ItemID    string    `json:"item_id"`
+	Version   int64     `json:"version"`
+	StartedAt time.Time `json:"started_at,omitempty"`
+}
+
+func legacyStreamPreview(onDelta func(kind, text string)) func(StreamPreview) {
+	if onDelta == nil {
+		return nil
+	}
+	return func(p StreamPreview) { onDelta(p.Kind, p.Text) }
+}
+
+// streamItemBuffer fences a ticker snapshot against a concurrent durable flush.
+// Never hold mu across emit/callback IO. deliveryMu serializes callbacks, while
+// version rejects snapshots taken before a clear even if delivery was delayed.
+type streamItemBuffer struct {
+	mu, deliveryMu sync.Mutex
+	text           strings.Builder
+	kind, itemID   string
+	startedAt      time.Time
+	version        int64
+	delivered      int64
+	onPreview      func(StreamPreview)
+}
+
+func (b *streamItemBuffer) add(kind, text string) {
+	b.mu.Lock()
+	defer b.mu.Unlock()
+	if b.itemID == "" {
+		b.itemID, b.startedAt = uuid.NewString(), time.Now()
+	}
+	b.kind = kind
+	b.text.WriteString(text)
+}
+
+func (b *streamItemBuffer) snapshot() StreamPreview {
+	b.mu.Lock()
+	defer b.mu.Unlock()
+	if b.text.Len() == 0 {
+		return StreamPreview{}
+	}
+	b.version++
+	return StreamPreview{Kind: b.kind, Text: b.text.String(), ItemID: b.itemID, Version: b.version, StartedAt: b.startedAt}
+}
+
+// detach assigns the clear's version before persistence, invalidating snapshots
+// still waiting to call back. The host retains its last preview until publish.
+func (b *streamItemBuffer) detach() StreamPreview {
+	b.mu.Lock()
+	defer b.mu.Unlock()
+	if b.itemID == "" {
+		return StreamPreview{}
+	}
+	b.version++
+	p := StreamPreview{Kind: b.kind, Text: b.text.String(), ItemID: b.itemID, Version: b.version, StartedAt: b.startedAt}
+	b.text.Reset()
+	b.kind, b.itemID = "", ""
+	b.startedAt = time.Time{}
+	return p
+}
+
+func (b *streamItemBuffer) publish(p StreamPreview) {
+	if b.onPreview == nil || p.Version == 0 {
+		return
+	}
+	b.deliveryMu.Lock()
+	defer b.deliveryMu.Unlock()
+	b.mu.Lock()
+	if p.Version < b.version || p.Version <= b.delivered {
+		b.mu.Unlock()
+		return
+	}
+	b.delivered = p.Version
+	b.mu.Unlock()
+	b.onPreview(p)
+}
+
+func streamItemMetadata(itemID, status, reason string) json.RawMessage {
+	m := map[string]string{"status": status, "reason": reason}
+	if itemID != "" {
+		m["item_id"] = itemID
+	}
+	out, _ := json.Marshal(m)
+	return out
+}
+
+func streamTerminalStatus(ctx context.Context, reason harness.TerminalReason, err error) (string, string) {
+	if ctx.Err() != nil || reason == harness.ReasonAbortedStreaming || reason == harness.ReasonAbortedTools {
+		if reason == "" {
+			return "cancelled", "context_cancelled"
+		}
+		return "cancelled", string(reason)
+	}
+	if err != nil || (reason != "" && reason != harness.ReasonCompleted && reason != harness.ReasonMaxTurns) {
+		if reason == "" {
+			return "failed", "stream_error"
+		}
+		return "failed", string(reason)
+	}
+	return "completed", string(reason)
+}
 
 // captureRun drives one agent turn-to-completion over Session.Prompt and emits a
 // coalesced ActivityRecord per execution step (tool_use / tool_result / text /
@@ -40,9 +149,13 @@ func captureRun(ctx context.Context, opts agentcore.Options, input string, emit 
 // callback only feeds an ephemeral preview — so the final record stays the single
 // durable copy of the message (no duplicate bubbles on reload).
 func captureRunStream(ctx context.Context, opts agentcore.Options, input string, emit func(db.Activity), onDelta func(kind, text string)) (string, harness.TerminalReason, error) {
+	return captureRunPreview(ctx, opts, input, emit, legacyStreamPreview(onDelta))
+}
+
+func captureRunPreview(ctx context.Context, opts agentcore.Options, input string, emit func(db.Activity), onPreview func(StreamPreview)) (string, harness.TerminalReason, error) {
 	s := agentcore.NewSession(opts)
 	defer s.Close() // release the session's background-task manager (temp dir + processes)
-	return captureRunSessionStream(ctx, s, input, emit, onDelta)
+	return captureRunSessionPreview(ctx, s, input, emit, onPreview)
 }
 
 // captureRunSession is captureRun over an existing session, so a caller can run
@@ -54,7 +167,11 @@ func captureRunSession(ctx context.Context, s *agentcore.Session, input string, 
 
 // captureRunSessionStream is captureRunSession with the onDelta preview hook.
 func captureRunSessionStream(ctx context.Context, s *agentcore.Session, input string, emit func(db.Activity), onDelta func(kind, text string)) (string, harness.TerminalReason, error) {
-	ctx, auditTrace := intercept.WithTrace(ctx, input, approvalHistory(normabackend.FromNormaMessages(s.Messages())))
+	return captureRunSessionPreview(ctx, s, input, emit, legacyStreamPreview(onDelta))
+}
+
+func captureRunSessionPreview(ctx context.Context, s *agentcore.Session, input string, emit func(db.Activity), onPreview func(StreamPreview)) (string, harness.TerminalReason, error) {
+	ctx, auditTrace := intercept.WithTrace(ctx, input, approvalHistory(s.Messages()))
 	defer auditTrace.Finish()
 	var reason harness.TerminalReason
 	rec := func(r db.Activity) {
@@ -67,80 +184,72 @@ func captureRunSessionStream(ctx context.Context, s *agentcore.Session, input st
 	}
 	toolNames := map[string]string{} // tool_use id -> name, to label results
 
-	// tbuf/tkind are touched by the prompt loop and by the preview ticker below.
-	var tmu sync.Mutex
-	var tbuf strings.Builder
-	var tkind string
-	flush := func() {
-		tmu.Lock()
-		if tbuf.Len() == 0 {
-			tmu.Unlock()
+	buffer := &streamItemBuffer{onPreview: onPreview}
+	clear := func(p StreamPreview) {
+		p.Text = ""
+		buffer.publish(p)
+	}
+	flushWithStatus := func(status, why string) {
+		p := buffer.detach()
+		if p.ItemID == "" {
 			return
 		}
-		s := strings.TrimSpace(tbuf.String())
-		k := tkind
-		tbuf.Reset()
-		tkind = ""
-		tmu.Unlock()
-		if onDelta != nil {
-			onDelta(k, "") // the durable record supersedes the preview
+		if text := strings.TrimSpace(p.Text); text != "" {
+			rec(db.Activity{Kind: p.Kind, Summary: firstLine(text, 200), Detail: text,
+				Metadata: streamItemMetadata(p.ItemID, status, why)})
 		}
-		if s != "" {
-			rec(db.Activity{Kind: k, Summary: firstLine(s, 200), Detail: s})
-		}
+		clear(p) // emit must finish persistence before the preview is retired
 	}
+	flush := func() { flushWithStatus("completed", "segment_end") }
 	addDelta := func(kind, text string) {
 		if text == "" {
 			return
 		}
-		tmu.Lock()
-		needsFlush := tkind != "" && tkind != kind
-		tmu.Unlock()
+		buffer.mu.Lock()
+		needsFlush := buffer.kind != "" && buffer.kind != kind
+		buffer.mu.Unlock()
 		if needsFlush {
 			flush()
 		}
-		tmu.Lock()
-		tkind = kind
-		tbuf.WriteString(text)
-		tmu.Unlock()
+		buffer.add(kind, text)
 	}
-	// Paint partial text ~8x/s. Cheap: the callback only updates an in-memory
-	// preview for the open session; the transcript is still written on flush.
-	if onDelta != nil {
+	if onPreview != nil {
 		pump := time.NewTicker(previewInterval)
-		defer pump.Stop()
-		done := make(chan struct{})
-		defer close(done)
+		done, stopped := make(chan struct{}), make(chan struct{})
+		defer func() {
+			pump.Stop()
+			close(done)
+			<-stopped // no callback may outlive this run or resurrect its draft
+		}()
 		go func() {
+			defer close(stopped)
 			for {
 				select {
 				case <-done:
 					return
 				case <-pump.C:
-					tmu.Lock()
-					k, text := tkind, tbuf.String()
-					tmu.Unlock()
-					if text != "" {
-						onDelta(k, text)
-					}
+					buffer.publish(buffer.snapshot())
 				}
 			}
 		}()
 	}
 	lastTool := &runTrace{startedAt: time.Now()}
-	var lastUsage *agentsdk.Usage
+	var lastUsage *llm.Usage
 
 	var finalText string
 	var rerr error
 	for ev, err := range s.Prompt(ctx, input) {
 		if err != nil {
-			flush()
+			status, why := streamTerminalStatus(ctx, reason, err)
+			flushWithStatus(status, why)
 			if ctx.Err() != nil { // engine/user cancellation, not a provider failure
 				sum, detail := terminalText(ctx, &harness.Terminal{Reason: reason, Err: ctx.Err()}, lastTool)
-				rec(activityWithUsage(db.Activity{Kind: "result", Summary: firstLine(sum, 400), Detail: detail}, lastUsage))
+				rec(activityWithUsage(db.Activity{Kind: "result", Summary: firstLine(sum, 400), Detail: detail,
+					Metadata: streamItemMetadata(uuid.NewString(), status, why)}, lastUsage))
 				return finalText, reason, ctx.Err()
 			}
-			rec(activityWithUsage(db.Activity{Kind: "result", IsError: true, Summary: "执行出错: " + err.Error(), Detail: err.Error()}, lastUsage))
+			rec(activityWithUsage(db.Activity{Kind: "result", IsError: true, Summary: "执行出错: " + err.Error(), Detail: err.Error(),
+				Metadata: streamItemMetadata(uuid.NewString(), status, why)}, lastUsage))
 			return finalText, reason, err
 		}
 		switch ev.Kind {
@@ -160,7 +269,7 @@ func captureRunSessionStream(ctx context.Context, s *agentcore.Session, input st
 				continue
 			}
 			flush()
-			out := blocksText(normabackend.FromNormaBlocks(ev.ToolResult.Content))
+			out := blocksText(ev.ToolResult.Content)
 			lastTool.done(ev.ToolResult.ToolUseID)
 			auditTrace.Complete(ev.ToolResult.ToolUseID, out, ev.ToolResult.IsError)
 			rec(db.Activity{Kind: "tool_result", Tool: toolNames[ev.ToolResult.ToolUseID], ToolUseID: ev.ToolResult.ToolUseID,
@@ -175,7 +284,7 @@ func captureRunSessionStream(ctx context.Context, s *agentcore.Session, input st
 			// one for a running session's live token count. Don't flush() here — the
 			// buffered final-answer text must stay for the KindResult de-dup.
 			if ev.Usage != nil {
-				u := normabackend.FromNormaUsage(*ev.Usage)
+				u := *ev.Usage
 				lastUsage = &u
 				rec(db.Activity{Kind: "usage",
 					InputTokens: &u.InputTokens, OutputTokens: &u.OutputTokens,
@@ -184,43 +293,49 @@ func captureRunSessionStream(ctx context.Context, s *agentcore.Session, input st
 		case harness.KindResult:
 			if ev.Terminal != nil {
 				if ev.Terminal.Reason != harness.ReasonAbortedStreaming {
-					sidequestion.Finish(ctx, normabackend.FromNormaMessages(ev.Terminal.Messages))
+					sidequestion.Finish(ctx, ev.Terminal.Messages)
 				}
 				finalText = ev.Terminal.Text
 				reason = ev.Terminal.Reason
-				// the buffered tail text usually equals Terminal.Text (final answer);
-				// drop it to avoid a duplicate record, the result row carries it.
-				tmu.Lock()
-				isFinalText := tkind == "text" && strings.TrimSpace(tbuf.String()) == strings.TrimSpace(ev.Terminal.Text)
+				status, why := streamTerminalStatus(ctx, reason, ev.Terminal.Err)
+				// Transfer the final text's identity to the result, retaining the old
+				// one-row result/detail behaviour. Do not clear until rec returns.
+				buffer.mu.Lock()
+				isFinalText := buffer.kind == "text" && strings.TrimSpace(buffer.text.String()) == strings.TrimSpace(ev.Terminal.Text)
+				buffer.mu.Unlock()
+				var finalPreview StreamPreview
 				if isFinalText {
-					tbuf.Reset()
-					tkind = ""
+					finalPreview = buffer.detach()
+				} else {
+					flushWithStatus(status, why)
 				}
-				tmu.Unlock()
-				if isFinalText && onDelta != nil {
-					onDelta("text", "") // the result row carries the final text
-				}
-				flush() // flush any trailing thinking / non-final text
 				sum, detail := ev.Terminal.Text, ev.Terminal.Text
 				if sum == "" || ev.Terminal.Reason == harness.ReasonAbortedTools || ev.Terminal.Reason == harness.ReasonAbortedStreaming {
 					sum, detail = terminalText(ctx, ev.Terminal, lastTool)
 				}
 				u := ev.Terminal.Usage // cumulative token usage for this session
+				itemID := finalPreview.ItemID
+				if itemID == "" {
+					itemID = uuid.NewString()
+				}
 				rec(db.Activity{Kind: "result", IsError: ev.Terminal.Err != nil,
 					Summary: firstLine(sum, 400), Detail: detail,
+					Metadata:    streamItemMetadata(itemID, status, why),
 					InputTokens: &u.InputTokens, OutputTokens: &u.OutputTokens,
 					CacheReadTokens: &u.CacheReadTokens, CacheWriteTokens: &u.CacheWriteTokens})
+				clear(finalPreview)
 				if ev.Terminal.Err != nil {
 					rerr = ev.Terminal.Err
 				}
 			}
 		}
 	}
-	flush() // safety: any unflushed text if the stream ended without KindResult
+	status, why := streamTerminalStatus(ctx, reason, rerr)
+	flushWithStatus(status, why) // safety if the stream ended without KindResult
 	return finalText, reason, rerr
 }
 
-func activityWithUsage(activity db.Activity, usage *agentsdk.Usage) db.Activity {
+func activityWithUsage(activity db.Activity, usage *llm.Usage) db.Activity {
 	if usage == nil {
 		return activity
 	}
@@ -233,10 +348,10 @@ func activityWithUsage(activity db.Activity, usage *agentsdk.Usage) db.Activity 
 }
 
 // blocksText concatenates the text of a tool-result's content blocks.
-func blocksText(blocks []agentsdk.ContentBlock) string {
+func blocksText(blocks []llm.ContentBlock) string {
 	var b strings.Builder
 	for _, bl := range blocks {
-		if bl.Type == agentsdk.BlockText && bl.Text != "" {
+		if bl.Type == llm.BlockText && bl.Text != "" {
 			if b.Len() > 0 {
 				b.WriteByte('\n')
 			}
@@ -261,17 +376,17 @@ func firstLine(s string, max int) string {
 // Preserve the recorded session's visible messages, excluding thinking blocks.
 // This is audit context; the judge receives only bounded, paired execution
 // evidence selected from it, never assistant prose or thinking blocks.
-func approvalHistory(messages []agentsdk.Message) []db.InterceptContextEntry {
+func approvalHistory(messages []llm.Message) []db.InterceptContextEntry {
 	var entries []db.InterceptContextEntry
 	for _, message := range messages {
 		for _, block := range message.Content {
 			entry := db.InterceptContextEntry{Kind: string(message.Role)}
 			switch block.Type {
-			case agentsdk.BlockText:
+			case llm.BlockText:
 				entry.Text = block.Text
-			case agentsdk.BlockToolUse:
+			case llm.BlockToolUse:
 				entry.Kind, entry.Tool, entry.ToolUseID, entry.Text = "tool_use", block.Name, block.ID, string(block.Input)
-			case agentsdk.BlockToolResult:
+			case llm.BlockToolResult:
 				entry.Kind, entry.ToolUseID, entry.Text, entry.IsError = "tool_result", block.ToolUseID, blocksText(block.Content), block.IsError
 			default:
 				continue

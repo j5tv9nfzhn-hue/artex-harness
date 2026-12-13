@@ -24,7 +24,7 @@ HARNESS 的「对话即任务」只有一个执行链，模型由操作者在会
    `priority` / `pool_exclude` 列与 DTO 字段，以及重试策略里的 `breaker` 层。
    每次调用只使用解析到的那一个模型；失败按重试策略重试后如实报错，不再切模型。
 2. **拒答检测保留**：`llmpool/refusal.go` 与拒答检测无关地搬进
-   `agentsdk/refusal`，子代理收尾与 refusal eval 继续使用；拒答不再触发换模型。
+   `harness/refusal`，子代理收尾与 refusal eval 继续使用；拒答不再触发换模型。
 3. **供应商成为持久连接容器**：新增 `llm_providers`（名称/协议/端点/代理/密钥），
    `llm_profiles.provider_id` 指向它；模型表保留连接字段作为同步副本，写入以供应商
    为准。供应商编辑在同一事务里传播到其全部模型。旧库启动时按原分组键一次性回填。
@@ -44,7 +44,7 @@ HARNESS 的「对话即任务」只有一个执行链，模型由操作者在会
 
 ## 验证
 
-- `go build ./...`、`go vet ./...` 通过；`agentsdk/refusal` 单测通过。
+- `go build ./...`、`go vet ./...` 通过；`harness/refusal` 单测通过。
 - `db.TestProviderSurvivesLastModelDelete`（删最后一个模型后供应商仍在、空供应商
   才可删）、`TestDeleteActiveProfilePromotesSurvivor`、
   `TestProviderUpdatePropagatesToModels` 在隔离库通过。

@@ -1572,3 +1572,6 @@ CREATE UNIQUE INDEX IF NOT EXISTS uq_llm_profile_provider_name ON llm_profiles(p
 ALTER TABLE llm_profiles DROP COLUMN IF EXISTS priority;
 ALTER TABLE llm_profiles DROP COLUMN IF EXISTS pool_exclude;
 DROP TABLE IF EXISTS llm_profile_health;
+
+-- Stable stream-item identity and explicit input provenance for conversation polls.
+ALTER TABLE conversation_activities ADD COLUMN IF NOT EXISTS metadata JSONB NOT NULL DEFAULT '{}'::jsonb;

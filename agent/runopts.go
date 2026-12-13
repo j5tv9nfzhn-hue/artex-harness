@@ -15,10 +15,10 @@
 package agent
 
 import (
-	"github.com/Autumn-27/norma/agentcore"
-	"github.com/Autumn-27/norma/compaction"
+	"github.com/j5tv9nfzhn-hue/norma/agentcore"
+	"github.com/j5tv9nfzhn-hue/norma/compaction"
 
-	actool "github.com/Autumn-27/norma/tool"
+	actool "github.com/j5tv9nfzhn-hue/norma/tool"
 )
 
 // TuneHarnessCompaction makes HARNESS-side conversations compact at 80% of the

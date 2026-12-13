@@ -4,6 +4,34 @@
 > `/api/agui/agent`、`HarnessAgent.Run` 的 `HARNESS_RUN_BUDGET`）已随 ADR-0007 删除。
 > 当前回放按对话读取（`GET /api/conversations/{id}/replay`），`eval/cmd/harness-gate` 仍在。
 
+## 当前 gate 用法（2026-12-12）
+
+```bash
+# 文件可为 replay.Run，或 GET /api/conversations/{id}/replay 的 {run,markdown,hash} 响应
+# 两侧各选一种输入，不得混用文件与 ID；文件已携带范围，不能再传 -from/-to
+go run ./eval/cmd/harness-gate -base base.json -cand candidate.json -json
+
+# 只读访问已配置的数据库；不会调用模型，但应在会话停止写入后采集
+# DSN 通过 HARNESS_PG_DSN 提供，不把凭据写入命令历史/报告
+go run ./eval/cmd/harness-gate -base-conversation 12 -cand-conversation 13 -from 1 -to 8 -json
+
+# 历史 task 输入仍可读取归档数据，不创建或恢复任务执行面
+go run ./eval/cmd/harness-gate -base-task 25 -cand-task 31 -json
+```
+
+退出码为 `0` 一致、`1` 不一致、`2` 无法判定。空输入、截断标志、未知字段、坏 JSON、
+冲突输入及不匹配的信封 hash/markdown 均拒绝，不能靠两份空回放产生绿灯。
+会话回放分页读取全部活动及轮次，HTTP 与 CLI 共用 loader，不再静默只读前5000活动/
+1000轮次。CLI 通过 `db.OpenReadOnly` 连接既有库，跳过建库、schema 迁移与种子初始化；
+每条连接强制 `default_transaction_read_only=on`，覆盖 DSN 中的相反默认值。
+HTTP 的合法空范围仍返回空投影；gate 拒绝没有活动的输入，因为它没有评测证据。
+
+会话读取是可取消的实时只读投影，不是跨页事务快照，也没有“已完成会话”永久终态门：
+正在写入/回滚的会话可能跨页变化，正式比较前应停止写入并导出文件保存证据。
+以下内容保留为任务时代历史记录，不代表当前观测面或当前验收结论。
+
+---
+
 日期：2026-11-15　基线：`1318042`
 
 ## 一、贯穿项 gate：判定条件与产出

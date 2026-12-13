@@ -13,7 +13,7 @@ import (
 	"sort"
 
 	"github.com/Autumn-27/artex/db"
-	actool "github.com/Autumn-27/norma/tool"
+	actool "github.com/j5tv9nfzhn-hue/norma/tool"
 )
 
 // digestMemberEntry builds the compact per-member view expand_digest returns —

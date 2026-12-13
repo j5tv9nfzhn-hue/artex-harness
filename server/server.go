@@ -18,15 +18,15 @@ import (
 	"time"
 
 	"github.com/Autumn-27/artex/agent"
-	"github.com/Autumn-27/artex/agentsdk"
 	"github.com/Autumn-27/artex/db"
 	"github.com/Autumn-27/artex/evidence"
 	hperm "github.com/Autumn-27/artex/harness/permission"
 	"github.com/Autumn-27/artex/llmrec"
 	"github.com/Autumn-27/artex/report"
 	"github.com/Autumn-27/artex/traffic"
-	actool "github.com/Autumn-27/norma/tool"
-	"github.com/Autumn-27/norma/transcript"
+	"github.com/j5tv9nfzhn-hue/norma/llm"
+	actool "github.com/j5tv9nfzhn-hue/norma/tool"
+	"github.com/j5tv9nfzhn-hue/norma/transcript"
 )
 
 // BuildVersion is the backend application version, injected from cmd/artex at
@@ -56,7 +56,7 @@ type Server struct {
 	chatAgent *agent.ChatAgent // conversational runner for the chat page; nil w/o LLM
 	// llmDirect is the concrete global provider (recorder side provider binding
 	// applied) installed by applyLLM. Side questions use it as the fallback.
-	llmDirect agentsdk.Provider
+	llmDirect llm.Provider
 	llmCfg    agent.Config // current LLM config (key not exposed)
 	llmOn     bool
 	llmProf   string // active LLM profile name (for llmrec tagging)
@@ -84,7 +84,8 @@ type Server struct {
 	// exposed by the message poll so the console can paint the answer before it is
 	// flushed to conversation_activities. Ephemeral: cleared when the turn ends, so
 	// it never duplicates the durable record. Guarded by chatMu.
-	chatDraft map[int64]convDraft
+	chatDraft       map[int64]convDraft
+	chatPreviewRuns map[int64]convPreviewRun // run/version fence and active turn revision
 	// convNotes queues conversation-subagent completion blocks. A running turn
 	// drains it at every tool-turn boundary (via ChatAgent.pendingNotes), so a
 	// finished child is folded in immediately; if no turn is running, the block
@@ -95,7 +96,7 @@ type Server struct {
 	// the send request into the turn goroutine (consumed on read).
 	openingMu    sync.Mutex
 	openingFlags map[int64]bool
-	convNotes    map[int64][]string
+	convNotes    map[int64][]convNotice
 	// convDeleting suppresses completion notifications while a conversation
 	// DELETE is in flight; the row is about to disappear, so a notification
 	// insert would race the DELETE and hit a foreign-key error. Guarded by
@@ -147,7 +148,7 @@ type Server struct {
 
 // provEntry is a cached provider + its config for one LLM profile id.
 type provEntry struct {
-	prov agentsdk.Provider
+	prov llm.Provider
 	cfg  agent.Config
 }
 
@@ -361,7 +362,7 @@ func maxTokensResolver(cfg agent.Config) func() int {
 // applyLLM (re)builds the planner/worker/main-agent from cfg and installs them on
 // the running engine as the GLOBAL active pair. Safe to call at runtime (UI configures LLM).
 func (s *Server) applyLLM(cfg agent.Config) error {
-	var prov agentsdk.Provider
+	var prov llm.Provider
 	// A persisted active profile must use the same cached provider as task chains
 	// and Agent bindings, otherwise each path owns a separate rate limiter.
 	if active, _ := s.m.pg.ActiveProfile(); active != nil {
@@ -537,7 +538,7 @@ func (s *Server) chatUnavailableReason() string {
 // override applied. It is deliberately kept out of provByProfile: that cache is
 // keyed by profile id alone, so a task-specific effort stored there would leak into
 // every other task using the same profile.
-func (s *Server) tunedProvider(id int64, thinkingType, effort string) (agentsdk.Provider, agent.Config, bool) {
+func (s *Server) tunedProvider(id int64, thinkingType, effort string) (llm.Provider, agent.Config, bool) {
 	cfg, ok := s.loadProfileConfig(id)
 	if !ok {
 		return nil, agent.Config{}, false
@@ -560,7 +561,7 @@ func (s *Server) tunedProvider(id int64, thinkingType, effort string) (agentsdk.
 	return prov, cfg, true
 }
 
-func (s *Server) providerForProfile(id int64) (agentsdk.Provider, agent.Config, bool) {
+func (s *Server) providerForProfile(id int64) (llm.Provider, agent.Config, bool) {
 	s.provCacheMu.Lock()
 	if e := s.provByProfile[id]; e != nil {
 		s.provCacheMu.Unlock()

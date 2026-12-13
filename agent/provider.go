@@ -1,10 +1,10 @@
-// Package agent wires real LLM-driven planner and work agents (on top of the
-// agent-core SDK) to the dual SQLite graph. See docs/ARTEX-架构设计.md
-// §4.3 (planner) and §4.4 (work agent).
+// Package agent assembles the conversation runtime directly on the independently
+// maintained Norma core. It owns provider configuration, tool wiring, delegation
+// and captured activities; server and db handle scheduling and persistence.
 //
-// Provider configuration is read from the environment so the system runs with
-// any Anthropic- or OpenAI-format endpoint. If no key is configured, FromEnv
-// returns ok=false and the exploration engine stays idle (an LLM is required).
+// Providers support Anthropic, OpenAI Chat Completions and OpenAI Responses.
+// Configuration is resolved per conversation/profile; no host SDK mirror or
+// provider failover chain sits between the host and Norma.
 package agent
 
 import (
@@ -22,18 +22,17 @@ import (
 	"strings"
 	"time"
 
-	"github.com/Autumn-27/artex/agentsdk"
-	"github.com/Autumn-27/artex/agentsdk/normabackend"
 	"github.com/Autumn-27/artex/llmrec"
-	"github.com/Autumn-27/norma/agentcore"
-	"github.com/Autumn-27/norma/compaction"
-	acperm "github.com/Autumn-27/norma/permission"
-	"github.com/Autumn-27/norma/transcript"
+	"github.com/j5tv9nfzhn-hue/norma/agentcore"
+	"github.com/j5tv9nfzhn-hue/norma/compaction"
+	"github.com/j5tv9nfzhn-hue/norma/llm"
+	acperm "github.com/j5tv9nfzhn-hue/norma/permission"
+	"github.com/j5tv9nfzhn-hue/norma/transcript"
 )
 
 // Config describes the LLM backend resolved from the environment.
 type Config struct {
-	Format  agentsdk.Format
+	Format  llm.Format
 	BaseURL string
 	APIKey  string
 	Model   string
@@ -87,11 +86,11 @@ type Config struct {
 // 0 = 用该层原本的指数退避;>0 = 改用这个固定间隔。
 type RetryConfig struct {
 	// ConnectAttempts/ConnectInterval:SDK 建连重试(连接重置/超时/429/5xx,流开始前),
-	// 直接映射为 agentsdk.Config.MaxRetries / RetryInterval。默认 3 次、0.5s 起指数(封顶 8s)。
+	// 直接映射为 llm.Config.MaxRetries / RetryInterval。默认 3 次、0.5s 起指数(封顶 8s)。
 	ConnectAttempts int
 	ConnectInterval time.Duration
 	// EmptyAttempts/EmptyInterval:SDK 空响应重试(完成但无 content block,仅 openai
-	// 格式),映射为 agentsdk.Config.EmptyResponseRetries / EmptyResponseInterval。
+	// 格式),映射为 llm.Config.EmptyResponseRetries / EmptyResponseInterval。
 	// 默认 2 次、同一条指数梯度。
 	EmptyAttempts int
 	EmptyInterval time.Duration
@@ -193,19 +192,19 @@ func FromEnv() (Config, bool) {
 	}
 	switch prov {
 	case "openai":
-		c.Format = agentsdk.FormatOpenAI
+		c.Format = llm.FormatOpenAI
 		c.APIKey = oaiKey
 		if c.Model == "" {
 			c.Model = "gpt-4o"
 		}
 	case "openai-responses":
-		c.Format = agentsdk.FormatOpenAIResponses
+		c.Format = llm.FormatOpenAIResponses
 		c.APIKey = oaiKey
 		if c.Model == "" {
 			c.Model = "gpt-5"
 		}
 	default:
-		c.Format = agentsdk.FormatAnthropic
+		c.Format = llm.FormatAnthropic
 		c.APIKey = anthKey
 		if c.Model == "" {
 			c.Model = "claude-opus-4-8"
@@ -348,7 +347,7 @@ func ConfigFrom(provider, model, baseURL, apiKey, proxy string) Config {
 	}
 	switch strings.TrimSpace(provider) {
 	case "openai":
-		c.Format = agentsdk.FormatOpenAI
+		c.Format = llm.FormatOpenAI
 		// provider appends "/chat/completions"; tolerate a full endpoint URL.
 		for strings.HasSuffix(c.BaseURL, "/chat/completions") {
 			c.BaseURL = strings.TrimRight(strings.TrimSuffix(c.BaseURL, "/chat/completions"), "/")
@@ -357,7 +356,7 @@ func ConfigFrom(provider, model, baseURL, apiKey, proxy string) Config {
 			c.Model = "gpt-4o"
 		}
 	case "openai-responses":
-		c.Format = agentsdk.FormatOpenAIResponses
+		c.Format = llm.FormatOpenAIResponses
 		// provider appends "/responses"; tolerate a full endpoint URL.
 		for strings.HasSuffix(c.BaseURL, "/responses") {
 			c.BaseURL = strings.TrimRight(strings.TrimSuffix(c.BaseURL, "/responses"), "/")
@@ -366,7 +365,7 @@ func ConfigFrom(provider, model, baseURL, apiKey, proxy string) Config {
 			c.Model = "gpt-5"
 		}
 	default:
-		c.Format = agentsdk.FormatAnthropic
+		c.Format = llm.FormatAnthropic
 		// provider appends "/v1/messages"，故 base 不能以 /v1 结尾：用户按本地服务
 		// 说明填了 http://127.0.0.1:5000/v1 又留 anthropic 格式时，不剥 /v1 会拼成
 		// /v1/v1/messages（404，报错里看不出是路径问题）。剥掉完整端点与尾随 /v1。
@@ -402,18 +401,18 @@ func isFalsy(s string) bool {
 // Provider returns the short provider name ("anthropic"/"openai").
 func (c Config) Provider() string {
 	switch c.Format {
-	case agentsdk.FormatOpenAI:
+	case llm.FormatOpenAI:
 		return "openai"
-	case agentsdk.FormatOpenAIResponses:
+	case llm.FormatOpenAIResponses:
 		return "openai-responses"
 	}
 	return "anthropic"
 }
 
-// NewProvider builds an agentsdk.Provider from the config. When a rate is set, the
+// NewProvider builds an llm.Provider from the config. When a rate is set, the
 // limiter lives on the single provider instance — so planner + all workers +
 // main agent (which share this provider) are bounded by one shared rate limit.
-func (c Config) NewProvider() (agentsdk.Provider, error) {
+func (c Config) NewProvider() (llm.Provider, error) {
 	client, err := quotaAwareHTTPClient(c.Proxy, c.SessionHeaderKey, responseHeaderTimeoutFor(c.BaseURL))
 	if err != nil {
 		return nil, err
@@ -423,7 +422,7 @@ func (c Config) NewProvider() (agentsdk.Provider, error) {
 	if d := llmIdleTimeoutFor(c.BaseURL); d > 0 {
 		client.Transport = &idleTimeoutTransport{base: client.Transport, timeout: d}
 	}
-	lc := agentsdk.ProviderConfig{
+	lc := llm.Config{
 		Format:     c.Format,
 		BaseURL:    c.BaseURL,
 		APIKey:     c.APIKey,
@@ -443,9 +442,9 @@ func (c Config) NewProvider() (agentsdk.Provider, error) {
 	lc.EmptyResponseRetries = c.Retry.EmptyAttempts
 	lc.EmptyResponseInterval = c.Retry.EmptyInterval
 	if c.RatePerSecond > 0 || c.RatePerMinute > 0 {
-		lc.RateLimit = &agentsdk.RateLimit{PerSecond: c.RatePerSecond, PerMinute: c.RatePerMinute}
+		lc.RateLimit = &llm.RateLimit{PerSecond: c.RatePerSecond, PerMinute: c.RatePerMinute}
 	}
-	return normabackend.NewProvider(lc)
+	return llm.NewProvider(lc)
 }
 
 // IsQuotaExhaustedMessage deliberately recognizes only explicit balance,
@@ -698,7 +697,7 @@ func TestConnection(ctx context.Context, c Config) (time.Duration, string, error
 	// "已中断/length/resume" 一团糟。给足预算让它把 OK 干净吐完(finish=stop)。
 	// EscalateMaxTokens 保持 false:不因截断而抬额重试,避免 resume 循环空烧。
 	reply, err := agentcore.Run(ctx, agentcore.Options{
-		Provider:       normabackend.ToNormaProvider(prov),
+		Provider:       prov,
 		SystemPrompt:   []string{"你是连接测试。直接输出两个字符 OK 即可，不要思考、不要解释、不要别的。"},
 		PermissionMode: acperm.ModeBypass,
 		MaxTurns:       1,

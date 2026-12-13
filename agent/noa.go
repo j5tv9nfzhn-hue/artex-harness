@@ -4,8 +4,8 @@ import (
 	"log"
 	"path/filepath"
 
-	"github.com/Autumn-27/norma/agentcore"
-	"github.com/Autumn-27/norma/noaadapter"
+	"github.com/j5tv9nfzhn-hue/norma/agentcore"
+	"github.com/j5tv9nfzhn-hue/norma/noaadapter"
 )
 
 // noaWarn returns a diagnostics sink tagging non-fatal noa messages with the
@@ -20,6 +20,13 @@ func noaWarn(session string) func(string) {
 // (内置 compaction 照常工作)。开关由每个 agent 注入的 noaEnabledFn 解析,每 run 读
 // 一次,故切换只影响之后启动的 run,无需重建 agent。
 
+func noaContextWindow(opts *agentcore.Options) int {
+	if opts.Compaction != nil && opts.Compaction.ContextWindow > 0 {
+		return opts.Compaction.ContextWindow
+	}
+	return defaultWindowK * 1000
+}
+
 // enableNoa 在解析器报告开启时把 noa 接入 opts。archiveRoot 是压缩原文的持久化基目录
 // (取全局 workDir,各 agent 统一落在 <workDir>/noa 下,不随任务/意图目录分散),sessionID
 // 命名其下的归档子目录(全局唯一,故同一基目录内不冲突)。
@@ -33,10 +40,12 @@ func enableNoa(opts *agentcore.Options, enabled func() bool, archiveRoot, sessio
 	if opts.OnWarn == nil {
 		opts.OnWarn = onWarn
 	}
+	window := noaContextWindow(opts)
 	if err := noaadapter.Enable(opts, noaadapter.Options{
-		ArchiveBaseDir: filepath.Join(archiveRoot, "noa"),
-		SessionID:      sessionID,
-		OnWarn:         onWarn,
+		ArchiveBaseDir:    filepath.Join(archiveRoot, "noa"),
+		SessionID:         sessionID,
+		ModelContextLimit: window,
+		OnWarn:            onWarn,
 	}); err != nil {
 		if onWarn != nil {
 			onWarn("noa 压缩启用失败,回退内置压缩:" + err.Error())

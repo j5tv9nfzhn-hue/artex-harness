@@ -34,6 +34,7 @@ const (
 // Row is one line of the trajectory table.
 type Row struct {
 	ID           string    `json:"id"`
+	ActivityID   int64     `json:"activity_id,omitempty"`
 	Revision     int64     `json:"revision"`
 	Kind         Kind      `json:"kind"`
 	Label        string    `json:"label"`            // tool name, "系统提示词", "用户", …
@@ -163,13 +164,14 @@ func Build(run *replay.Run) View {
 // rowOf maps one replay.Event to a trajectory Row.
 func rowOf(e replay.Event, prevSysHash string) Row {
 	r := Row{
-		ID:        fmt.Sprintf("%d-%d", e.Revision, e.ActivityID),
-		Revision:  e.Revision,
-		At:        e.At,
-		IsError:   e.IsError,
-		Tool:      e.Tool,
-		ToolUseID: e.ToolUseID,
-		Subagent:  subagentOf(e.Worker),
+		ID:         fmt.Sprintf("%d-%d", e.Revision, e.ActivityID),
+		ActivityID: e.ActivityID,
+		Revision:   e.Revision,
+		At:         e.At,
+		IsError:    e.IsError,
+		Tool:       e.Tool,
+		ToolUseID:  e.ToolUseID,
+		Subagent:   subagentOf(e.Worker),
 	}
 	body := e.Detail
 	if strings.TrimSpace(body) == "" {

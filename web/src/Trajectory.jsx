@@ -18,6 +18,12 @@ async function api(path) {
 const kindColor = (k) => ({
   system: "violet", user: "blue", context: "gray", assistant: "green", tool: "orange",
 }[k] || "gray");
+const locateDisabledReason = row => {
+  if (row.subagent) return "子代理活动不属于主对话事件流，无法在主对话定位。";
+  if (!Number.isSafeInteger(row.activity_id) || row.activity_id <= 0) return "此项没有有效的活动 ID，无法定位（系统投影或旧版轨迹）。";
+  if (["用量", "权限策略", "turn_started"].includes(row.label)) return "此活动仅用于内部记账或结构边界，没有可显示的对话行。";
+  return "";
+};
 const kindLabel = (k) => ({
   system: "系统", user: "用户", context: "上下文", assistant: "助手", tool: "工具",
 }[k] || k);
@@ -25,7 +31,8 @@ const kindLabel = (k) => ({
 export default function Trajectory({ convId, onClose, onLocate }) {
   const [data, setData] = useState(null);
   const [err, setErr] = useState("");
-  const [agent, setAgent] = useState("");
+  const [locating, setLocating] = useState(false);
+  const [locateErr, setLocateErr] = useState("");
   const [q, setQ] = useState("");
   const [sel, setSel] = useState(null);       // selected row → detail panel
   const [hideTools, setHideTools] = useState(false);
@@ -37,13 +44,20 @@ export default function Trajectory({ convId, onClose, onLocate }) {
     if (!convId) { setData(null); return; }
     setLoading(true); setErr("");
     try {
-      const u = `/api/conversations/${encodeURIComponent(convId)}/trajectory${agent ? "?agent=" + encodeURIComponent(agent) : ""}`;
+      const u = `/api/conversations/${encodeURIComponent(convId)}/trajectory`;
       const d = await api(u);
       setData(d);
     } catch (e) { setErr(e.message); setData(null); }
     finally { setLoading(false); }
-  }, [convId, agent]);
-  useEffect(() => { load(); }, [load]);
+  }, [convId]);
+  useEffect(() => { setSel(null); setLocateErr(""); load(); }, [load]);
+
+  const locate = async () => {
+    setLocating(true); setLocateErr("");
+    try { await onLocate(sel); }
+    catch (e) { setLocateErr(e.message || "定位失败，请重试"); }
+    finally { setLocating(false); }
+  };
 
   const turns = data?.view?.turns || [];
   const flat = useMemo(() => {
@@ -82,16 +96,10 @@ export default function Trajectory({ convId, onClose, onLocate }) {
         <Text size="2" weight="medium">轨迹</Text>
         <Badge size="1" variant="soft">{turns.length} 轮 · {data?.view?.total_tokens ?? 0} tokens</Badge>
         {subagents.length ? (
-          <Select.Root value={agent || "all"} onValueChange={(v) => setAgent(v === "all" ? "" : v)}>
-            <Select.Trigger placeholder="子代理" />
-            <Select.Content>
-              <Select.Item value="all">全部（主会话）</Select.Item>
-              {subagents.map((a) => <Select.Item key={a} value={a}>{a}</Select.Item>)}
-            </Select.Content>
-          </Select.Root>
+          <Text size="1" color="gray" className="traj-subagents-hint" title="轨迹行只标记子代理 worker，没有稳定的 delegations 详情 ID 映射">子代理行可在子代理面板查看</Text>
         ) : null}
         <Box style={{ marginLeft: "auto" }} />
-        <TextField.Root size="1" placeholder="过滤行…" value={q} onChange={(e) => setQ(e.target.value)} style={{ width: 150 }}>
+        <TextField.Root size="1" className="traj-filter" placeholder="过滤行…" value={q} onChange={(e) => setQ(e.target.value)}>
           <TextField.Slot><Search size={12} /></TextField.Slot>
         </TextField.Root>
         <Button size="1" variant={hideTools ? "solid" : "soft"} onClick={() => setHideTools((v) => !v)}>隐藏工具</Button>
@@ -139,7 +147,7 @@ export default function Trajectory({ convId, onClose, onLocate }) {
                     </Flex>
                   ) : (
                     <button className={"traj-row" + (sel?.id === item.row.id ? " active" : "")}
-                            onClick={() => setSel(item.row)}>
+                            onClick={() => { setSel(item.row); setLocateErr(""); }}>
                       <span className={`traj-kind traj-kind--${item.row.kind}`}>{kindLabel(item.row.kind)}</span>
                       <span className="traj-label">{item.row.label}</span>
                       <span className="traj-preview">{item.row.preview}</span>
@@ -176,8 +184,15 @@ export default function Trajectory({ convId, onClose, onLocate }) {
                 </Code>
                 {sel.tool ? <Text size="1" color="gray" as="div" mt="2">工具：{sel.tool}{sel.tool_use_id ? " · " + sel.tool_use_id : ""}</Text> : null}
                 {sel.input_tokens || sel.output_tokens ? <Text size="1" color="gray" as="div">tokens：in {sel.input_tokens} / out {sel.output_tokens}</Text> : null}
-                {sel.subagent ? <Box mt="3"><Button size="1" variant="soft" onClick={() => setAgent(sel.subagent)}>查看子代理轨迹 →</Button></Box> : null}
-                {onLocate ? <Box mt="3"><Button size="1" variant="soft" onClick={() => onLocate(sel)}>在对话中定位</Button></Box> : null}
+                {sel.subagent ? <Box mt="3">
+                  <Button size="1" variant="soft" disabled>查看子代理详情</Button>
+                  <Text size="1" color="gray" as="div">此 worker 标记不能可靠映射到子代理详情 ID，请从顶部「子代理」面板选择委派。轨迹不支持子代理筛选。</Text>
+                </Box> : null}
+                {onLocate ? <Box mt="3">
+                  <Button size="1" variant="soft" disabled={locating || !!locateDisabledReason(sel)} onClick={locate}>{locating ? "正在加载并定位…" : "在对话中定位"}</Button>
+                  {locateDisabledReason(sel) ? <Text size="1" color="gray" as="div">{locateDisabledReason(sel)}</Text> : null}
+                  {locateErr ? <Text size="1" color="red" as="div" role="alert">{locateErr} <Button size="1" variant="soft" onClick={locate} disabled={locating}>重试定位</Button></Text> : null}
+                </Box> : null}
               </Box>
             </ScrollArea>
           </div>

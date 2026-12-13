@@ -1,3 +1,6 @@
+// Modified for the independent artex-harness Norma core (2026-12-12).
+// Original Norma portions: Apache-2.0; derived distribution: AGPL-3.0. See NOTICE.
+
 package memory
 
 import (
@@ -7,8 +10,8 @@ import (
 	"strings"
 	"time"
 
-	"github.com/Autumn-27/norma/permission"
-	"github.com/Autumn-27/norma/tool"
+	"github.com/j5tv9nfzhn-hue/norma/permission"
+	"github.com/j5tv9nfzhn-hue/norma/tool"
 )
 
 // Tools returns the RecallMemory and RecordMemory tools bound to a store.

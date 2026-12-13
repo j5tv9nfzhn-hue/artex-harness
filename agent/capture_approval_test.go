@@ -3,16 +3,15 @@ package agent
 import (
 	"context"
 	"encoding/json"
-	"github.com/Autumn-27/artex/agentsdk/normabackend"
 	"testing"
 
-	"github.com/Autumn-27/artex/agentsdk"
 	"github.com/Autumn-27/artex/db"
 	"github.com/Autumn-27/artex/guard"
 	"github.com/Autumn-27/artex/intercept"
-	"github.com/Autumn-27/norma/agentcore"
-	"github.com/Autumn-27/norma/permission"
-	"github.com/Autumn-27/norma/tool"
+	"github.com/j5tv9nfzhn-hue/norma/agentcore"
+	"github.com/j5tv9nfzhn-hue/norma/llm"
+	"github.com/j5tv9nfzhn-hue/norma/permission"
+	"github.com/j5tv9nfzhn-hue/norma/tool"
 )
 
 // Exercise the actual SDK event -> hook -> execution -> result path. No real
@@ -75,13 +74,13 @@ func TestCaptureApprovalLifecycle(t *testing.T) {
 				}
 			})
 			turn, executions := 0, 0
-			provider := captureUsageProvider{stream: func(_ context.Context, yield func(agentsdk.StreamEvent, error) bool) {
+			provider := captureUsageProvider{stream: func(_ context.Context, yield func(llm.StreamEvent, error) bool) {
 				turn++
-				events := []agentsdk.StreamEvent{{Type: agentsdk.SETextDelta, Text: "done"}, {Type: agentsdk.SEMessageDelta, StopReason: "end_turn"}}
+				events := []llm.StreamEvent{{Type: llm.SETextDelta, Text: "done"}, {Type: llm.SEMessageDelta, StopReason: "end_turn"}}
 				if turn == 1 {
-					events = []agentsdk.StreamEvent{
-						{Type: agentsdk.SEToolUseStart, ToolID: "probe-call", ToolName: "ApprovalAuditProbe"},
-						{Type: agentsdk.SEToolInputJSON, Text: `{}`}, {Type: agentsdk.SEMessageDelta, StopReason: "tool_use"},
+					events = []llm.StreamEvent{
+						{Type: llm.SEToolUseStart, ToolID: "probe-call", ToolName: "ApprovalAuditProbe"},
+						{Type: llm.SEToolInputJSON, Text: `{}`}, {Type: llm.SEMessageDelta, StopReason: "tool_use"},
 					}
 				}
 				for _, event := range events {
@@ -99,7 +98,7 @@ func TestCaptureApprovalLifecycle(t *testing.T) {
 					return tool.Text("probe succeeded"), nil
 				},
 			})
-			_, _, err := captureRun(ctx, agentcore.Options{Provider: normabackend.ToNormaProvider(provider), Tools: []tool.CoreTool{probe}, Hooks: g.Hooks(),
+			_, _, err := captureRun(ctx, agentcore.Options{Provider: provider, Tools: []tool.CoreTool{probe}, Hooks: g.Hooks(),
 				PermissionMode: permission.ModeBypass, WorkingDir: t.TempDir(), MaxTurns: 2}, "record this review", nil)
 			if err != nil {
 				t.Fatal(err)

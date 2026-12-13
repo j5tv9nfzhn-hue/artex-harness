@@ -1,0 +1,8 @@
+{
+  "repository": "https://github.com/j5tv9nfzhn-hue/norma",
+  "module": "github.com/j5tv9nfzhn-hue/norma",
+  "version": "v0.1.0",
+  "commit": "33169de2c5dcbfe45503864f4297c6d38f8951dc",
+  "snapshot_sha256": "4456c8c294ee0e9357a2ffd17c1a24c7bac7690c5f858770632564a5295aff10",
+  "maintenance": "independent; no synchronization with the original Norma repository"
+}

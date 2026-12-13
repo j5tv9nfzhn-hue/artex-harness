@@ -14,7 +14,7 @@ import (
 	"fmt"
 	"strings"
 
-	actool "github.com/Autumn-27/norma/tool"
+	actool "github.com/j5tv9nfzhn-hue/norma/tool"
 )
 
 // SkillRuntime 是本轮的能力事实，用于生成能力行。

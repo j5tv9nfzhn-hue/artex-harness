@@ -3,7 +3,7 @@ package permission
 import (
 	"testing"
 
-	acperm "github.com/Autumn-27/norma/permission"
+	acperm "github.com/j5tv9nfzhn-hue/norma/permission"
 )
 
 func TestParseModeAndToSDK(t *testing.T) {

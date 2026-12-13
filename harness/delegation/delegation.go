@@ -18,6 +18,7 @@ import (
 	"encoding/hex"
 	"encoding/json"
 	"fmt"
+	"io"
 	"log"
 	"os"
 	"path/filepath"
@@ -71,7 +72,7 @@ type Record struct {
 	// trail and the console still lists it; only the scratch directory is gone.
 	Reclaimed bool `json:"reclaimed,omitempty"`
 	// Refused marks a delegation whose final text was a model content refusal
-	// (agentsdk/refusal.Detect), rather than an ordinary failure: the subagent said
+	// (harness/refusal.Detect), rather than an ordinary failure: the subagent said
 	// no instead of doing the work. Status is untouched — a refused run is
 	// still StatusFailed when it errored, StatusDone when it answered with
 	// refusal text — so front-end and statistics keep reading Status, and
@@ -147,6 +148,9 @@ type Registry struct {
 	pending []Notification
 	dir     string // output directory
 	seq     int
+	// Testable I/O boundaries; nil uses the filesystem and package logger.
+	openJournal  func(string) (io.WriteCloser, error)
+	journalError func(string, error)
 }
 
 // New creates a registry. outputDir is where per-delegation result files are
@@ -170,7 +174,8 @@ func (r *Registry) journalPath() string {
 // line, and Restore keeps the last version of each id. Caller holds r.mu.
 //
 // Best-effort by design: a read-only or full disk must not break delegation
-// execution, so the failure is reported to the caller, not fatal.
+// execution. Every failure is diagnosed; an in-memory update is not a durability
+// acknowledgement. Diagnostics never include prompts or result bodies.
 func (r *Registry) persistLocked(id string) {
 	path := r.journalPath()
 	if path == "" {
@@ -181,18 +186,44 @@ func (r *Registry) persistLocked(id string) {
 		return
 	}
 	if err := os.MkdirAll(r.dir, 0o755); err != nil {
+		r.reportJournalError("mkdir", err)
 		return
 	}
 	line, err := json.Marshal(e.rec)
 	if err != nil {
+		r.reportJournalError("marshal", err)
 		return
 	}
-	f, err := os.OpenFile(path, os.O_CREATE|os.O_WRONLY|os.O_APPEND, 0o644)
+	open := r.openJournal
+	if open == nil {
+		open = func(path string) (io.WriteCloser, error) {
+			return os.OpenFile(path, os.O_CREATE|os.O_WRONLY|os.O_APPEND, 0o644)
+		}
+	}
+	f, err := open(path)
 	if err != nil {
+		r.reportJournalError("open", err)
 		return
 	}
-	defer f.Close()
-	_, _ = f.Write(append(line, '\n'))
+	data := append(line, '\n')
+	n, err := f.Write(data)
+	if err == nil && n != len(data) {
+		err = io.ErrShortWrite
+	}
+	if err != nil {
+		r.reportJournalError("write", err)
+	}
+	if err := f.Close(); err != nil {
+		r.reportJournalError("close", err)
+	}
+}
+
+func (r *Registry) reportJournalError(operation string, err error) {
+	if r.journalError != nil {
+		r.journalError(operation, err)
+		return
+	}
+	log.Printf("[delegation] journal %s failed: %v; restart recovery may be incomplete", operation, err)
 }
 
 // Restore loads journaled records for this task. Records that were still

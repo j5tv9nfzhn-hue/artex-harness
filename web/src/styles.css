@@ -829,7 +829,7 @@ a { color: var(--c-link); }
 .traj-minimap { flex: none; backdrop-filter: none; }
 .lane { flex: 1 1 0; min-width: 3px; height: 8px; border: 0; padding: 0; border-radius: 2px; background: var(--c-data-ink); opacity: .75; cursor: pointer; }
 .lane:hover { opacity: 1; }
-.traj-body { display: flex; flex: 1; min-height: 0; }
+.traj-body { display: flex; position: relative; flex: 1; min-height: 0; }
 .traj-list { flex: 1; min-width: 0; min-height: 0; overflow-y: auto; overscroll-behavior: contain; }
 .traj-turn { height: 34px; padding: 0 8px; background: var(--c-surface-2); border-bottom: 0.5px solid var(--c-divider); }
 .traj-turn > span { min-width: 0; }
@@ -863,6 +863,20 @@ a { color: var(--c-link); }
   border-left: 1px solid var(--c-border-1); background: var(--c-surface-1);
 }
 .traj-foot { flex: none; border-top: 1px solid var(--c-border-1); }
+/* 过滤框宽度走类名而非内联样式：窄屏要把它变成可伸缩项，内联 width 会压过媒体查询。 */
+.traj-filter { flex: none; width: 150px; }
+/* 窄窗口头部允许换行。此前固定单行 + .traj overflow:hidden 会把「隐藏工具」「刷新」
+ * 裁到屏幕外，既不换行也无法滚动到。子代理提示只是解释文案，窄屏优先让位给操作。 */
+@media (max-width: 900px) {
+  .traj-head { flex-wrap: wrap; row-gap: 6px; }
+  .traj-subagents-hint { display: none; }
+  .traj-filter { flex: 1 1 120px; width: auto; min-width: 0; }
+}
+/* 手机宽度：详情抽屉覆盖列表，而不是并排。var(--w-panel) 默认 340px，在 390px
+ * 视口里会把列表挤到只剩几十像素；覆盖层保留关闭按钮返回列表。 */
+@media (max-width: 760px) {
+  .traj-detail { position: absolute; inset: 0; width: auto; border-left: 0; z-index: 5; }
+}
 .bench-tab {
   border: 0; background: transparent; cursor: pointer;
   height: 24px; padding: 0 9px; border-radius: var(--r-row);
@@ -1420,7 +1434,7 @@ button.chip:hover:not(:disabled) { background: var(--c-hover-plate); color: var(
 .tool-call--error { border-color: var(--c-divider); }
 .tool-call__head {
   display: flex; align-items: center; gap: 7px;
-  width: 100%; min-height: 32px; padding: 7px 0;
+  width: 100%; min-height: 30px; padding: 5px 0;
   border: 0; background: transparent; text-align: left; cursor: pointer;
   color: var(--c-ink-3); font: inherit; font-size: 12px;
 }
@@ -1497,7 +1511,7 @@ button.chip:hover:not(:disabled) { background: var(--c-hover-plate); color: var(
 }
 .think-line__head {
   display: flex; align-items: center; gap: 7px;
-  width: 100%; min-height: 30px; padding: 6px 0;
+  width: 100%; min-height: 28px; padding: 4px 0;
   border: 0; background: transparent; text-align: left; cursor: pointer;
   color: var(--c-ink-3); font: inherit; font-size: 12px;
 }
@@ -1525,11 +1539,10 @@ button.chip:hover:not(:disabled) { background: var(--c-hover-plate); color: var(
  * Same borderless process-log idiom as the tool rows; the container only adds a
  * statistics line and a bounded inner scroll. No card, no surface. */
 .turn-log { display: flex; flex-direction: column; gap: 2px; min-width: 0; }
-.turn-log > .msg-wrap { margin-top: 4px; }
-.turn-work { min-width: 0; margin: 2px 0 8px; }
+.turn-work { min-width: 0; margin: 2px 0 6px; }
 .turn-work__head, .process-group__head {
   display: flex; align-items: center; gap: 7px; width: 100%;
-  min-height: 30px; padding: 5px 0;
+  min-height: 28px; padding: 4px 0;
   border: 0; background: transparent; text-align: left; cursor: pointer;
   color: var(--c-ink-3); font: inherit; font-size: 12px;
 }
@@ -1549,21 +1562,27 @@ button.chip:hover:not(:disabled) { background: var(--c-hover-plate); color: var(
   background: var(--c-status-running, var(--c-accent));
   animation: think-breathe 1.4s ease-in-out infinite;
 }
-.turn-work__body { display: flex; flex-direction: column; min-width: 0; padding: 2px 0 0; }
-.process-group { border-bottom: 0; min-width: 0; padding-top: 2px; }
-.process-group__head { border-bottom: 0.5px solid var(--c-divider); }
+.turn-work__body { display: flex; flex-direction: column; min-width: 0; }
+.process-group { border-bottom: 0.5px solid var(--c-divider); min-width: 0; }
 .process-group__scroll, .tool-call__scroll {
   max-height: 340px; overflow-y: auto; overscroll-behavior: contain;
 }
 .process-group__body {
   display: flex; flex-direction: column; min-width: 0;
-  padding: 4px 0 8px 8px;
+  padding: 2px 0 6px 13px;
+  border-left: 0.5px solid var(--c-divider);
 }
 /* 终态通知分界行：左右横线 + 居中单行文字（用户暂停/调用失败等） */
 .notice-divider { display: flex; align-items: center; gap: 12px; margin: 14px 4px; color: var(--c-ink-3); font-size: 11px; }
 .notice-divider__line { flex: 1; border-top: 0.5px solid var(--c-divider); }
 .notice-divider__text { flex: none; max-width: 72%; white-space: nowrap; overflow: hidden; text-overflow: ellipsis; }
 .notice-divider__text.is-error { color: var(--c-status-bad); }
+button.notice-divider__text { display: inline-flex; align-items: center; gap: 5px; border: 0; padding: 0; background: transparent; color: inherit; font: inherit; cursor: pointer; }
+button.notice-divider__text:disabled { cursor: default; }
+.event-notice__detail { margin: 0 0 12px; padding: 6px 12px; white-space: pre-wrap; overflow-wrap: anywhere; font-size: var(--fs-caption); color: var(--c-ink-2); }
+.think-line__body { max-height: 340px; overflow-y: auto; overscroll-behavior: contain; }
+.tool-call__body .ui-code { overscroll-behavior: contain; }
+.stream { overflow-anchor: none; }
 .ghost-btn { border: 1px solid var(--c-border-1); border-radius: var(--r-2); padding: 6px 12px; background: transparent; cursor: pointer; }
 .ghost-btn:hover { background: var(--c-hover-plate); }
 .empty-state {

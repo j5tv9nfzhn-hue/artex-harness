@@ -14,8 +14,8 @@ import (
 	"encoding/json"
 	sync "sync"
 
-	actool "github.com/Autumn-27/norma/tool"
-	"github.com/Autumn-27/norma/transcript"
+	actool "github.com/j5tv9nfzhn-hue/norma/tool"
+	"github.com/j5tv9nfzhn-hue/norma/transcript"
 )
 
 // TodoItem is the wire shape of one todo entry (mirrors actool.Todo).

@@ -3,10 +3,11 @@ import Markdown from "react-markdown";
 import remarkGfm from "remark-gfm";
 import { ChevronRight } from "lucide-react";
 import { useDisclosure } from "./hooks/useDisclosure.js";
+import { useInnerFollow } from "./hooks/useInnerFollow.js";
 
-/* Single-line thinking process, modeled on Codex-Nex's live process lines
- * (frontend/src/js/render.js renderLiveTurn + home.css `.live-thinking` /
- * `.proc-line`):
+/* Single-line thinking process. Codex-Nex contributes the borderless visual
+ * idiom only; its live-thinking is a status label, not a reasoning renderer.
+ * Actual reasoning, disclosure persistence and inner follow are host-owned:
  *
  *  - while the model is thinking, ONE muted line shows the latest streamed
  *    thought (tail of the draft) with a breathing dot — the full reasoning never
@@ -20,6 +21,7 @@ import { useDisclosure } from "./hooks/useDisclosure.js";
 export default function ThinkingLine({ rowKey, text, live = false, defaultOpen = false }) {
   const [open, setOpen, userInteracted] = useDisclosure(rowKey, defaultOpen);
   const wasLive = useRef(live);
+  const follow = useInnerFollow(open, text, `${rowKey}:thinking`);
   // A finished thought collapses once (running -> done), unless the operator
   // already chose otherwise. This is the per-step boundary the whole-turn fold
   // cannot express; the store keeps the choice across virtual unmounts.
@@ -44,7 +46,7 @@ export default function ThinkingLine({ rowKey, text, live = false, defaultOpen =
   const canOpen = body.trim() !== "";
 
   return (
-    <div className={"think-line" + (live ? " is-live" : "")}>
+    <div className={"think-line" + (live ? " is-live" : "")} data-item-key={rowKey}>
       <button
         type="button"
         className="think-line__head"
@@ -62,7 +64,7 @@ export default function ThinkingLine({ rowKey, text, live = false, defaultOpen =
         ) : null}
       </button>
       {canOpen && open ? (
-        <div className="think-line__body md thinking">
+        <div className="think-line__body md thinking" ref={follow.ref} onScroll={follow.onScroll} onWheel={follow.onWheel} onTouchStart={follow.onTouchStart} onTouchMove={follow.onTouchMove} onPointerDown={follow.onPointerDown} onKeyDown={follow.onKeyDown} tabIndex={0}>
           <Markdown remarkPlugins={[remarkGfm]}>{body}</Markdown>
         </div>
       ) : null}

@@ -13,8 +13,8 @@ import (
 	"time"
 
 	"github.com/Autumn-27/artex/db"
-	"github.com/Autumn-27/norma/llm"
-	"github.com/Autumn-27/norma/transcript"
+	"github.com/j5tv9nfzhn-hue/norma/llm"
+	"github.com/j5tv9nfzhn-hue/norma/transcript"
 )
 
 // transcript 截断只为下轮 resume：保留切点人类消息之前的全部记录。工具结果与

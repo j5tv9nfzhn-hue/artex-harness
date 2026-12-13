@@ -10,7 +10,7 @@ import (
 
 	"github.com/Autumn-27/artex/harness/delegation"
 	"github.com/Autumn-27/artex/llmrec"
-	"github.com/Autumn-27/norma/harness"
+	"github.com/j5tv9nfzhn-hue/norma/harness"
 )
 
 // subagentContext detaches a subagent run from the parent's cancellation. There

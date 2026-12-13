@@ -1,3 +1,6 @@
+// Modified for the independent artex-harness Norma core (2026-12-12).
+// Original Norma portions: Apache-2.0; derived distribution: AGPL-3.0. See NOTICE.
+
 package compaction
 
 import (
@@ -5,7 +8,7 @@ import (
 	"regexp"
 	"strings"
 
-	"github.com/Autumn-27/norma/llm"
+	"github.com/j5tv9nfzhn-hue/norma/llm"
 )
 
 // Summary generation constants (== claude-code).

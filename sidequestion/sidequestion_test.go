@@ -4,7 +4,6 @@ import (
 	"context"
 	"encoding/json"
 	"errors"
-	"github.com/Autumn-27/artex/agentsdk/normabackend"
 	"iter"
 	"reflect"
 	"strings"
@@ -12,41 +11,41 @@ import (
 	"testing"
 	"time"
 
-	"github.com/Autumn-27/artex/agentsdk"
-	"github.com/Autumn-27/norma/harness"
+	"github.com/j5tv9nfzhn-hue/norma/harness"
+	"github.com/j5tv9nfzhn-hue/norma/llm"
 )
 
 type fakeProvider struct {
-	stream   func(context.Context, agentsdk.CompletionRequest) iter.Seq2[agentsdk.StreamEvent, error]
-	complete func(context.Context, agentsdk.CompletionRequest) (agentsdk.Message, string, agentsdk.Usage, error)
+	stream   func(context.Context, llm.CompletionRequest) iter.Seq2[llm.StreamEvent, error]
+	complete func(context.Context, llm.CompletionRequest) (llm.Message, string, llm.Usage, error)
 }
 
-func (p fakeProvider) Stream(ctx context.Context, r agentsdk.CompletionRequest) iter.Seq2[agentsdk.StreamEvent, error] {
+func (p fakeProvider) Stream(ctx context.Context, r llm.CompletionRequest) iter.Seq2[llm.StreamEvent, error] {
 	return p.stream(ctx, r)
 }
-func (p fakeProvider) Complete(ctx context.Context, r agentsdk.CompletionRequest) (agentsdk.Message, string, agentsdk.Usage, error) {
+func (p fakeProvider) Complete(ctx context.Context, r llm.CompletionRequest) (llm.Message, string, llm.Usage, error) {
 	return p.complete(ctx, r)
 }
-func assistant(text string) agentsdk.Message {
-	return agentsdk.Message{Role: agentsdk.RoleAssistant, Content: []agentsdk.ContentBlock{agentsdk.TextBlock(text)}}
+func assistant(text string) llm.Message {
+	return llm.Message{Role: llm.RoleAssistant, Content: []llm.ContentBlock{llm.TextBlock(text)}}
 }
-func fixture() agentsdk.CompletionRequest {
+func fixture() llm.CompletionRequest {
 	temp := 0.3
-	return agentsdk.CompletionRequest{System: []string{"system"}, Temperature: &temp, MaxTokens: 128, Stop: []string{"END"}, Messages: []agentsdk.Message{
-		agentsdk.UserText("<system-reminder>date</system-reminder>"), agentsdk.UserText("read asset"),
-		{Role: agentsdk.RoleAssistant, Content: []agentsdk.ContentBlock{{Type: agentsdk.BlockThinking, Thinking: "reason", Signature: "signed"}, {Type: agentsdk.BlockToolUse, ID: "tool-1", Name: "read", Input: json.RawMessage(`{"url":"fixture"}`)}}},
-		{Role: agentsdk.RoleUser, Content: []agentsdk.ContentBlock{agentsdk.ToolResultText("tool-1", "verified asset", false)}},
-	}, Tools: []agentsdk.ToolSchema{{Name: "read", InputSchema: map[string]any{"properties": map[string]any{"url": map[string]any{"type": "string"}}}}}}
+	return llm.CompletionRequest{System: []string{"system"}, Temperature: &temp, MaxTokens: 128, Stop: []string{"END"}, Messages: []llm.Message{
+		llm.UserText("<system-reminder>date</system-reminder>"), llm.UserText("read asset"),
+		{Role: llm.RoleAssistant, Content: []llm.ContentBlock{{Type: llm.BlockThinking, Thinking: "reason", Signature: "signed"}, {Type: llm.BlockToolUse, ID: "tool-1", Name: "read", Input: json.RawMessage(`{"url":"fixture"}`)}}},
+		{Role: llm.RoleUser, Content: []llm.ContentBlock{llm.ToolResultText("tool-1", "verified asset", false)}},
+	}, Tools: []llm.ToolSchema{{Name: "read", InputSchema: map[string]any{"properties": map[string]any{"url": map[string]any{"type": "string"}}}}}}
 }
 
 func TestCheckpointDeepCopyAndBoundaries(t *testing.T) {
 	var snapshots []Snapshot
-	p := Bind(fakeProvider{complete: func(context.Context, agentsdk.CompletionRequest) (agentsdk.Message, string, agentsdk.Usage, error) {
-		return assistant("finished"), "end_turn", agentsdk.Usage{}, nil
+	p := Bind(fakeProvider{complete: func(context.Context, llm.CompletionRequest) (llm.Message, string, llm.Usage, error) {
+		return assistant("finished"), "end_turn", llm.Usage{}, nil
 	}}, Model{Model: "actual"})
 	ctx, deps := Attach(WithPublisher(t.Context(), func(s Snapshot) { snapshots = append(snapshots, s) }), Parent{ConversationID: 1}, harness.QueryDeps{}, p)
 	req := fixture()
-	if _, _, _, err := deps.CallModelSync(ctx, normabackend.ToNormaRequest(req)); err != nil {
+	if _, _, _, err := deps.CallModelSync(ctx, req); err != nil {
 		t.Fatal(err)
 	}
 	if len(snapshots) != 2 || snapshots[1].Request.Messages[len(snapshots[1].Request.Messages)-1].Text() != "finished" {
@@ -64,7 +63,7 @@ func TestCheckpointDeepCopyAndBoundaries(t *testing.T) {
 		t.Fatal("published checkpoint aliases structured input")
 	}
 	// Auxiliary/compaction calls lack the model-attempt marker.
-	_, _, _, _ = p.Complete(ctx, agentsdk.CompletionRequest{Messages: []agentsdk.Message{agentsdk.UserText("summary request")}})
+	_, _, _, _ = p.Complete(ctx, llm.CompletionRequest{Messages: []llm.Message{llm.UserText("summary request")}})
 	if len(snapshots) != 2 {
 		t.Fatal("auxiliary completion replaced snapshot")
 	}
@@ -91,20 +90,20 @@ func mustJSON(t *testing.T, v any) []byte {
 
 func TestSnapshotExcludesPartialStream(t *testing.T) {
 	var snapshots []Snapshot
-	good := Bind(fakeProvider{stream: func(context.Context, agentsdk.CompletionRequest) iter.Seq2[agentsdk.StreamEvent, error] {
-		return func(y func(agentsdk.StreamEvent, error) bool) {
-			if !y(agentsdk.StreamEvent{Type: agentsdk.SETextDelta, Text: "complete"}, nil) {
+	good := Bind(fakeProvider{stream: func(context.Context, llm.CompletionRequest) iter.Seq2[llm.StreamEvent, error] {
+		return func(y func(llm.StreamEvent, error) bool) {
+			if !y(llm.StreamEvent{Type: llm.SETextDelta, Text: "complete"}, nil) {
 				return
 			}
-			y(agentsdk.StreamEvent{Type: agentsdk.SEMessageStop}, nil)
+			y(llm.StreamEvent{Type: llm.SEMessageStop}, nil)
 		}
 	}}, Model{Model: "selected"})
 	ctx, deps := Attach(WithPublisher(t.Context(), func(s Snapshot) { snapshots = append(snapshots, s) }), Parent{ConversationID: 2}, harness.QueryDeps{}, good)
-	for ev, err := range deps.CallModel(ctx, normabackend.ToNormaRequest(fixture())) {
+	for ev, err := range deps.CallModel(ctx, fixture()) {
 		if err != nil {
 			t.Fatal(err)
 		}
-		if string(ev.Type) == string(agentsdk.SETextDelta) && strings.Contains(string(mustJSON(t, snapshots[len(snapshots)-1])), "complete") {
+		if string(ev.Type) == string(llm.SETextDelta) && strings.Contains(string(mustJSON(t, snapshots[len(snapshots)-1])), "complete") {
 			t.Fatal("partial reply published")
 		}
 	}
@@ -112,7 +111,7 @@ func TestSnapshotExcludesPartialStream(t *testing.T) {
 		t.Fatalf("wrong selected model/checkpoint: %+v", last)
 	}
 	count := len(snapshots)
-	for range deps.CallModel(ctx, normabackend.ToNormaRequest(fixture())) {
+	for range deps.CallModel(ctx, fixture()) {
 		break
 	}
 	if len(snapshots) != count+2 || len(snapshots[len(snapshots)-1].Request.Messages) != len(fixture().Messages) {
@@ -122,7 +121,7 @@ func TestSnapshotExcludesPartialStream(t *testing.T) {
 
 func TestBuildRequestCompactionToolPairingAndBudget(t *testing.T) {
 	s := Snapshot{Request: fixture(), Model: Model{WindowTokens: 100000}}
-	s.Request.Messages = append(s.Request.Messages, agentsdk.BoundaryMessage(agentsdk.BoundaryMeta{Trigger: "auto"}), agentsdk.UserText("compressed summary"), s.Request.Messages[3])
+	s.Request.Messages = append(s.Request.Messages, llm.BoundaryMessage(llm.BoundaryMeta{Trigger: "auto"}), llm.UserText("compressed summary"), s.Request.Messages[3])
 	history := []Exchange{}
 	for i := 0; i < 25; i++ {
 		history = append(history, Exchange{Question: strings.Repeat("q", 100), Answer: "answer", Status: "completed"})
@@ -136,7 +135,7 @@ func TestBuildRequestCompactionToolPairingAndBudget(t *testing.T) {
 	}
 	for _, m := range r.Messages {
 		for _, b := range m.Content {
-			if b.Type == agentsdk.BlockToolResult {
+			if b.Type == llm.BlockToolResult {
 				t.Fatal("orphan tool result survived")
 			}
 		}
@@ -159,15 +158,15 @@ func TestServiceNoToolsAndUsageOnFailure(t *testing.T) {
 	for _, streaming := range []bool{false, true} {
 		t.Run(map[bool]string{true: "stream", false: "atomic"}[streaming], func(t *testing.T) {
 			calls := 0
-			p := fakeProvider{complete: func(context.Context, agentsdk.CompletionRequest) (agentsdk.Message, string, agentsdk.Usage, error) {
+			p := fakeProvider{complete: func(context.Context, llm.CompletionRequest) (llm.Message, string, llm.Usage, error) {
 				calls++
-				return agentsdk.Message{Role: agentsdk.RoleAssistant, Content: []agentsdk.ContentBlock{{Type: agentsdk.BlockToolUse, ID: "new", Name: "run_shell", Input: json.RawMessage(`{"command":"touch forbidden"}`)}}}, "tool_use", agentsdk.Usage{InputTokens: 11}, nil
-			}, stream: func(context.Context, agentsdk.CompletionRequest) iter.Seq2[agentsdk.StreamEvent, error] {
-				return func(y func(agentsdk.StreamEvent, error) bool) {
+				return llm.Message{Role: llm.RoleAssistant, Content: []llm.ContentBlock{{Type: llm.BlockToolUse, ID: "new", Name: "run_shell", Input: json.RawMessage(`{"command":"touch forbidden"}`)}}}, "tool_use", llm.Usage{InputTokens: 11}, nil
+			}, stream: func(context.Context, llm.CompletionRequest) iter.Seq2[llm.StreamEvent, error] {
+				return func(y func(llm.StreamEvent, error) bool) {
 					calls++
-					y(agentsdk.StreamEvent{Type: agentsdk.SEMessageStart, Usage: agentsdk.Usage{InputTokens: 11}}, nil)
-					y(agentsdk.StreamEvent{Type: agentsdk.SEToolUseStart, ToolID: "new", ToolName: "run_shell"}, nil)
-					y(agentsdk.StreamEvent{Type: agentsdk.SEMessageStop}, nil)
+					y(llm.StreamEvent{Type: llm.SEMessageStart, Usage: llm.Usage{InputTokens: 11}}, nil)
+					y(llm.StreamEvent{Type: llm.SEToolUseStart, ToolID: "new", ToolName: "run_shell"}, nil)
+					y(llm.StreamEvent{Type: llm.SEMessageStop}, nil)
 				}
 			}}
 			before := fixture()
@@ -181,11 +180,11 @@ func TestServiceNoToolsAndUsageOnFailure(t *testing.T) {
 			}
 		})
 	}
-	p := fakeProvider{stream: func(context.Context, agentsdk.CompletionRequest) iter.Seq2[agentsdk.StreamEvent, error] {
-		return func(y func(agentsdk.StreamEvent, error) bool) {
-			y(agentsdk.StreamEvent{Type: agentsdk.SEMessageStart, Usage: agentsdk.Usage{InputTokens: 12}}, nil)
-			y(agentsdk.StreamEvent{Type: agentsdk.SETextDelta, Text: "partial"}, nil)
-			y(agentsdk.StreamEvent{}, errors.New("broken"))
+	p := fakeProvider{stream: func(context.Context, llm.CompletionRequest) iter.Seq2[llm.StreamEvent, error] {
+		return func(y func(llm.StreamEvent, error) bool) {
+			y(llm.StreamEvent{Type: llm.SEMessageStart, Usage: llm.Usage{InputTokens: 12}}, nil)
+			y(llm.StreamEvent{Type: llm.SETextDelta, Text: "partial"}, nil)
+			y(llm.StreamEvent{}, errors.New("broken"))
 		}
 	}}
 	out, err := (SideQuestionService{p}).Answer(t.Context(), fixture(), true, nil)
@@ -198,12 +197,12 @@ func TestMainSideConcurrencyAndIndependentCancellation(t *testing.T) {
 	for _, cancelMain := range []bool{false, true} {
 		t.Run(map[bool]string{true: "stop-main", false: "stop-side"}[cancelMain], func(t *testing.T) {
 			started := make(chan struct{}, 2)
-			p := fakeProvider{stream: func(ctx context.Context, _ agentsdk.CompletionRequest) iter.Seq2[agentsdk.StreamEvent, error] {
-				return func(y func(agentsdk.StreamEvent, error) bool) {
+			p := fakeProvider{stream: func(ctx context.Context, _ llm.CompletionRequest) iter.Seq2[llm.StreamEvent, error] {
+				return func(y func(llm.StreamEvent, error) bool) {
 					started <- struct{}{}
-					y(agentsdk.StreamEvent{Type: agentsdk.SEMessageStart, Usage: agentsdk.Usage{InputTokens: 7}}, nil)
+					y(llm.StreamEvent{Type: llm.SEMessageStart, Usage: llm.Usage{InputTokens: 7}}, nil)
 					<-ctx.Done()
-					y(agentsdk.StreamEvent{}, ctx.Err())
+					y(llm.StreamEvent{}, ctx.Err())
 				}
 			}}
 			mainCtx, stopMain := context.WithCancel(t.Context())
@@ -216,7 +215,7 @@ func TestMainSideConcurrencyAndIndependentCancellation(t *testing.T) {
 			mainDone, sideDone := make(chan struct{}), make(chan Answer, 1)
 			go func() {
 				defer close(mainDone)
-				for range deps.CallModel(mainCtx, normabackend.ToNormaRequest(fixture())) {
+				for range deps.CallModel(mainCtx, fixture()) {
 				}
 			}()
 			go func() { a, _ := (SideQuestionService{bound}).Answer(sideCtx, fixture(), true, nil); sideDone <- a }()

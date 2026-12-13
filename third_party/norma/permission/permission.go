@@ -1,3 +1,6 @@
+// Modified for the independent artex-harness Norma core (2026-12-12).
+// Original Norma portions: Apache-2.0; derived distribution: AGPL-3.0. See NOTICE.
+
 // Package permission is the agent's safety boundary. It models tool-call
 // decisions (allow / deny / ask), six permission modes, allow/deny rule lists
 // with deny-priority, and a host-provided interactive callback. The four-stage

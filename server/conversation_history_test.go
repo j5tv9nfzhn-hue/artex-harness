@@ -11,7 +11,7 @@ import (
 	"unicode/utf8"
 
 	"github.com/Autumn-27/artex/db"
-	"github.com/Autumn-27/norma/transcript"
+	"github.com/j5tv9nfzhn-hue/norma/transcript"
 )
 
 // These integration tests require the existing explicitly isolated test database

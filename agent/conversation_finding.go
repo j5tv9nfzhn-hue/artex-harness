@@ -13,8 +13,8 @@ import (
 
 	"github.com/Autumn-27/artex/db"
 	"github.com/Autumn-27/artex/harness/verify"
-	acperm "github.com/Autumn-27/norma/permission"
-	actool "github.com/Autumn-27/norma/tool"
+	acperm "github.com/j5tv9nfzhn-hue/norma/permission"
+	actool "github.com/j5tv9nfzhn-hue/norma/tool"
 )
 
 const conversationFindingGuidance = "\n\n**漏洞上报**：确认漏洞（真实触发、拿到可复现证据）后用 `report_finding` 登记；" +

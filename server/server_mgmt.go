@@ -24,9 +24,9 @@ import (
 	"unicode/utf8"
 
 	"github.com/Autumn-27/artex/agent"
-	"github.com/Autumn-27/artex/agentsdk"
 	"github.com/Autumn-27/artex/db"
-	"github.com/Autumn-27/norma/skill"
+	"github.com/j5tv9nfzhn-hue/norma/llm"
+	"github.com/j5tv9nfzhn-hue/norma/skill"
 )
 
 // validSkillName checks the agentskills.io name constraints, widened so a skill can
@@ -1723,7 +1723,7 @@ func (s *Server) pgSaveProfile(w http.ResponseWriter, r *http.Request) {
 	if p.MaxTokens < 0 {
 		p.MaxTokens = 0
 	}
-	if p.Format != "openai" || p.MaxTokensField != agentsdk.MaxTokensFieldCompletion {
+	if p.Format != "openai" || p.MaxTokensField != llm.MaxTokensFieldCompletion {
 		p.MaxTokensField = ""
 	}
 	if p.BaseURL != "" {
@@ -2059,8 +2059,8 @@ func (s *Server) pgTestLLM(w http.ResponseWriter, r *http.Request) {
 
 func (s *Server) pgListModels(w http.ResponseWriter, r *http.Request) {
 	var req struct {
-		Provider  string `json:"provider"` // "openai" | "anthropic"
-		BaseURL   string `json:"base_url"`
+		Provider   string `json:"provider"` // "openai" | "anthropic"
+		BaseURL    string `json:"base_url"`
 		APIKey     string `json:"api_key"`
 		Proxy      string `json:"proxy"`
 		ProfileID  *int64 `json:"profile_id"`  // fallback: use stored key from this profile

@@ -1,3 +1,6 @@
+// Modified for the independent artex-harness Norma core (2026-12-12).
+// Original Norma portions: Apache-2.0; derived distribution: AGPL-3.0. See NOTICE.
+
 // Package hook provides Go-native lifecycle hooks (FR-08): callbacks fired at
 // eight points in the agent loop that can observe state, block or rewrite tool
 // calls, inject context, and gate the Stop transition. A Registry implements
@@ -8,7 +11,7 @@ import (
 	"context"
 	"encoding/json"
 
-	"github.com/Autumn-27/norma/llm"
+	"github.com/j5tv9nfzhn-hue/norma/llm"
 )
 
 // EventType enumerates the eight hook points (FR-08.2).

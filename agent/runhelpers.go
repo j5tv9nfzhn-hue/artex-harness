@@ -11,7 +11,7 @@ import (
 	"strconv"
 
 	"github.com/Autumn-27/artex/harness/sandbox"
-	actool "github.com/Autumn-27/norma/tool"
+	actool "github.com/j5tv9nfzhn-hue/norma/tool"
 )
 
 // WebSearchOpts is the web-search backend selection the server pushes into each

@@ -3,53 +3,52 @@ package server
 import (
 	"context"
 	"fmt"
-	"github.com/Autumn-27/artex/agentsdk/normabackend"
 	"iter"
 	"net/http"
 	"testing"
 	"time"
 
 	"github.com/Autumn-27/artex/agent"
-	"github.com/Autumn-27/artex/agentsdk"
 	"github.com/Autumn-27/artex/db"
 	"github.com/Autumn-27/artex/sidequestion"
-	"github.com/Autumn-27/norma/harness"
+	"github.com/j5tv9nfzhn-hue/norma/harness"
+	"github.com/j5tv9nfzhn-hue/norma/llm"
 )
 
 type sideHTTPProvider struct {
-	started chan agentsdk.CompletionRequest
+	started chan llm.CompletionRequest
 	release chan struct{}
-	summary func(context.Context, agentsdk.CompletionRequest) (agentsdk.Message, agentsdk.Usage, error)
+	summary func(context.Context, llm.CompletionRequest) (llm.Message, llm.Usage, error)
 }
 
-func (p *sideHTTPProvider) Stream(ctx context.Context, req agentsdk.CompletionRequest) iter.Seq2[agentsdk.StreamEvent, error] {
-	return func(y func(agentsdk.StreamEvent, error) bool) {
+func (p *sideHTTPProvider) Stream(ctx context.Context, req llm.CompletionRequest) iter.Seq2[llm.StreamEvent, error] {
+	return func(y func(llm.StreamEvent, error) bool) {
 		p.started <- req
-		if !y(agentsdk.StreamEvent{Type: agentsdk.SEMessageStart, Usage: agentsdk.Usage{InputTokens: 19}}, nil) {
+		if !y(llm.StreamEvent{Type: llm.SEMessageStart, Usage: llm.Usage{InputTokens: 19}}, nil) {
 			return
 		}
-		if !y(agentsdk.StreamEvent{Type: agentsdk.SETextDelta, Text: "partial answer"}, nil) {
+		if !y(llm.StreamEvent{Type: llm.SETextDelta, Text: "partial answer"}, nil) {
 			return
 		}
 		select {
 		case <-p.release:
-			y(agentsdk.StreamEvent{Type: agentsdk.SEMessageStop}, nil)
+			y(llm.StreamEvent{Type: llm.SEMessageStop}, nil)
 		case <-ctx.Done():
-			y(agentsdk.StreamEvent{}, ctx.Err())
+			y(llm.StreamEvent{}, ctx.Err())
 		}
 	}
 }
-func (p *sideHTTPProvider) Complete(ctx context.Context, req agentsdk.CompletionRequest) (agentsdk.Message, string, agentsdk.Usage, error) {
+func (p *sideHTTPProvider) Complete(ctx context.Context, req llm.CompletionRequest) (llm.Message, string, llm.Usage, error) {
 	if req.Thinking == "disabled" && p.summary != nil {
 		msg, usage, err := p.summary(ctx, req)
 		return msg, "end_turn", usage, err
 	}
 	for _, err := range p.Stream(ctx, req) {
 		if err != nil {
-			return agentsdk.Message{}, "", agentsdk.Usage{}, err
+			return llm.Message{}, "", llm.Usage{}, err
 		}
 	}
-	return agentsdk.Message{Role: agentsdk.RoleAssistant, Content: []agentsdk.ContentBlock{agentsdk.TextBlock("atomic answer")}}, "end_turn", agentsdk.Usage{InputTokens: 19}, nil
+	return llm.Message{Role: llm.RoleAssistant, Content: []llm.ContentBlock{llm.TextBlock("atomic answer")}}, "end_turn", llm.Usage{InputTokens: 19}, nil
 }
 
 type sideHTTPFixture struct {
@@ -69,8 +68,8 @@ func newSideHTTPFixture(t *testing.T) *sideHTTPFixture {
 	ctx, cancel := context.WithCancel(context.Background())
 	s := &Server{m: m, ctx: ctx, jwtKey: []byte("btw-test-signing-key-only"), chatBusy: map[string]bool{}}
 	s.initSideQuestions()
-	p := &sideHTTPProvider{started: make(chan agentsdk.CompletionRequest, 16), release: make(chan struct{})}
-	cfg := agent.Config{Format: agentsdk.FormatOpenAI, BaseURL: "http://fixture.invalid", Model: "fixture", Stream: true}
+	p := &sideHTTPProvider{started: make(chan llm.CompletionRequest, 16), release: make(chan struct{})}
+	cfg := agent.Config{Format: llm.FormatOpenAI, BaseURL: "http://fixture.invalid", Model: "fixture", Stream: true}
 	s.cfgMu.Lock()
 	s.llmCfg = cfg
 	s.llmOn = true
@@ -104,7 +103,7 @@ func (f *sideHTTPFixture) conversation(t *testing.T) (sidequestion.Parent, strin
 }
 func (f *sideHTTPFixture) checkpoint(t *testing.T, p sidequestion.Parent) sidequestion.Snapshot {
 	t.Helper()
-	snap := sidequestion.Snapshot{Parent: p, RunID: time.Now().UnixNano(), Version: 1, CapturedAt: time.Now().UTC(), Model: sideModel(f.s.llmCfg, 0, "fixture"), Request: agentsdk.CompletionRequest{MaxTokens: 128, Messages: []agentsdk.Message{agentsdk.UserText("main context marker")}}}
+	snap := sidequestion.Snapshot{Parent: p, RunID: time.Now().UnixNano(), Version: 1, CapturedAt: time.Now().UTC(), Model: sideModel(f.s.llmCfg, 0, "fixture"), Request: llm.CompletionRequest{MaxTokens: 128, Messages: []llm.Message{llm.UserText("main context marker")}}}
 	if err := f.m.pg.SaveSideSnapshot(t.Context(), snap); err != nil {
 		t.Fatal(err)
 	}
@@ -145,7 +144,7 @@ func TestSideCheckpointPersistsBeforeAdmissionAndRestart(t *testing.T) {
 	done := make(chan struct{})
 	go func() {
 		defer close(done)
-		for range deps.CallModel(mainCtx, normabackend.ToNormaRequest(agentsdk.CompletionRequest{Messages: []agentsdk.Message{agentsdk.UserText("live checkpoint")}, MaxTokens: 128})) {
+		for range deps.CallModel(mainCtx, llm.CompletionRequest{Messages: []llm.Message{llm.UserText("live checkpoint")}, MaxTokens: 128}) {
 		}
 	}()
 	select {

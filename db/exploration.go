@@ -108,7 +108,7 @@ type Activity struct {
 	// nil/0 == the original session). Lets the UI route a mainagent row to its segment.
 	MainSeg *int `json:"main_seg,omitempty"`
 	// Revision is the conversation turn this row belongs to (0 = outside a turn /
-	// legacy). Populated only by the conversation trajectory loader.
+	// legacy). Included by conversation polls, history pages and trajectory reads.
 	Revision int64 `json:"revision,omitempty"`
 }
 

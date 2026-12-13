@@ -8,6 +8,8 @@ artex-harness is a single-process Go service for authorized security testing: an
 
 The Go module path is `github.com/Autumn-27/artex` (not `artex-harness`). Entry point: `./cmd/artex`. Go 1.26.3+; Node 20.19+/22.12+ only for the console.
 
+Norma is now the independently maintained Harness core: `github.com/j5tv9nfzhn-hue/norma` at https://github.com/j5tv9nfzhn-hue/norma (ADR-0016). Do not restore the original author's module path or synchronize with the original repository. `third_party/norma/` is the pinned source snapshot used by `replace`; its version/commit live in `third_party/norma.lock.json`. Update the independent release, snapshot and lock together. The nested module needs its own `go -C third_party/norma vet ./...` and `go -C third_party/norma test ./... -count=1 -timeout=10m`; root `./...` excludes it. Preserve AGPL-3.0 and the original Apache-2.0 attribution/notice.
+
 ## Commands
 
 ```bash
@@ -27,7 +29,7 @@ Full non-DB pass: `go test ./... -count=1 -timeout=10m` (DB suites skip themselv
 **Test scope discipline (time cost matters).** A full `./db ./server ./agent` sweep is ~3 minutes per package set; do not run it for every small change:
 
 - Localized change (one handler, one UI file, one helper): the affected package, targeted with `-run 'TestA|TestB'`. Frontend: `npm --prefix web test` (fast).
-- Shared/contract change (schema or migrations, public DTO, `agentsdk`/`norma`, `agentcore`, wire format, routing table): run the whole affected packages (`go test ./db ./server ./agent -p 1`), because callers live everywhere.
+- Shared/contract change (schema or migrations, public DTO, `norma`, `agentcore`, wire format, routing table): run the whole affected packages (`go test ./db ./server ./agent -p 1`), because callers live everywhere.
 - Full `go vet ./...` + full suites: before handing off a multi-step batch or declaring done; CI always runs them.
 
 DB integration tests (destructive; rebuilds the schema):
@@ -78,7 +80,7 @@ Conversations can also report findings: `ChatAgent` gets a `report_finding` tool
 
 Conversations get the HARNESS observation surface too: `openConversationTurn` allocates a revision (`conversation_revisions`, `conversations.revision`) and snapshots the session workspace per turn; every activity is stamped via `AppendConvActivityRev`. Turn rollback (ADR-0011) merges message and file undo: `POST /api/conversations/{id}/rollback` always deletes the last human turn + later activities/revisions, truncates the transcript, and returns the message as a draft; `restore_files=true` additionally restores that turn's pre-turn checkpoint. There is **no standalone checkpoint endpoint or tab** — the checkpoint snapshot is only the file half of turn rollback. `GET /api/conversations/{id}/trajectory|replay` reuse `replay.Build` + `trajectory.Build` — same code paths as tasks, keyed by conversation. The topbar tabs are 对话/用量/发现/轨迹.
 
-Chat attachments (ADR-0012): `POST /api/conversations/{id}/upload` stores files under the session `uploads/`, and the user message carries an absolute-path manifest the agent reads with Read/Bash. There is no vision/multimodal path (owner decision 2026-12-09): images are ordinary files (the UI shows a thumbnail), never `image` blocks — no model capability flag and no image serialization in agentsdk/norma.
+Chat attachments (ADR-0012): `POST /api/conversations/{id}/upload` stores files under the session `uploads/`, and the user message carries an absolute-path manifest the agent reads with Read/Bash. There is no vision/multimodal path (owner decision 2026-12-09): images are ordinary files (the UI shows a thumbnail), never `image` blocks — no model capability flag and no image serialization in the Norma model interface.
 
 Storage management (Settings → 存储管理, `server/storage.go`): lists `<data>` entries with size + mtime and per-category occupancy, and offers batch permanent-delete / trash / copy / move. Trash lives under `<data>/trash/<unix>-<category>-<name>` and is restorable — restore tolerates an empty placeholder dir recreated by a live viewer. Paths are validated against the category root (no separators, `..`, or escapes). This is FILE-level only: deleting here never removes the DB conversation/task record. **Traffic entries are special**: the embedded recorder keeps `<data>/traffic/_index/index.sqlite` open (WAL), so any delete/trash/copy/move/restore touching a `traffic` entry pauses the recorder first (`Manager.PauseTraffic` stops the proxy listener and closes the SQLite index), performs the filesystem operation, then recreates and restarts it. A restart failure is logged and returned as a `warning` in the response (the UI shows it) — capture must never be left silently off. The usage panel's HeatGrid (`GET /api/tokens/daily`) merges task `activity` and `conversation_activities` result rows.
 
@@ -98,12 +100,12 @@ On Windows the tool executor is Git Bash by default — Settings → 运行环�
 |---|---|
 | `cmd/artex/` | process entry, flags, signals, self-update, drain |
 | `server/` | routes, JWT auth, DTOs, SSE log tail (`streamLogs`, 20s heartbeat), conversation scheduling (trigger queue), HARNESS observation APIs (files, budget, browser status, subagents, replay — all conversation-keyed since ADR-0007; checkpoint snapshots live inside rollback, not as an API) |
-| `agent/` | provider construction (Anthropic or OpenAI wire formats, via the `agentsdk` seam — see below), prompts (`promptcatalog.go`), tool assembly, compaction, ChatAgent |
-| `agentsdk/` | host-owned Agent SDK abstraction (message model, Provider interface, stream accumulator, compaction-boundary helpers). `agentsdk/normabackend/` is the adapter that owns `norma/llm` construction/conversion; everything else works in agentsdk types and converts at the remaining norma boundaries (`agentcore.Options.Provider`, `subagent.Config`, `harness.QueryDeps`, transcript records, browser screenshot blocks) |
+| `agent/` | provider construction (Anthropic/OpenAI/Responses directly through the independently maintained `norma/llm`), prompts (`promptcatalog.go`), tool assembly, compaction, ChatAgent; there is no host SDK mirror or conversion adapter (ADR-0017) |
+| `harness/refusal/` | host-owned conservative refusal detection used by delegation status and offline evaluation; it does not switch models |
 | `guard/` + `intercept/` | the PreToolUse veto chain: mechanical hard-deny, RoE scope, user intercept rules, LLM-judge fallback for pending approvals |
 | `harness/` | runtime packages: `protocol` (Turn/Item/envelope with `revision`), `delegation` (registry + journal), `checkpoint`, `permission` (policy, not a second gate), `replay`, `trajectory`, `capability`. The task-era `browser` and `diff` packages were deleted with the old runtime (ADR-0007); browser status now comes from the browser MCP via `server/harness_browser.go` |
 | `db/` | `schema.sql` (applied and migrated at startup) + domain stores; SQL belongs here only |
-| `third_party/norma/` | vendored agent SDK, `replace`d in `go.mod`; local patches add Windows shell detection and override hooks |
+| `third_party/norma/` | pinned source snapshot of the independent `j5tv9nfzhn-hue/norma` Harness core, `replace`d in `go.mod`; tracked by `third_party/norma.lock.json`, never synchronized from the original author |
 | `web/` | React console; `tokens.css` is the only visual source, `ui.jsx` is the primitive layer |
 
 Agent turns flow: provider stream → `agent/capture.go` emits `db.Activity` → `server/conversations.go` persists it to `conversation_activities` → the client polls `GET .../messages?since=N`. A completed delegation notification re-enters as the next user message (`drainConvNotifications`), so the following turn resumes the work.
@@ -134,5 +136,5 @@ Commit format: `<type>(<scope>): <what>`, body explains **why** (not what the di
 - `README.md` — install/run (Chinese; current operational source of truth)
 - `ARCHITECTURE.md`, `docs/16-ARCHITECTURE-DETAIL.md`, `docs/07-HARNESS-RUNTIME.md` — architecture and HARNESS runtime
 - `docs/adr/` — accepted decisions, including why ARTEX is the execution base and why planner/worker was dropped
-- `docs/RELEASE-ACCEPTANCE.md` — six manual acceptance paths (owner-confirmed passed, 2026-12-07)
+- `docs/RELEASE-ACCEPTANCE.md` — current conversation-only acceptance paths; 2026-12-07 pass is historical, not proof for the current build
 - `.github/CI.md` — hard gates and the isolated-PostgreSQL checks

@@ -1,3 +1,6 @@
+// Modified for the independent artex-harness Norma core (2026-12-12).
+// Original Norma portions: Apache-2.0; derived distribution: AGPL-3.0. See NOTICE.
+
 // Package noa is a model-driven context-compression engine: a pure core with no
 // host dependency, no I/O, and no model calls.
 //

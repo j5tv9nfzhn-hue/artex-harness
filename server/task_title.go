@@ -17,8 +17,8 @@ import (
 	"time"
 	"unicode/utf8"
 
-	"github.com/Autumn-27/artex/agentsdk"
 	"github.com/Autumn-27/artex/db"
+	"github.com/j5tv9nfzhn-hue/norma/llm"
 )
 
 const (
@@ -28,9 +28,9 @@ const (
 )
 
 // messageText returns the first text block of a message.
-func messageText(m agentsdk.Message) string {
+func messageText(m llm.Message) string {
 	for _, b := range m.Content {
-		if b.Type == agentsdk.BlockText && strings.TrimSpace(b.Text) != "" {
+		if b.Type == llm.BlockText && strings.TrimSpace(b.Text) != "" {
 			return b.Text
 		}
 	}
@@ -88,7 +88,7 @@ func (s *Server) ensureConversationTitle(ctx context.Context, c *db.Conversation
 	// Same precedence as the runner: agent binding → conversation pin →
 	// globally active profile. Best-effort single-profile call (no failover
 	// chain walk — a title is never worth one).
-	var prov agentsdk.Provider
+	var prov llm.Provider
 	if eff := s.effectiveProfileForAgent(c.AgentKey, c.LLMProfileID); eff != nil {
 		if p, _, ok := s.providerForProfile(*eff); ok {
 			prov = p
@@ -110,9 +110,9 @@ func (s *Server) ensureConversationTitle(ctx context.Context, c *db.Conversation
 	// 以 1024 再试一次；每条退出路径都留一行日志，杜绝静默丢弃。
 	var title string
 	for _, budget := range []int{512, 1024} {
-		msg, _, _, err := prov.Complete(ctx, agentsdk.CompletionRequest{
+		msg, _, _, err := prov.Complete(ctx, llm.CompletionRequest{
 			System:    []string{convTitlePromptSys},
-			Messages:  []agentsdk.Message{agentsdk.UserText("会话：" + clipRunes(firstMsg, 400))},
+			Messages:  []llm.Message{llm.UserText("会话：" + clipRunes(firstMsg, 400))},
 			MaxTokens: budget,
 		})
 		if err != nil {

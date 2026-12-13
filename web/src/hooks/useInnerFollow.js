@@ -1,54 +1,44 @@
-import { useCallback, useLayoutEffect, useRef } from "react";
+import { useLayoutEffect, useMemo, useRef } from "react";
+import { createScrollFollower } from "../lib/scroll-follow.js";
+import { readScrollMemory, writeScrollMemory } from "../lib/scroll.js";
 
-/**
- * Bottom-follow for a bounded inner scroller (expanded process group, reasoning
- * body). The outer transcript owns the page position; this only keeps the latest
- * line visible inside the group while the operator has not scrolled away.
- *
- * A collapsed group resets to following, and re-opening starts at the newest
- * item, matching the "expand -> latest activity" expectation.
- */
-export function useInnerFollow(active, version) {
+/** Bounded process output uses the same user-intent rules as the outer stream.
+ * A virtual remount or fold/reopen restores its own reading position instead
+ * of stealing the outer transcript's position. */
+export function useInnerFollow(active, version, key = "") {
   const ref = useRef(null);
-  const followingRef = useRef(true);
-  const lastScrollTopRef = useRef(0);
-
-  const sync = useCallback(() => {
-    const el = ref.current;
-    if (!el) return;
-    if (followingRef.current) {
-      el.scrollTop = el.scrollHeight;
-      lastScrollTopRef.current = el.scrollTop;
-    }
-  }, []);
-
+  const identity = key ? `inner:${key}` : "";
+  const follower = useMemo(() => createScrollFollower({
+    element: () => ref.current,
+    read: readScrollMemory, write: writeScrollMemory,
+  }), []);
   useLayoutEffect(() => {
+    follower.setKey(identity);
     if (!active) {
-      followingRef.current = true;
-      lastScrollTopRef.current = 0;
+      follower.dispose();
+      // A new key resets local follow intent without destroying other rows.
+      follower.setKey("");
       return;
     }
-    sync();
+    follower.contentChanged(true);
     const el = ref.current;
-    if (!el || typeof ResizeObserver === "undefined") return;
-    const observer = new ResizeObserver(sync);
-    observer.observe(el);
-    if (el.firstElementChild) observer.observe(el.firstElementChild);
-    return () => observer.disconnect();
-  }, [active, sync]);
-
-  useLayoutEffect(() => {
-    if (active) sync();
-  }, [active, version, sync]);
-
-  const onScroll = useCallback(() => {
-    const el = ref.current;
-    if (!el) return;
-    const top = el.scrollTop;
-    if (top === lastScrollTopRef.current) return;
-    followingRef.current = el.scrollHeight - el.clientHeight - top <= 2;
-    lastScrollTopRef.current = top;
-  }, []);
-
-  return { ref, onScroll };
+    // scrollIntoView can move both nested process scrollers. Explicit navigation
+    // cancels their pending bottom pins too, without manufacturing user input.
+    const located = () => follower.detach();
+    el?.addEventListener("artex:activity-locate", located);
+    let observer;
+    if (el && typeof ResizeObserver !== "undefined") {
+      observer = new ResizeObserver(() => follower.contentChanged(true));
+      observer.observe(el);
+      if (el.firstElementChild) observer.observe(el.firstElementChild);
+    }
+    return () => { el?.removeEventListener("artex:activity-locate", located); observer?.disconnect(); follower.dispose(); };
+  }, [active, identity, follower]);
+  useLayoutEffect(() => { if (active) follower.contentChanged(true); }, [active, version, follower]);
+  return { ref, onScroll: follower.onScroll,
+    onWheel: event => { event.stopPropagation(); follower.onWheel(event); },
+    onTouchStart: event => { event.stopPropagation(); follower.onTouchStart(event); },
+    onTouchMove: event => { event.stopPropagation(); follower.onTouchMove(event); },
+    onPointerDown: event => { event.stopPropagation(); follower.onPointerDown(event); },
+    onKeyDown: event => { event.stopPropagation(); follower.onKeyDown(event); } };
 }

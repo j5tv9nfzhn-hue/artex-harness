@@ -32,7 +32,7 @@
 ├──────────────────────────────────────────────────────────────┤
 │  db/             PostgreSQL schema.sql + 各领域 store           │
 ├──────────────────────────────────────────────────────────────┤
-│  third_party/norma/   vendored 的 agent SDK（本地打过补丁）      │
+│  third_party/norma/   我方独立 Norma 核心的固定源码快照          │
 └──────────────────────────────────────────────────────────────┘
 ```
 
@@ -43,7 +43,7 @@
 | `cmd/artex/` | 进程入口：flag、信号、优雅关停（先收尾在跑的轮次再退出） | 业务逻辑 |
 | `server/` | HTTP 路由、鉴权、DTO 映射、SSE 日志流、对话轮次调度 | SQL 细节、提示词 |
 | `db/` | `schema.sql`、迁移（`ALTER ... IF NOT EXISTS` 追加在尾部）、各 store | HTTP 概念 |
-| `agent/` | provider 构建、提示词、压缩策略、工具装配 | 路由、鉴权 |
+| `agent/` | 直接使用自维护 Norma 的 `llm` / `agentcore`：provider 构建、提示词、压缩策略、工具装配；不再维护 agentsdk 类型镜像与转换 | 路由、鉴权 |
 | `harness/` | 运行期能力：委派注册表、检查点、回放/轨迹、权限策略、评测 | 数据库 schema |
 | `web/` | React 19 + Vite 控制台，产物写 `server/console-app/` 由 `go:embed` 进二进制 |
 | `web/src/tokens.css` | **唯一视觉来源**：CLAUDE 主题令牌（浅/深两套，从参考截图测量） |
@@ -98,7 +98,7 @@
 | 一对话一注册表 | `Registry` 按 `conv-<id>` 键控，输出目录 `<data>/delegations/conv-<id>/`，与历史任务 id 不会碰撞 |
 | 后台存活 | `context.WithoutCancel(parent)`，**无墙钟预算**（ADR-0014）；父轮次结束只拒绝**新开**子代理，已在跑的子代理运行到完成或被显式停止 |
 | 并发上限 | `Registry.TryStart` 按 `subagent_max_parallel` 限流（0=不限），达上限时 Agent 工具回报"等待已有子代理完成" |
-| 完成回注 | 结果写内容寻址正文；`<task-notification>` 作为下一条用户消息入队（`drainConvNotifications`） |
+| 完成回注 | 结果写正文并立即通知控制台；父轮运行中经 `PendingNotes` 工具边界注入，空闲时由 `drainConvNotifications` 开续轮 |
 | 重启恢复 | journal 里 `running` 的记录启动时恢复为 `interrupted` 并在同一记录/工作目录上重派；前台委派封为失败 |
 | 实时预览 | `subagent.Config.OnEvent/OnAgentID` 把子代理流写入 `Registry.Live*`（不落 journal），面板每 1.5s 轮询 |
 

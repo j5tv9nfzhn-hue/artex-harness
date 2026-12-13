@@ -21,7 +21,7 @@ import (
 	"strings"
 	"unicode/utf8"
 
-	"github.com/Autumn-27/norma/llm"
+	"github.com/j5tv9nfzhn-hue/norma/llm"
 )
 
 const (

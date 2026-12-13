@@ -1,0 +1,33 @@
+Norma — independently maintained artex-harness core
+
+Independent source: https://github.com/j5tv9nfzhn-hue/norma
+Module: github.com/j5tv9nfzhn-hue/norma
+Independent maintenance begins: 2026-12-12
+
+Original Norma: https://github.com/Autumn-27/Norma
+Copyright 2026 Autumn-27
+Original Norma portions are licensed under the Apache License, Version 2.0.
+The original license and copyright notice are retained verbatim in
+LICENSES/Apache-2.0.txt. No original copyright or license grant is removed.
+
+This repository starts from the locally patched Norma source distributed in
+artex-harness/third_party/norma, not a fresh copy of the original repository.
+That snapshot already includes artex-harness modifications. It is not claimed
+to be byte-identical to the former github.com/Autumn-27/norma v0.4.3 release.
+BASELINE.sha256 records the input files before this independence migration.
+The exact original Norma Git commit is not known from this source archive.
+
+The derived distribution, including existing artex-harness modifications, is
+provided under GNU AGPL-3.0 (see LICENSE). Original Apache-2.0 portions retain
+their original terms; this notice does not claim to relicense those originals
+or grant a more permissive license to artex-harness modifications.
+
+Changes made for the independent core on 2026-12-12:
+- Changed the module declaration and internal imports to the independent path.
+- Retained the local runtime, tool, compaction, transcript and platform patches.
+- Added source-file modification notices, licensing, documentation and CI.
+- Started independent versioning; no original-repository synchronization is set up.
+
+The original project is acknowledged solely as historical provenance. This
+repository is independently maintained and does not claim endorsement by the
+original author. Only the independent repository is an update source.

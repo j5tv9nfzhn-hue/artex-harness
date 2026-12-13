@@ -36,7 +36,7 @@ export default function Composer({
   const [live, setLive] = useState(null);
   const taRef = useRef(null);
   const [files] = useState([]);
-  // 附件：上传落会话目录，发送时随消息交给服务端；图片在模型声明视觉时内联。
+  // 附件上传到会话目录；图片仅预览，模型仍按普通文件通过工具读取。
   const [atts, setAtts] = useState([]);
   const [uploading, setUploading] = useState(false);
   const fileRef = useRef(null);

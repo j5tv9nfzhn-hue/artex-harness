@@ -5,7 +5,7 @@ import (
 	"encoding/json"
 	"testing"
 
-	actool "github.com/Autumn-27/norma/tool"
+	actool "github.com/j5tv9nfzhn-hue/norma/tool"
 )
 
 func fakeTool(name string) actool.CoreTool {

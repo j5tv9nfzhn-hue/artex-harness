@@ -9,8 +9,8 @@ import (
 	"strings"
 
 	"github.com/Autumn-27/artex/db"
-	acperm "github.com/Autumn-27/norma/permission"
-	actool "github.com/Autumn-27/norma/tool"
+	acperm "github.com/j5tv9nfzhn-hue/norma/permission"
+	actool "github.com/j5tv9nfzhn-hue/norma/tool"
 )
 
 // compactIntents distills intents to {id, summary, state, asset_ids, parents,

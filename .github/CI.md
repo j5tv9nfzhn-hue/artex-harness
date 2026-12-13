@@ -11,7 +11,7 @@
 | `gate` | 校验触发参数、平台、版本、发布标签与签名模式；错误即停止 |
 | `plan` | 校验 Linux/macOS/Windows × amd64/arm64 六包清单、工具链目标、包名；生成矩阵与 `ACTION/plan.json` |
 | `frontend` | Node 22；`npm ci`、`npm test`、`npm run build`；检查 `server/console-app/` 与提交产物一致 |
-| `backend` | 单个 Ubuntu job：Bash/sh 语法、Compose 配置、`go vet ./...`、无需数据库的 `go test ./...`，再运行专用 PG16 集成测试 |
+| `backend` | 单个 Ubuntu job：Bash/sh 语法、Compose 配置、宿主 `go vet ./...` 与无需数据库的 `go test ./...`；另在 `third_party/norma` 跑独立核心 vet/全量测试，再运行专用 PG16 集成测试 |
 | `build` | 复用跨 workflow Go 缓存，按平台编译、打包 zip、检查归档；Linux amd64 校验实际包内二进制 `-h` |
 | Windows amd64 的 `build` | 在同一 runner 和缓存中额外执行 `go test ./config ./guard ./harness/... -count=1 -timeout=2m`，覆盖配置、守卫与 HARNESS 基础行为 |
 | `finalize` | 汇总选中平台归档，校验内容，生成 `SHA256SUMS`、`manifest.json` 与可选签名并回验 |

@@ -9,6 +9,7 @@ import (
 	"context"
 	"encoding/json"
 	"fmt"
+	"log"
 	"net/http"
 	"os"
 	"os/exec"
@@ -179,9 +180,14 @@ func (s *Server) conversationExec(w http.ResponseWriter, r *http.Request) {
 	if req.Inject && err == nil && exitCode == 0 {
 		msg := fmt.Sprintf("人工执行（接管一步）\n$ %s\n用时 %s\n输出：\n%s", cmdline, dur.Round(time.Millisecond), clip4LLM(string(out)))
 		if s.reserveConversation(c.ID) {
-			_, _ = pg.AppendConvActivity(c.ID, db.Activity{Worker: c.AgentKey, Kind: "user", Summary: firstLine(msg, 200), Detail: msg})
+			src := convTurnSource{Origin: "human", Reason: "terminal_injection", ReviewText: msg}
+			activityID, appendErr := pg.AppendConvActivity(c.ID, db.Activity{Worker: c.AgentKey, Kind: "user", Summary: firstLine(msg, 200), Detail: msg, Metadata: src.metadata()})
+			if appendErr != nil {
+				log.Printf("[conv %d] 记录终端回注失败: %v", c.ID, appendErr)
+			}
+			src.SourceActivityIDs = []int64{activityID}
 			_ = pg.TouchConversation(c.ID)
-			s.runConversation(c, msg, s.convBusyKey(c.ID), msg)
+			s.runConversation(c, msg, s.convBusyKey(c.ID), src)
 			injected = true
 		}
 	}

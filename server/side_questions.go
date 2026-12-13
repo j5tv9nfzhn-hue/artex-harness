@@ -13,9 +13,9 @@ import (
 	"time"
 
 	"github.com/Autumn-27/artex/agent"
-	"github.com/Autumn-27/artex/agentsdk"
 	"github.com/Autumn-27/artex/db"
 	"github.com/Autumn-27/artex/sidequestion"
+	"github.com/j5tv9nfzhn-hue/norma/llm"
 )
 
 type sideRun struct {
@@ -41,7 +41,7 @@ func sideModel(cfg agent.Config, id int64, name string) sidequestion.Model {
 	return sidequestion.Model{ProfileID: id, Name: name, Format: string(cfg.Format), Model: cfg.Model, Identity: hex.EncodeToString(h[:]), Streaming: cfg.Stream, WindowTokens: cfg.CompactionWindow()}
 }
 
-func bindSideProvider(p agentsdk.Provider, cfg agent.Config, id int64, name string) agentsdk.Provider {
+func bindSideProvider(p llm.Provider, cfg agent.Config, id int64, name string) llm.Provider {
 	return sidequestion.Bind(p, sideModel(cfg, id, name))
 }
 
@@ -180,8 +180,8 @@ func (s *Server) cancelWorkerSide(taskID string, expID, iid int64) {
 	s.cancelSideWhere(func(parent sidequestion.Parent) bool { return parent == p })
 }
 
-func (s *Server) sideProvider(model sidequestion.Model) (agentsdk.Provider, error) {
-	var p agentsdk.Provider
+func (s *Server) sideProvider(model sidequestion.Model) (llm.Provider, error) {
+	var p llm.Provider
 	var cfg agent.Config
 	var ok bool
 	if model.ProfileID > 0 {

@@ -1,3 +1,6 @@
+// Modified for the independent artex-harness Norma core (2026-12-12).
+// Original Norma portions: Apache-2.0; derived distribution: AGPL-3.0. See NOTICE.
+
 package noaadapter
 
 import (
@@ -5,7 +8,7 @@ import (
 	"sort"
 	"strings"
 
-	"github.com/Autumn-27/norma/noa"
+	"github.com/j5tv9nfzhn-hue/norma/noa"
 )
 
 // DeadRangeTracker breaks the loop where a model keeps asking to compress refs

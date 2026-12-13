@@ -9,10 +9,10 @@ import (
 	"sync"
 	"testing"
 
-	"github.com/Autumn-27/artex/agentsdk"
 	"github.com/Autumn-27/artex/db"
-	"github.com/Autumn-27/norma/harness"
-	actool "github.com/Autumn-27/norma/tool"
+	"github.com/j5tv9nfzhn-hue/norma/harness"
+	"github.com/j5tv9nfzhn-hue/norma/llm"
+	actool "github.com/j5tv9nfzhn-hue/norma/tool"
 )
 
 // 路由段必须覆盖每个现存技能（路由表与 skills/ 目录互校；增删技能不更新路由
@@ -48,16 +48,16 @@ type routingProvider struct {
 	system []string
 }
 
-func (p *routingProvider) Stream(_ context.Context, req agentsdk.CompletionRequest) iter.Seq2[agentsdk.StreamEvent, error] {
+func (p *routingProvider) Stream(_ context.Context, req llm.CompletionRequest) iter.Seq2[llm.StreamEvent, error] {
 	p.mu.Lock()
 	p.system = append([]string(nil), req.System...)
 	p.mu.Unlock()
-	return func(yield func(agentsdk.StreamEvent, error) bool) {
-		for _, ev := range []agentsdk.StreamEvent{
-			{Type: agentsdk.SEMessageStart},
-			{Type: agentsdk.SETextDelta, Text: "ok"},
-			{Type: agentsdk.SEMessageDelta, StopReason: "end_turn"},
-			{Type: agentsdk.SEMessageStop},
+	return func(yield func(llm.StreamEvent, error) bool) {
+		for _, ev := range []llm.StreamEvent{
+			{Type: llm.SEMessageStart},
+			{Type: llm.SETextDelta, Text: "ok"},
+			{Type: llm.SEMessageDelta, StopReason: "end_turn"},
+			{Type: llm.SEMessageStop},
 		} {
 			if !yield(ev, nil) {
 				return
@@ -66,11 +66,11 @@ func (p *routingProvider) Stream(_ context.Context, req agentsdk.CompletionReque
 	}
 }
 
-func (p *routingProvider) Complete(ctx context.Context, req agentsdk.CompletionRequest) (agentsdk.Message, string, agentsdk.Usage, error) {
-	acc := agentsdk.NewAccumulator()
+func (p *routingProvider) Complete(ctx context.Context, req llm.CompletionRequest) (llm.Message, string, llm.Usage, error) {
+	acc := llm.NewAccumulator()
 	for ev, err := range p.Stream(ctx, req) {
 		if err != nil {
-			return agentsdk.Message{}, "", agentsdk.Usage{}, err
+			return llm.Message{}, "", llm.Usage{}, err
 		}
 		acc.Add(ev)
 	}

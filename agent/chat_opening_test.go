@@ -6,29 +6,29 @@ import (
 	"path/filepath"
 	"testing"
 
-	"github.com/Autumn-27/artex/agentsdk"
 	"github.com/Autumn-27/artex/db"
-	"github.com/Autumn-27/norma/transcript"
+	"github.com/j5tv9nfzhn-hue/norma/llm"
+	"github.com/j5tv9nfzhn-hue/norma/transcript"
 )
 
 type toolCaptureProvider struct{ toolNames []string }
 
-func (p *toolCaptureProvider) Stream(_ context.Context, req agentsdk.CompletionRequest) iter.Seq2[agentsdk.StreamEvent, error] {
+func (p *toolCaptureProvider) Stream(_ context.Context, req llm.CompletionRequest) iter.Seq2[llm.StreamEvent, error] {
 	p.toolNames = p.toolNames[:0]
 	for _, t := range req.Tools {
 		p.toolNames = append(p.toolNames, t.Name)
 	}
-	return func(yield func(agentsdk.StreamEvent, error) bool) {
-		yield(agentsdk.StreamEvent{Type: agentsdk.SETextDelta, Text: "ok"}, nil)
-		yield(agentsdk.StreamEvent{Type: agentsdk.SEMessageDelta, StopReason: "end_turn"}, nil)
+	return func(yield func(llm.StreamEvent, error) bool) {
+		yield(llm.StreamEvent{Type: llm.SETextDelta, Text: "ok"}, nil)
+		yield(llm.StreamEvent{Type: llm.SEMessageDelta, StopReason: "end_turn"}, nil)
 	}
 }
 
-func (p *toolCaptureProvider) Complete(ctx context.Context, req agentsdk.CompletionRequest) (agentsdk.Message, string, agentsdk.Usage, error) {
-	acc := agentsdk.NewAccumulator()
+func (p *toolCaptureProvider) Complete(ctx context.Context, req llm.CompletionRequest) (llm.Message, string, llm.Usage, error) {
+	acc := llm.NewAccumulator()
 	for ev, err := range p.Stream(ctx, req) {
 		if err != nil {
-			return agentsdk.Message{}, "", agentsdk.Usage{}, err
+			return llm.Message{}, "", llm.Usage{}, err
 		}
 		acc.Add(ev)
 	}

@@ -6,6 +6,8 @@
   [0004 HARNESS 运行模式](0004-harness-runtime-no-planner-worker.md)（其「两套运行模式长期并存」
   条款被本 ADR 取代） · [0005 成熟度与借鉴边界](0005-harness-maturity-and-borrowing-boundary.md)
 
+> 2026-12-12：第4节 SDK 抽象层已由 [ADR-0017](0017-direct-independent-norma.md) 取代；当前宿主直接使用自维护 Norma，原文保留为历史。
+
 ## 背景
 
 三件事在本轮一起落地：
@@ -83,6 +85,9 @@
   「测试连接」按钮），本地冷启动超时放宽到 90s。
 
 ### 4. Agent SDK 抽象层（norma 替换的准备）
+
+> **已被 ADR-0017 取代（2026-12-12）**：以下保留为当时的决策记录。
+> 宿主现已删除 `agentsdk` 与适配器，直接依赖自维护 Norma；下列“未迁”不再是待办。
 
 - 新增 `agentsdk`（自有类型：Message/ContentBlock/Usage/CompletionRequest/
   StreamEvent/Provider/Accumulator/边界工具）与 `agentsdk/normabackend`

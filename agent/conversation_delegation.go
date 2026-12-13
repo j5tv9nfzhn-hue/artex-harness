@@ -10,7 +10,6 @@ import (
 	"context"
 	"encoding/json"
 	"fmt"
-	"github.com/Autumn-27/artex/agentsdk/normabackend"
 	"log"
 	"os"
 	"path/filepath"
@@ -18,20 +17,22 @@ import (
 	"strings"
 	"time"
 
-	"github.com/Autumn-27/artex/agentsdk"
-	"github.com/Autumn-27/artex/agentsdk/refusal"
 	"github.com/Autumn-27/artex/harness/delegation"
-	"github.com/Autumn-27/norma/harness"
-	acperm "github.com/Autumn-27/norma/permission"
-	"github.com/Autumn-27/norma/subagent"
-	actool "github.com/Autumn-27/norma/tool"
-	"github.com/Autumn-27/norma/transcript"
+	"github.com/Autumn-27/artex/harness/refusal"
+	"github.com/Autumn-27/artex/intercept"
+	"github.com/Autumn-27/artex/llmrec"
+	"github.com/j5tv9nfzhn-hue/norma/harness"
+	"github.com/j5tv9nfzhn-hue/norma/llm"
+	acperm "github.com/j5tv9nfzhn-hue/norma/permission"
+	"github.com/j5tv9nfzhn-hue/norma/subagent"
+	actool "github.com/j5tv9nfzhn-hue/norma/tool"
+	"github.com/j5tv9nfzhn-hue/norma/transcript"
 )
 
 type conversationDelegation struct {
 	key    string // "conv-<id>" — registry key and output directory name
 	root   string // <data>/delegations
-	prov   agentsdk.Provider
+	prov   llm.Provider
 	tx     *transcript.Store
 	hooks  harness.HookRunner
 	notify func(key, text string) bool
@@ -54,7 +55,7 @@ func conversationIDFromSession(sessionID string) int64 {
 func (d *conversationDelegation) tool(base []actool.CoreTool) actool.CoreTool {
 	registry := actool.NewRegistry(base...)
 	cfg := subagent.Config{
-		Provider:    normabackend.ToNormaProvider(d.prov),
+		Provider:    d.prov,
 		ParentTools: registry,
 		Transcript:  d.tx,
 		CanUseTool: func(context.Context, string, json.RawMessage, acperm.Context) acperm.Decision {
@@ -104,7 +105,7 @@ func (d *conversationDelegation) tool(base []actool.CoreTool) actool.CoreTool {
 				return actool.Errorf("Error: " + serr.Error()), nil
 			}
 			if background {
-				d.startBackground(reg, id, cfg, agentType, prompt)
+				d.startBackground(ctx, reg, id, cfg, agentType, prompt)
 				return actool.Text(fmt.Sprintf(
 					"后台子代理已启动：id=%s agent_type=%s。它在隔离上下文中独立运行；不要 sleep、不要轮询它的进度，也不要重复它正在做的那块工作——"+
 						"继续做不重叠的其他工作，或简短告诉用户已派发什么然后结束本轮。完成时你会收到 <task-notification>："+
@@ -192,17 +193,34 @@ func (d *conversationDelegation) definitions(base []actool.CoreTool) map[string]
 	}
 }
 
-func (d *conversationDelegation) startBackground(reg *delegation.Registry, id string, cfg subagent.Config,
-	agentType, prompt string) {
-	// Sidechains are named from the context session id; background work has no
-	// parent context, so attach it explicitly or the detail view cannot find it.
-	// No wall clock: only an explicit stop or shutdown cancels the child.
-	bgCtx, cancel := context.WithCancel(transcript.WithSessionID(context.Background(), d.key))
-	reg.AttachCancel(id, cancel)
+// backgroundContext retains attribution and approval context, not the parent's
+// lifetime. On restart only durable addressing is rebuilt; lost audit history
+// and explicit human review background must never be invented from a model prompt.
+func (d *conversationDelegation) backgroundContext(parent context.Context) (context.Context, context.CancelFunc) {
+	ctx, cancel := subagentContext(parent)
+	ctx = transcript.WithSessionID(ctx, d.key)
+	ctx = llmrec.WithTaskID(ctx, d.key)
+	if id := conversationIDFromSession(d.key); id > 0 {
+		ctx = intercept.WithConvID(ctx, id)
+	}
+	return ctx, cancel
+}
+
+// configureBackground is shared by initial dispatch and restart relaunch so live
+// progress and boundary inserts cannot silently diverge between the two paths.
+func configureBackground(cfg subagent.Config, reg *delegation.Registry, id string) subagent.Config {
 	cfg.OnEvent = liveAgentEvent(reg, id)
 	cfg.OnAgentID = func(aid string) { reg.SetAgentID(id, aid) }
 	cfg.WrapContext = subagentWrapContext
 	cfg.PendingNotes = func() []string { return reg.DrainNotes(id) }
+	return cfg
+}
+
+func (d *conversationDelegation) startBackground(parent context.Context, reg *delegation.Registry, id string, cfg subagent.Config,
+	agentType, prompt string) {
+	bgCtx, cancel := d.backgroundContext(parent)
+	reg.AttachCancel(id, cancel)
+	cfg = configureBackground(cfg, reg, id)
 	iso := filepath.Join(d.outputDir(), id)
 	_ = os.MkdirAll(iso, 0o755)
 	reg.SetWorkDir(id, iso)
@@ -232,8 +250,8 @@ func (d *conversationDelegation) finish(reg *delegation.Registry, id string, res
 	if res.IsError || err != nil {
 		status = delegation.StatusFailed
 	}
-	refused := refusal.Detect(agentsdk.Message{Role: agentsdk.RoleAssistant,
-		Content: []agentsdk.ContentBlock{agentsdk.TextBlock(body)}}).Refused
+	refused := refusal.Detect(llm.Message{Role: llm.RoleAssistant,
+		Content: []llm.ContentBlock{llm.TextBlock(body)}}).Refused
 	if refused {
 		log.Printf("[delegation] %s 子代理拒答（状态 %s 不变）", id, status)
 	}

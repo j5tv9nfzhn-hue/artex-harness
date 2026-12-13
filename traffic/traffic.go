@@ -31,8 +31,8 @@ import (
 	"unicode/utf8"
 
 	"github.com/Autumn-27/artex/db"
-	"github.com/Autumn-27/norma/permission"
-	actool "github.com/Autumn-27/norma/tool"
+	"github.com/j5tv9nfzhn-hue/norma/permission"
+	actool "github.com/j5tv9nfzhn-hue/norma/tool"
 	mproxy "github.com/lqqyt2423/go-mitmproxy/proxy"
 	_ "modernc.org/sqlite"
 )

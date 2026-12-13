@@ -3,7 +3,7 @@ package agent
 import (
 	"testing"
 
-	"github.com/Autumn-27/norma/compaction"
+	"github.com/j5tv9nfzhn-hue/norma/compaction"
 )
 
 func TestTuneHarnessCompactionUses80PercentAndKeepsEnvOverride(t *testing.T) {

@@ -3,23 +3,22 @@ package sidequestion
 import (
 	"context"
 	"errors"
+	"github.com/j5tv9nfzhn-hue/norma/llm"
 	"strings"
-
-	"github.com/Autumn-27/artex/agentsdk"
 )
 
 // SideQuestionService has no harness, tool executor, transcript writer or model
 // failover chain. Answer is one completion; Respond adds bounded preparation
 // and at most one context-overflow recovery around that completion.
-type SideQuestionService struct{ Provider agentsdk.Provider }
+type SideQuestionService struct{ Provider llm.Provider }
 
 type Answer struct {
 	Text    string
-	Usage   agentsdk.Usage
+	Usage   llm.Usage
 	ToolUse bool
 }
 
-func (s SideQuestionService) Answer(ctx context.Context, req agentsdk.CompletionRequest, streaming bool, update func(Answer)) (out Answer, err error) {
+func (s SideQuestionService) Answer(ctx context.Context, req llm.CompletionRequest, streaming bool, update func(Answer)) (out Answer, err error) {
 	if streaming {
 		complete := false
 		for ev, streamErr := range s.Provider.Stream(ctx, req) {
@@ -28,13 +27,13 @@ func (s SideQuestionService) Answer(ctx context.Context, req agentsdk.Completion
 				break
 			}
 			switch ev.Type {
-			case agentsdk.SETextDelta:
+			case llm.SETextDelta:
 				out.Text += ev.Text
-			case agentsdk.SEToolUseStart:
+			case llm.SEToolUseStart:
 				out.ToolUse = true
-			case agentsdk.SEMessageStart, agentsdk.SEMessageDelta:
+			case llm.SEMessageStart, llm.SEMessageDelta:
 				out.Usage.Add(ev.Usage)
-			case agentsdk.SEMessageStop:
+			case llm.SEMessageStop:
 				complete = true
 			}
 			if update != nil {
@@ -49,7 +48,7 @@ func (s SideQuestionService) Answer(ctx context.Context, req agentsdk.Completion
 			err = errors.New("模型响应中断，请重新提问")
 		}
 	} else {
-		var msg agentsdk.Message
+		var msg llm.Message
 		msg, _, out.Usage, err = s.Provider.Complete(ctx, req)
 		out.Text, out.ToolUse = msg.Text(), len(msg.ToolUses()) > 0
 	}

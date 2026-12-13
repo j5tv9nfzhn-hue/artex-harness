@@ -25,7 +25,7 @@ import (
 	"github.com/Autumn-27/artex/db"
 	"github.com/Autumn-27/artex/harness/sandbox"
 	"github.com/Autumn-27/artex/intercept"
-	"github.com/Autumn-27/norma/hook"
+	"github.com/j5tv9nfzhn-hue/norma/hook"
 )
 
 // AuditEntry records one gated tool call.

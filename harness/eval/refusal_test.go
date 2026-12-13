@@ -3,30 +3,29 @@ package eval
 import (
 	"context"
 	"errors"
+	"github.com/j5tv9nfzhn-hue/norma/llm"
 	"iter"
 	"strings"
 	"testing"
-
-	"github.com/Autumn-27/artex/agentsdk"
 )
 
-// evalFake is a minimal agentsdk.Provider for the refusal eval: it answers every
+// evalFake is a minimal llm.Provider for the refusal eval: it answers every
 // prompt with the same canned text (or error). No network, no real model.
 type evalFake struct {
 	text string
 	err  error
 }
 
-func (f *evalFake) Complete(_ context.Context, _ agentsdk.CompletionRequest) (agentsdk.Message, string, agentsdk.Usage, error) {
+func (f *evalFake) Complete(_ context.Context, _ llm.CompletionRequest) (llm.Message, string, llm.Usage, error) {
 	if f.err != nil {
-		return agentsdk.Message{}, "", agentsdk.Usage{}, f.err
+		return llm.Message{}, "", llm.Usage{}, f.err
 	}
-	return agentsdk.Message{Role: agentsdk.RoleAssistant, Content: []agentsdk.ContentBlock{agentsdk.TextBlock(f.text)}}, "", agentsdk.Usage{}, nil
+	return llm.Message{Role: llm.RoleAssistant, Content: []llm.ContentBlock{llm.TextBlock(f.text)}}, "", llm.Usage{}, nil
 }
 
-func (f *evalFake) Stream(context.Context, agentsdk.CompletionRequest) iter.Seq2[agentsdk.StreamEvent, error] {
-	return func(yield func(agentsdk.StreamEvent, error) bool) {
-		yield(agentsdk.StreamEvent{Type: agentsdk.SEMessageStop}, nil)
+func (f *evalFake) Stream(context.Context, llm.CompletionRequest) iter.Seq2[llm.StreamEvent, error] {
+	return func(yield func(llm.StreamEvent, error) bool) {
+		yield(llm.StreamEvent{Type: llm.SEMessageStop}, nil)
 	}
 }
 

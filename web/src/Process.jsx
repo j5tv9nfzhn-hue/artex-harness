@@ -31,7 +31,7 @@ function Chevron({ open }) {
 /** Consecutive thinking + tool rows, folded into one statistics line. */
 export function ProcessGroup({ row, scope = "", renderRow }) {
   const [open, setOpen] = useDisclosure(`${scope}:process:${row.key}`, false);
-  const follow = useInnerFollow(open, row.items);
+  const follow = useInnerFollow(open, row.items, `${scope}:process:${row.key}`);
   const completed = !row.running;
   const stats = formatProcessStats(row.stats, completed);
   const summary = open || !row.running || !row.preview ? stats : row.preview;
@@ -50,7 +50,7 @@ export function ProcessGroup({ row, scope = "", renderRow }) {
         <Chevron open={open} />
       </button>
       {open ? (
-        <div className="process-group__scroll" ref={follow.ref} onScroll={follow.onScroll}>
+        <div className="process-group__scroll" ref={follow.ref} onScroll={follow.onScroll} onWheel={follow.onWheel} onTouchStart={follow.onTouchStart} onTouchMove={follow.onTouchMove} onPointerDown={follow.onPointerDown} onKeyDown={follow.onKeyDown} tabIndex={0}>
           <div className="process-group__body">
             {row.items.map((item) => renderRow(item))}
           </div>
@@ -72,28 +72,24 @@ function TurnWork({ work, scope = "", renderRow }) {
   const label = duration
     ? `${work.running ? "正在工作" : "已工作"} ${duration}`
     : (work.running ? "正在工作" : "本轮过程");
-  // A worklog with no rows still shows its summary; such a header has nothing
-  // to expand, so it stays a plain status line.
-  const canOpen = (work.blocks?.length || 0) > 0;
-  const expanded = canOpen && (work.running || open);
   return (
     <div className={"turn-work" + (work.running ? " is-running" : "")} data-turn-work>
       <button
         type="button"
         className="turn-work__head"
-        aria-expanded={expanded}
-        disabled={work.running || !canOpen}
+        aria-expanded={work.running || open}
+        disabled={work.running}
         title={stats}
         onClick={() => {
-          if (!work.running && canOpen) setOpen((value) => !value, { user: true });
+          if (!work.running) setOpen((value) => !value, { user: true });
         }}
       >
         {work.running ? <span className="process-dot" aria-hidden="true" /> : null}
         <span className="turn-work__label">{label}</span>
-        <span className="turn-work__meta">{steps}</span>
-        {canOpen ? <Chevron open={expanded} /> : null}
+        <span className="turn-work__meta">{steps} · {stats}</span>
+        <Chevron open={work.running || open} />
       </button>
-      {expanded ? (
+      {(work.running || open) ? (
         <div className="turn-work__body">
           {work.blocks.map((block) => (
             block.type === "process"

@@ -169,6 +169,21 @@ jobs:
       - name: 基础后端测试（不提供数据库与真实模型）
         run: go test ./... -count=1 -timeout=10m
 
+      - name: Harness gate 确定性检查（纯回放，无数据库或模型）
+        env:
+          HARNESS_PG_DSN: ""
+        run: |
+          go test ./db -run '^(TestReadOnly|TestOpenReadOnly)' -count=1 -timeout=2m
+          go test ./harness/replay -run '^TestLoadConversation' -count=1 -timeout=2m
+          go test ./eval/cmd/harness-gate -run '^(TestLoadFile|TestGateInputSelection|TestHarnessGate)' -count=1 -timeout=2m
+
+      # 根模块的 ./... 不会进入嵌套模块；独立核心必须另跑，不能只验证宿主。
+      - name: 独立 Norma 核心检查
+        working-directory: third_party/norma
+        run: |
+          go vet ./...
+          go test ./... -count=1 -timeout=10m
+
       - name: PostgreSQL 集成测试（专用临时库，按包串行）
         env:
           HARNESS_TEST_DB: artex_ci

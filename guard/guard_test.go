@@ -5,7 +5,7 @@ import (
 	"encoding/json"
 	"testing"
 
-	"github.com/Autumn-27/norma/hook"
+	"github.com/j5tv9nfzhn-hue/norma/hook"
 )
 
 // Stage 1 (P0): the mechanical hard-deny floor is now ON by default, even

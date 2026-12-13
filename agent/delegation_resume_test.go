@@ -4,10 +4,9 @@ import (
 	"strings"
 	"testing"
 
-	"github.com/Autumn-27/artex/agentsdk"
 	"github.com/Autumn-27/artex/harness/delegation"
-	nllm "github.com/Autumn-27/norma/llm"
-	"github.com/Autumn-27/norma/transcript"
+	"github.com/j5tv9nfzhn-hue/norma/llm"
+	"github.com/j5tv9nfzhn-hue/norma/transcript"
 )
 
 func TestResumedDelegationPromptCarriesOriginalAndNote(t *testing.T) {
@@ -25,8 +24,8 @@ func TestSidechainTailReadsPreviousAttempt(t *testing.T) {
 	dir := t.TempDir()
 	tx := transcript.NewStore(dir)
 	w := tx.NewWriter("exp1-harness", "agent-x")
-	w.RecordMessage(nllm.UserText("scan the entry"), nllm.Usage{})
-	w.RecordMessage(nllm.Message{Role: nllm.RoleAssistant, Content: []nllm.ContentBlock{nllm.TextBlock("found /login endpoint")}}, nllm.Usage{})
+	w.RecordMessage(llm.UserText("scan the entry"), llm.Usage{})
+	w.RecordMessage(llm.Message{Role: llm.RoleAssistant, Content: []llm.ContentBlock{llm.TextBlock("found /login endpoint")}}, llm.Usage{})
 	if err := w.Err(); err != nil {
 		t.Fatal(err)
 	}
@@ -41,5 +40,4 @@ func TestSidechainTailReadsPreviousAttempt(t *testing.T) {
 	if tail := sidechainTail(nil, "agent-x"); tail != "" {
 		t.Fatalf("nil store tail = %q, want empty", tail)
 	}
-	_ = agentsdk.RoleAssistant // agentsdk message types are exercised via transcript conversion above
 }

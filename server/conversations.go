@@ -415,21 +415,22 @@ func (s *Server) pgConversationMessages(w http.ResponseWriter, r *http.Request) 
 	}
 	q := r.URL.Query()
 	limit := atoiDefault(q.Get("limit"), 200)
-	s.chatMu.Lock()
-	running := s.chatBusy[s.convBusyKey(c.ID)]
-	s.chatMu.Unlock()
-
 	// Incremental tail: ?since=N returns steps after id N (ASC) — used by the live
 	// poll and the post-send fetch. A generous cap so a burst is never dropped.
 	if sv := q.Get("since"); sv != "" {
 		since, _ := strconv.ParseInt(sv, 10, 64)
-		items, cursor, err := pg.ConvActivityList(c.ID, since, max(limit, 1000))
+		var cursor int64
+		items, running, draft, err := s.readConvMessageSnapshot(c.ID, func() ([]db.Activity, error) {
+			rows, next, err := pg.ConvActivityList(c.ID, since, max(limit, 1000))
+			cursor = next
+			return rows, err
+		})
 		if err != nil {
 			writeErr(w, 500, err.Error())
 			return
 		}
 		fillConvDetails(pg, c.ID, items)
-		writeJSON(w, 200, map[string]any{"items": activityDTOs(items), "cursor": cursor, "running": running, "hasMore": false, "draft": s.convDraftFor(c.ID)})
+		writeJSON(w, 200, map[string]any{"items": activityDTOs(items), "cursor": cursor, "running": running, "hasMore": false, "draft": draft})
 		return
 	}
 
@@ -437,7 +438,12 @@ func (s *Server) pgConversationMessages(w http.ResponseWriter, r *http.Request) 
 	// the page of older steps ending before id N. hasMore lets the client stop
 	// loading earlier history once the top of the thread is reached.
 	before, _ := strconv.ParseInt(q.Get("before"), 10, 64)
-	items, hasMore, err := pg.ConvActivityPage(c.ID, before, limit)
+	var hasMore bool
+	items, running, draft, err := s.readConvMessageSnapshot(c.ID, func() ([]db.Activity, error) {
+		rows, more, err := pg.ConvActivityPage(c.ID, before, limit)
+		hasMore = more
+		return rows, err
+	})
 	if err != nil {
 		writeErr(w, 500, err.Error())
 		return
@@ -447,7 +453,7 @@ func (s *Server) pgConversationMessages(w http.ResponseWriter, r *http.Request) 
 	if n := len(items); n > 0 {
 		cursor = items[n-1].ID
 	}
-	writeJSON(w, 200, map[string]any{"items": activityDTOs(items), "cursor": cursor, "running": running, "hasMore": hasMore, "draft": s.convDraftFor(c.ID)})
+	writeJSON(w, 200, map[string]any{"items": activityDTOs(items), "cursor": cursor, "running": running, "hasMore": hasMore, "draft": draft})
 }
 
 type conversationDetailReader interface {
@@ -617,7 +623,9 @@ func (s *Server) pgSendConversationMessage(w http.ResponseWriter, r *http.Reques
 	if ua.Detail == "" {
 		ua.Detail = msg
 	}
-	if _, err := pg.AppendConvActivity(c.ID, ua); err != nil {
+	ua.Metadata = (convTurnSource{Origin: "human"}).metadata()
+	userActivityID, err := pg.AppendConvActivity(c.ID, ua)
+	if err != nil {
 		log.Printf("[conv %d] append user msg failed: %v", c.ID, err)
 	}
 	if c.Title == "" || c.Title == "新对话" {
@@ -645,7 +653,9 @@ func (s *Server) pgSendConversationMessage(w http.ResponseWriter, r *http.Reques
 	// conv-<id>/), matching chatUpload's landing dir and agent/chat.go's sessionWorkDir
 	// — busyKey == convBusyKey(c.ID) == "conv-<id>" == that session id.
 	baseDir := filepath.Join(s.m.dir, "sessions", busyKey)
-	s.runConversation(c, composeAgentMessage(agentMessage, req.Attachments, baseDir), busyKey, msg)
+	s.runConversation(c, composeAgentMessage(agentMessage, req.Attachments, baseDir), busyKey, convTurnSource{
+		Origin: "human", SourceActivityIDs: []int64{userActivityID}, ReviewText: msg,
+	})
 	handedOff = true
 	writeJSON(w, 202, map[string]any{"status": "accepted"})
 }
@@ -687,7 +697,8 @@ func (s *Server) insertConversationMessage(w http.ResponseWriter, pg *db.DB, c *
 
 	ua := userActivityWithInsert(c.AgentKey, original, atts, mode)
 	ua.Summary = firstLine(original, 200)
-	activityID, err := pg.AppendConvActivity(c.ID, ua)
+	ua.Metadata = (convTurnSource{Origin: "steer"}).metadata()
+	activityID, err := pg.AppendConvActivityRev(c.ID, s.activeConvRevision(c.ID), ua)
 	if err != nil {
 		log.Printf("[conv %d] 记录插队消息失败: %v", c.ID, err)
 		writeErr(w, 500, "记录插队消息失败："+err.Error())
@@ -705,7 +716,7 @@ func (s *Server) insertConversationMessage(w http.ResponseWriter, pg *db.DB, c *
 		}
 	} else if requested == "interrupt" {
 		// Only reached when a running turn was downgraded.
-		s.noteInterruptDowngrade(c.ID, unsafeTools)
+		s.noteInterruptDowngrade(c.ID, activityID, unsafeTools)
 	}
 	// Idle (or a turn that ends between the check and here): run it now. While a
 	// turn is running the reservation fails and that turn's boundary poll — or
@@ -725,15 +736,16 @@ func (s *Server) insertConversationMessage(w http.ResponseWriter, pg *db.DB, c *
 // noteInterruptDowngrade records that an explicit interrupt was turned into a
 // boundary steer because a non-cancel-safe tool was running. Visible in the
 // transcript so the operator knows why the generation did not stop.
-func (s *Server) noteInterruptDowngrade(convID int64, tools []string) {
+func (s *Server) noteInterruptDowngrade(convID, activityID int64, tools []string) {
 	if s.m == nil || s.m.pg == nil {
 		return
 	}
-	rev, _ := s.m.pg.ConversationRevision(convID)
+	rev := s.activeConvRevision(convID)
 	if _, err := s.m.pg.AppendConvActivityRev(convID, rev, db.Activity{
-		Worker:  "system",
-		Kind:    "steer_ack",
-		Summary: "立即打断已降级为插队：正在执行不可安全取消的工具（" + strings.Join(tools, ", ") + "），将在其结束后送达",
+		Worker:   "system",
+		Kind:     "steer_ack",
+		Summary:  "立即打断已降级为插队：正在执行不可安全取消的工具（" + strings.Join(tools, ", ") + "），将在其结束后送达",
+		Metadata: (convTurnSource{Origin: "steer", SourceActivityIDs: []int64{activityID}, Reason: "interrupt_downgraded"}).metadata(),
 	}); err != nil {
 		log.Printf("[conv %d] 记录打断降级失败: %v", convID, err)
 	}
@@ -743,23 +755,23 @@ func (s *Server) noteInterruptDowngrade(convID int64, tools []string) {
 // (each conversation is independent → parallel). Steps stream to
 // conversation_activities. Shared by the chat HTTP handler and the P3 scheduler.
 // busyKey clears when the run ends (best-effort in-flight marker).
-func (s *Server) runConversation(c *db.Conversation, msg, busyKey string, userMessage ...string) {
+func (s *Server) runConversation(c *db.Conversation, msg, busyKey string, src convTurnSource) {
 	ctx, cancel := s.conversationRunContext(c.ID, busyKey)
-	// Only the human-message handler supplies this field, before adding the
-	// attachment manifest. Scheduler/retest prompts must not be labelled as users.
-	if len(userMessage) == 1 {
-		ctx = intercept.WithReviewContext(ctx, "", intercept.ReviewBackground{Source: intercept.BackgroundUserMessage, Text: userMessage[0]})
+	// Keep approval-review inputs unchanged; event origin is not evidence that a
+	// synthetic prompt was a human request or that any approval was granted.
+	if src.ReviewText != "" {
+		ctx = intercept.WithReviewContext(ctx, "", intercept.ReviewBackground{Source: intercept.BackgroundUserMessage, Text: src.ReviewText})
 	}
-	go s.runConversationTurn(ctx, cancel, c, msg, busyKey)
+	go s.runConversationTurn(ctx, cancel, c, msg, busyKey, src)
 }
 
 // runConversationSync runs ONE agent turn on a conversation and BLOCKS until the
 // run ends (clearing busyKey). runConversation wraps it in a goroutine for the
 // fire-and-forget chat path; the P3 trigger queue calls it directly so it can wait
 // for completion before starting the next queued fire for the same agent.
-func (s *Server) runConversationSync(c *db.Conversation, msg, busyKey string) {
+func (s *Server) runConversationSync(c *db.Conversation, msg, busyKey string, src convTurnSource) {
 	ctx, cancel := s.conversationRunContext(c.ID, busyKey)
-	s.runConversationTurn(ctx, cancel, c, msg, busyKey)
+	s.runConversationTurn(ctx, cancel, c, msg, busyKey, src)
 }
 
 // resumeInterruptedConversations re-drives conversation turns that were in
@@ -821,14 +833,16 @@ func (s *Server) resumeInterruptedConversations() {
 				}
 			}
 		}
+		src := convTurnSource{Origin: "system", Reason: "resume", SourceActivityIDs: []int64{t.UserActivityID}}
 		if _, err := s.m.pg.AppendConvActivity(c.ID, db.Activity{
 			Worker: "system", Kind: "text",
-			Summary: "（服务重启：上一轮在完成前中断，已自动继续）",
+			Summary:  "（服务重启：上一轮在完成前中断，已自动继续）",
+			Metadata: src.metadata(),
 		}); err != nil {
 			log.Printf("[conv-resume] conv %d 写续答说明失败: %v", c.ID, err)
 		}
 		log.Printf("[conv-resume] conv %d 自动继续未答轮次（steps=%v）", c.ID, t.HasSteps)
-		s.runConversation(c, msg, s.convBusyKey(c.ID))
+		s.runConversation(c, msg, s.convBusyKey(c.ID), src)
 	}
 }
 
@@ -920,7 +934,7 @@ func (s *Server) conversationRunContext(id int64, busyKey string) (context.Conte
 	return ctx, cancel
 }
 
-func (s *Server) runConversationTurn(ctx context.Context, cancel context.CancelCauseFunc, c *db.Conversation, msg, busyKey string) {
+func (s *Server) runConversationTurn(ctx context.Context, cancel context.CancelCauseFunc, c *db.Conversation, msg, busyKey string, src convTurnSource) {
 	defer func() {
 		cancel(agent.AbortChatTurnFinished)
 		s.chatMu.Lock()
@@ -928,6 +942,7 @@ func (s *Server) runConversationTurn(ctx context.Context, cancel context.CancelC
 		delete(s.chatCancel, busyKey)
 		delete(s.chatRunning, busyKey)
 		delete(s.chatDraft, c.ID)
+		delete(s.chatPreviewRuns, c.ID)
 		s.chatMu.Unlock()
 		// Deliver queued user inserts first, then background-subagent
 		// completions that arrived mid-turn.
@@ -1027,20 +1042,31 @@ func (s *Server) runConversationTurn(ctx context.Context, cancel context.CancelC
 	// session workspace for checkpoints, and stamp every activity of this turn
 	// with its revision. This is what makes trajectory/replay/checkpoints work for
 	// conversations — "the conversation is the task".
-	turnRev := s.openConversationTurn(c, msg)
+	turnRev := s.openConversationTurn(c, msg, src)
+	runID := s.beginConvPreview(c.ID, turnRev)
 	emit := func(rec db.Activity) {
+		if len(rec.Metadata) == 0 {
+			rec.Metadata = src.metadata()
+		} else {
+			var meta map[string]any
+			if json.Unmarshal(rec.Metadata, &meta) == nil && meta != nil {
+				meta["origin"] = src.Origin
+				rec.Metadata, _ = json.Marshal(meta)
+			}
+		}
 		if _, err := pg.AppendConvActivityRev(c.ID, turnRev, rec); err != nil {
 			log.Printf("[conv %d] append activity failed: %v", c.ID, err)
 		}
 	}
 	// On a manual stop ctx is cancelled; Chat already emits a clean "已手动停止"
 	// step, so skip the raw-error entry — only surface genuine failures.
-	onDelta := func(kind, text string) { s.setConvDraft(c.ID, kind, text) }
-	if _, err := ca.ChatStream(ctx, c.AgentKey, sessionID, msg, maxTurns, webSearch, emit, onDelta); err != nil {
+	onPreview := func(p agent.StreamPreview) { s.setConvDraft(c.ID, runID, p) }
+	if _, err := ca.ChatStreamPreview(ctx, c.AgentKey, sessionID, msg, maxTurns, webSearch, emit, onPreview); err != nil {
 		finishReason = err.Error()
 		if ctx.Err() == nil {
-			_, _ = pg.AppendConvActivityRev(c.ID, turnRev, db.Activity{Worker: c.AgentKey, Kind: "text", IsError: true,
-				Summary: "（出错：" + err.Error() + "）", Detail: err.Error()})
+			emit(db.Activity{Worker: c.AgentKey, Kind: "text", IsError: true,
+				Summary: "（出错：" + err.Error() + "）", Detail: err.Error(),
+				Metadata: json.RawMessage(`{"status":"failed","reason":"stream_error"}`)})
 		}
 	} else {
 		finishStatus, finishReason = "completed", ""
@@ -1284,14 +1310,17 @@ func (s *Server) runTriggeredRun(item triggeredRun) {
 		return
 	}
 	msg := finalTriggerMessage(item) // prepend the task-context header for single (non-merged) fires
-	if _, err := pg.AppendConvActivity(c.ID, db.Activity{Worker: item.agentKey, Kind: "user", Summary: firstLine(msg, 200), Detail: msg}); err != nil {
+	src := convTurnSource{Origin: "trigger"}
+	activityID, err := pg.AppendConvActivity(c.ID, db.Activity{Worker: item.agentKey, Kind: "user", Summary: firstLine(msg, 200), Detail: msg, Metadata: src.metadata()})
+	if err != nil {
 		log.Printf("[trigger] append msg failed: %v", err)
 	}
+	src.SourceActivityIDs = []int64{activityID}
 	busyKey := s.convBusyKey(c.ID)
 	s.chatMu.Lock()
 	s.chatBusy[busyKey] = true
 	s.chatMu.Unlock()
-	s.runConversationSync(c, msg, busyKey)
+	s.runConversationSync(c, msg, busyKey, src)
 }
 
 // firstLine returns a single-line, length-capped preview (shared with summaries).

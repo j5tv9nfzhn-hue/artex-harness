@@ -1,3 +1,6 @@
+// Modified for the independent artex-harness Norma core (2026-12-12).
+// Original Norma portions: Apache-2.0; derived distribution: AGPL-3.0. See NOTICE.
+
 // Package plan implements plan mode: the agent first
 // explores read-only and drafts a plan, then calls ExitPlanMode to present it
 // for approval. On approval the session transitions out of the read-only "plan"
@@ -11,8 +14,8 @@ import (
 	"encoding/json"
 	"sync"
 
-	"github.com/Autumn-27/norma/permission"
-	"github.com/Autumn-27/norma/tool"
+	"github.com/j5tv9nfzhn-hue/norma/permission"
+	"github.com/j5tv9nfzhn-hue/norma/tool"
 )
 
 // Approver is the host's plan-approval callback (a CLI prompt, a GUI, or an

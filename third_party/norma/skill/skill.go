@@ -1,3 +1,6 @@
+// Modified for the independent artex-harness Norma core (2026-12-12).
+// Original Norma portions: Apache-2.0; derived distribution: AGPL-3.0. See NOTICE.
+
 // Package skill implements the skill system: named, reusable instruction packages
 // the agent can invoke on demand. The format follows the agentskills.io open
 // standard — a SKILL.md with YAML frontmatter (name, description, and optional
@@ -13,9 +16,9 @@ import (
 	"sort"
 	"strings"
 
-	"github.com/Autumn-27/norma/llm"
-	"github.com/Autumn-27/norma/permission"
-	"github.com/Autumn-27/norma/tool"
+	"github.com/j5tv9nfzhn-hue/norma/llm"
+	"github.com/j5tv9nfzhn-hue/norma/permission"
+	"github.com/j5tv9nfzhn-hue/norma/tool"
 	"gopkg.in/yaml.v3"
 )
 

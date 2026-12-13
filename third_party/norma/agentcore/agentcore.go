@@ -1,3 +1,6 @@
+// Modified for the independent artex-harness Norma core (2026-12-12).
+// Original Norma portions: Apache-2.0; derived distribution: AGPL-3.0. See NOTICE.
+
 // Package agentcore is the public entry point of the SDK. It aggregates the
 // provider, tools, permission policy, and hooks into a stateful Session whose
 // Prompt method streams the agent loop as a range-over-func iterator. The SDK
@@ -12,15 +15,15 @@ import (
 	"strings"
 	"time"
 
-	"github.com/Autumn-27/norma/compaction"
-	"github.com/Autumn-27/norma/harness"
-	"github.com/Autumn-27/norma/llm"
-	"github.com/Autumn-27/norma/memory"
-	"github.com/Autumn-27/norma/permission"
-	"github.com/Autumn-27/norma/plan"
-	"github.com/Autumn-27/norma/skill"
-	"github.com/Autumn-27/norma/tool"
-	"github.com/Autumn-27/norma/transcript"
+	"github.com/j5tv9nfzhn-hue/norma/compaction"
+	"github.com/j5tv9nfzhn-hue/norma/harness"
+	"github.com/j5tv9nfzhn-hue/norma/llm"
+	"github.com/j5tv9nfzhn-hue/norma/memory"
+	"github.com/j5tv9nfzhn-hue/norma/permission"
+	"github.com/j5tv9nfzhn-hue/norma/plan"
+	"github.com/j5tv9nfzhn-hue/norma/skill"
+	"github.com/j5tv9nfzhn-hue/norma/tool"
+	"github.com/j5tv9nfzhn-hue/norma/transcript"
 )
 
 // Options configures a Session (FR-07).

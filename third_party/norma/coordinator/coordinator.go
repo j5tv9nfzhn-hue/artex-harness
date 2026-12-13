@@ -1,3 +1,6 @@
+// Modified for the independent artex-harness Norma core (2026-12-12).
+// Original Norma portions: Apache-2.0; derived distribution: AGPL-3.0. See NOTICE.
+
 // Package coordinator implements coordinator mode: a top-level agent that
 // decomposes work and delegates each unit to isolated "worker" subagents
 // instead of doing the work itself. It offers two paths:
@@ -11,11 +14,11 @@ import (
 	"strings"
 	"sync"
 
-	"github.com/Autumn-27/norma/harness"
-	"github.com/Autumn-27/norma/llm"
-	"github.com/Autumn-27/norma/permission"
-	"github.com/Autumn-27/norma/subagent"
-	"github.com/Autumn-27/norma/tool"
+	"github.com/j5tv9nfzhn-hue/norma/harness"
+	"github.com/j5tv9nfzhn-hue/norma/llm"
+	"github.com/j5tv9nfzhn-hue/norma/permission"
+	"github.com/j5tv9nfzhn-hue/norma/subagent"
+	"github.com/j5tv9nfzhn-hue/norma/tool"
 )
 
 // DefaultWorkerPrompt is the default system prompt for worker subagents.

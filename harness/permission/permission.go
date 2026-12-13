@@ -19,7 +19,7 @@ import (
 	"strings"
 	"sync"
 
-	acperm "github.com/Autumn-27/norma/permission"
+	acperm "github.com/j5tv9nfzhn-hue/norma/permission"
 )
 
 // Mode is a permission mode, re-exported as strings so the API/console does not

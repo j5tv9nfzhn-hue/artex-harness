@@ -1,2 +1,4 @@
 *.bat text eol=crlf
 *.sh  text eol=lf
+# The independent core is pinned by byte-level SHA-256 on every platform.
+third_party/norma/** text eol=lf

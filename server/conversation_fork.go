@@ -1,11 +1,15 @@
 package server
 
 import (
+	"encoding/json"
 	"errors"
 	"io"
 	"net/http"
 	"strings"
+	"time"
 	"unicode/utf8"
+
+	"github.com/google/uuid"
 
 	"github.com/Autumn-27/artex/agent"
 	"github.com/Autumn-27/artex/db"
@@ -35,29 +39,61 @@ func (s *Server) releaseConversation(id int64) {
 	s.chatMu.Lock()
 	delete(s.chatBusy, s.convBusyKey(id))
 	delete(s.chatDraft, id)
+	delete(s.chatPreviewRuns, id)
 	s.chatMu.Unlock()
 }
 
 // convDraft is the live preview of a streaming turn: the kind being streamed and
 // the partial text so far. Replace-on-write; "" text means "nothing pending".
 type convDraft struct {
-	Kind string `json:"kind"`
-	Text string `json:"text"`
+	Kind      string     `json:"kind"`
+	Text      string     `json:"text"`
+	ItemID    string     `json:"item_id"`
+	Revision  int64      `json:"revision"`
+	Version   int64      `json:"version"`
+	StartedAt *time.Time `json:"started_at,omitempty"`
 }
 
-// setConvDraft records the partial text for an in-flight turn. Empty text clears
-// the entry (the durable record for that kind has just been written).
-func (s *Server) setConvDraft(id int64, kind, text string) {
+// convPreviewRun is independent of revision: revision allocation can fail, and
+// two revision-0 runs must still reject callbacks from an earlier generation.
+type convPreviewRun struct {
+	ID       string
+	Revision int64
+	Version  int64
+}
+
+func (s *Server) beginConvPreview(id, revision int64) string {
 	s.chatMu.Lock()
 	defer s.chatMu.Unlock()
+	if s.chatPreviewRuns == nil {
+		s.chatPreviewRuns = map[int64]convPreviewRun{}
+	}
+	runID := uuid.NewString()
+	s.chatPreviewRuns[id] = convPreviewRun{ID: runID, Revision: revision}
+	delete(s.chatDraft, id)
+	return runID
+}
+
+// setConvDraft keeps a version tombstone after a clear. Deleting only the draft
+// would allow a delayed ticker with a smaller version to resurrect old text.
+func (s *Server) setConvDraft(id int64, runID string, p agent.StreamPreview) {
+	s.chatMu.Lock()
+	defer s.chatMu.Unlock()
+	run, ok := s.chatPreviewRuns[id]
+	if !ok || run.ID != runID || p.Version <= run.Version {
+		return
+	}
+	run.Version = p.Version
+	s.chatPreviewRuns[id] = run
 	if s.chatDraft == nil {
 		s.chatDraft = make(map[int64]convDraft)
 	}
-	if text == "" {
-		delete(s.chatDraft, id)
-		return
+	draft := convDraft{Kind: p.Kind, Text: p.Text, ItemID: p.ItemID, Revision: run.Revision, Version: p.Version}
+	if !p.StartedAt.IsZero() {
+		at := p.StartedAt
+		draft.StartedAt = &at
 	}
-	s.chatDraft[id] = convDraft{Kind: kind, Text: text}
+	s.chatDraft[id] = draft
 }
 
 // convDraftFor returns the current preview (zero value when idle).
@@ -65,6 +101,34 @@ func (s *Server) convDraftFor(id int64) convDraft {
 	s.chatMu.Lock()
 	defer s.chatMu.Unlock()
 	return s.chatDraft[id]
+}
+
+// readConvMessageSnapshot fixes the preview/DB ordering for both poll modes. A
+// flush during load may retire the live draft, but not the snapshot we took first.
+func (s *Server) readConvMessageSnapshot(id int64, load func() ([]db.Activity, error)) ([]db.Activity, bool, convDraft, error) {
+	s.chatMu.Lock()
+	running, draft := s.chatBusy[s.convBusyKey(id)], s.chatDraft[id]
+	s.chatMu.Unlock()
+	items, err := load()
+	return items, running, convDraftAfterActivities(draft, items), err
+}
+
+// Suppress an overlapping preview only when this response carries its durable
+// replacement. The frontend can also reconcile across polls by item_id.
+func convDraftAfterActivities(draft convDraft, items []db.Activity) convDraft {
+	if draft.Text == "" || draft.ItemID == "" {
+		return draft
+	}
+	for _, a := range items {
+		var meta struct {
+			ItemID string `json:"item_id"`
+		}
+		if a.Revision == draft.Revision && json.Unmarshal(a.Metadata, &meta) == nil && meta.ItemID == draft.ItemID {
+			draft.Text = ""
+			break
+		}
+	}
+	return draft
 }
 
 func (s *Server) pgForkConversation(w http.ResponseWriter, r *http.Request) {

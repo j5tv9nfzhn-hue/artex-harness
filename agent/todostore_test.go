@@ -3,8 +3,8 @@ package agent
 import (
 	"testing"
 
-	nllm "github.com/Autumn-27/norma/llm"
-	"github.com/Autumn-27/norma/transcript"
+	nllm "github.com/j5tv9nfzhn-hue/norma/llm"
+	"github.com/j5tv9nfzhn-hue/norma/transcript"
 )
 
 func TestTodoStoreForPersistsAcrossRuns(t *testing.T) {

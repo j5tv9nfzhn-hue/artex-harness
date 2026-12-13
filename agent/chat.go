@@ -6,17 +6,15 @@ import (
 	"path/filepath"
 	"sync"
 
-	"github.com/Autumn-27/artex/agentsdk"
-	"github.com/Autumn-27/artex/agentsdk/normabackend"
 	"github.com/Autumn-27/artex/db"
 	"github.com/Autumn-27/artex/guard"
 	"github.com/Autumn-27/artex/intercept"
-	"github.com/Autumn-27/norma/agentcore"
-	"github.com/Autumn-27/norma/harness"
-	"github.com/Autumn-27/norma/llm"
-	"github.com/Autumn-27/norma/permission"
-	actool "github.com/Autumn-27/norma/tool"
-	"github.com/Autumn-27/norma/transcript"
+	"github.com/j5tv9nfzhn-hue/norma/agentcore"
+	"github.com/j5tv9nfzhn-hue/norma/harness"
+	"github.com/j5tv9nfzhn-hue/norma/llm"
+	"github.com/j5tv9nfzhn-hue/norma/permission"
+	actool "github.com/j5tv9nfzhn-hue/norma/tool"
+	"github.com/j5tv9nfzhn-hue/norma/transcript"
 )
 
 // ChatAgent is the generic, task-independent conversational runner behind the chat
@@ -26,7 +24,7 @@ import (
 // LS/Glob/Grep) plus whatever skills/MCP the key is made visible; NO pentest
 // graph/task context is injected (that stays exclusive to MainAgent).
 type ChatAgent struct {
-	prov           agentsdk.Provider
+	prov           llm.Provider
 	model          string
 	workDir        string
 	tx             *transcript.Store
@@ -97,7 +95,7 @@ func (c *ChatAgent) SetDelegationNotifier(fn func(key, text string) bool) {
 	c.delegationNotify = fn
 }
 
-func NewChatAgent(prov agentsdk.Provider, model, workDir string, tx *transcript.Store, window int) *ChatAgent {
+func NewChatAgent(prov llm.Provider, model, workDir string, tx *transcript.Store, window int) *ChatAgent {
 	return &ChatAgent{prov: prov, model: model, workDir: workDir, tx: tx, window: window}
 }
 
@@ -268,6 +266,12 @@ func filterConversationTools(tools []actool.CoreTool) []actool.CoreTool {
 }
 
 func (c *ChatAgent) ChatStream(ctx context.Context, agentKey, sessionID, message string, maxTurns int, webSearch bool, emit func(db.Activity), onDelta func(kind, text string)) (string, error) {
+	return c.ChatStreamPreview(ctx, agentKey, sessionID, message, maxTurns, webSearch, emit, legacyStreamPreview(onDelta))
+}
+
+// ChatStreamPreview is ChatStream with stable item identities and versioned clears.
+// The legacy callback remains a wrapper for existing callers.
+func (c *ChatAgent) ChatStreamPreview(ctx context.Context, agentKey, sessionID, message string, maxTurns int, webSearch bool, emit func(db.Activity), onPreview func(StreamPreview)) (string, error) {
 	// S4: model/runtime defaults come from ONE place (ModelRunConfig); the
 	// per-request web-search gate is expressed by the config, not by inlining the
 	// whole option block here.
@@ -353,7 +357,7 @@ func (c *ChatAgent) ChatStream(ctx context.Context, agentKey, sessionID, message
 	}
 	system, boundary := deferredSystem(sysBody, def)
 	opts := agentcore.Options{
-		Provider:        normabackend.ToNormaProvider(c.prov),
+		Provider:        c.prov,
 		SystemPrompt:    system,
 		DynamicBoundary: boundary,
 		Tools:           tools,
@@ -421,13 +425,13 @@ func (c *ChatAgent) ChatStream(ctx context.Context, agentKey, sessionID, message
 	}
 	// re-unlock skill-gated MCPs from prior Skill() calls in the reloaded history so
 	// revealed tools stay callable across the fresh session.
-	seedUnlockFromHistory(normabackend.FromNormaMessages(s.Messages()), def.UnlockSkill)
-	text, _, err := captureRunSessionStream(ctx, s, message, func(r db.Activity) {
+	seedUnlockFromHistory(s.Messages(), def.UnlockSkill)
+	text, _, err := captureRunSessionPreview(ctx, s, message, func(r db.Activity) {
 		c.noteToolActivity(sessionID, r, toolByName)
 		if emit != nil {
 			r.Worker = agentKey
 			emit(r)
 		}
-	}, onDelta)
+	}, onPreview)
 	return text, err
 }

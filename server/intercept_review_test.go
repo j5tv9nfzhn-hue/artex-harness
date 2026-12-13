@@ -7,34 +7,34 @@ import (
 	"strings"
 	"testing"
 
-	"github.com/Autumn-27/artex/agentsdk"
 	"github.com/Autumn-27/artex/db"
 	"github.com/Autumn-27/artex/intercept"
+	"github.com/j5tv9nfzhn-hue/norma/llm"
 )
 
-type reviewCaptureProvider struct{ request agentsdk.CompletionRequest }
+type reviewCaptureProvider struct{ request llm.CompletionRequest }
 
 // accumulateStreamForTest drains a mock's Stream to satisfy the non-streaming
 // Complete method. (Moved from the deleted task_llm_test.go in ADR-0007 —
 // intercept review tests still need it.)
-func accumulateStreamForTest(ctx context.Context, stream func(context.Context, agentsdk.CompletionRequest) iter.Seq2[agentsdk.StreamEvent, error], req agentsdk.CompletionRequest) (agentsdk.Message, string, agentsdk.Usage, error) {
-	acc := agentsdk.NewAccumulator()
+func accumulateStreamForTest(ctx context.Context, stream func(context.Context, llm.CompletionRequest) iter.Seq2[llm.StreamEvent, error], req llm.CompletionRequest) (llm.Message, string, llm.Usage, error) {
+	acc := llm.NewAccumulator()
 	for ev, err := range stream(ctx, req) {
 		if err != nil {
-			return agentsdk.Message{}, "", agentsdk.Usage{}, err
+			return llm.Message{}, "", llm.Usage{}, err
 		}
 		acc.Add(ev)
 	}
 	return acc.Message(), acc.StopReason, acc.Usage, nil
 }
 
-func (p *reviewCaptureProvider) Stream(_ context.Context, request agentsdk.CompletionRequest) iter.Seq2[agentsdk.StreamEvent, error] {
+func (p *reviewCaptureProvider) Stream(_ context.Context, request llm.CompletionRequest) iter.Seq2[llm.StreamEvent, error] {
 	p.request = request
-	return func(yield func(agentsdk.StreamEvent, error) bool) {
-		yield(agentsdk.StreamEvent{Type: agentsdk.SETextDelta, Text: `{"decision":"ask","comment":"实际操作：删除文件；成功后的后果：文件会丢失，归属尚未确认；命中规则：ASK（归属不明）"}`}, nil)
+	return func(yield func(llm.StreamEvent, error) bool) {
+		yield(llm.StreamEvent{Type: llm.SETextDelta, Text: `{"decision":"ask","comment":"实际操作：删除文件；成功后的后果：文件会丢失，归属尚未确认；命中规则：ASK（归属不明）"}`}, nil)
 	}
 }
-func (p *reviewCaptureProvider) Complete(ctx context.Context, req agentsdk.CompletionRequest) (agentsdk.Message, string, agentsdk.Usage, error) {
+func (p *reviewCaptureProvider) Complete(ctx context.Context, req llm.CompletionRequest) (llm.Message, string, llm.Usage, error) {
 	return accumulateStreamForTest(ctx, p.Stream, req)
 }
 

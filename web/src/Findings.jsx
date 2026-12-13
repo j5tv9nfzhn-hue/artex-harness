@@ -25,7 +25,9 @@ import ThemeSelect from "./ThemeSelect.jsx";
 // confirm implementation in the console.
 import { useCallback, useEffect, useState } from "react";
 import { Badge, Box, Button, Checkbox, Dialog, Flex, IconButton, ScrollArea, Separator, Text, TextField as RTextField } from "./ui.jsx";
-import { ChevronLeft, Download, Play, RefreshCw, ShieldAlert, Trash2 } from "lucide-react";
+import { ChevronLeft, Download, Play, RefreshCw, ShieldAlert, Trash2, Network } from "lucide-react";
+import { TrafficPanel } from "./Stage2.jsx";
+import { bindFindingTraffic, TRAFFIC_ROLES } from "./lib/finding-traffic.js";
 import Markdown from "react-markdown";
 import remarkGfm from "remark-gfm";
 import { toast } from "./toast.jsx";
@@ -446,6 +448,14 @@ function FindingDetail({ findingId, onBack }) {
   const [deleteOpen, setDeleteOpen] = useState(false);
   const [deleteBusy, setDeleteBusy] = useState(false);
   const [openRetest, setOpenRetest] = useState(null);
+  const [trafficOpen, setTrafficOpen] = useState(false);
+  const [traffic, setTraffic] = useState(null);
+  const [trafficErr, setTrafficErr] = useState("");
+  const loadTraffic = useCallback(async () => {
+    try { setTraffic(await apiJSON(`/api/exploration/findings/${encodeURIComponent(findingId)}/traffic`)); setTrafficErr(""); }
+    catch (e) { setTrafficErr(e.message); }
+  }, [findingId]);
+  useEffect(() => { setTraffic(null); setTrafficErr(""); setTrafficOpen(false); loadTraffic(); }, [loadTraffic]);
 
   const loadDetail = useCallback(async () => {
     setBusy(true); setErr("");
@@ -555,7 +565,7 @@ function FindingDetail({ findingId, onBack }) {
 
   const sev = sevOf(f);
   const st = statusOf(f);
-  const bindings = f.traffic_bindings || [];
+  const bindings = traffic?.bindings || f.traffic_bindings || [];
   const nodes = lineage?.nodes || [];
 
   return (
@@ -643,7 +653,13 @@ function FindingDetail({ findingId, onBack }) {
         ) : null}
 
         <section>
-          <SectionTitle>流量绑定（{bindings.length} 条）</SectionTitle>
+          <Flex align="center" gap="2" mb="2">
+            <SectionTitle>流量绑定（{bindings.length} 条）{traffic ? ` · 版本 ${traffic.version}` : ""}</SectionTitle>
+            <Box style={{ marginLeft: "auto" }} />
+            <Button size="1" variant="soft" onClick={() => setTrafficOpen(true)}><Network size={12} /> 选择并绑定真实流量</Button>
+          </Flex>
+          {trafficErr ? <Text size="1" color="red" role="alert">绑定列表加载失败：{trafficErr} <Button size="1" variant="soft" onClick={loadTraffic}>重试</Button></Text> : null}
+          {traffic && traffic.version !== traffic.report_version && f.report ? <Text size="1" color="amber" as="div">证据版本已变更，现有报告可能过期，请按最新证据重新核对。</Text> : null}
           {bindings.length ? bindings.map((b) => (
             <div key={b.id} className="cap-row">
               <Flex gap="2" align="center">
@@ -659,7 +675,7 @@ function FindingDetail({ findingId, onBack }) {
               {b.note ? <div className="cap-detail">{b.note}</div> : null}
             </div>
           )) : (
-            <Text size="1" color="gray">尚未绑定流量证据——绑定入口在 System 侧栏的流量面板，绑定后这里会列出来。</Text>
+            <Text size="1" color="gray">尚未绑定流量证据。可在此查询并预览已捕获的真实请求，再选择用途并确认绑定；非 HTTP 发现无需强行绑定。</Text>
           )}
         </section>
 
@@ -727,6 +743,8 @@ function FindingDetail({ findingId, onBack }) {
           )}
         </section>
 
+        <FindingTrafficPicker key={findingId} findingId={findingId} open={trafficOpen} onClose={() => setTrafficOpen(false)}
+          onBound={async result => { setTraffic(result); setTrafficErr(""); await loadDetail(); }} />
         <Dialog.Root open={deleteOpen} onOpenChange={setDeleteOpen}>
           <Dialog.Content maxWidth="440px">
             <Dialog.Title size="4">删除这条发现？</Dialog.Title>
@@ -744,6 +762,59 @@ function FindingDetail({ findingId, onBack }) {
       </div>
     </div>
   );
+}
+
+function FindingTrafficPicker({ findingId, open, onClose, onBound }) {
+  const [refs, setRefs] = useState([]);
+  const [confirming, setConfirming] = useState(false);
+  const [busy, setBusy] = useState(false);
+  const [err, setErr] = useState("");
+  useEffect(() => { if (open) { setRefs([]); setConfirming(false); setErr(""); } }, [open]);
+  const update = (id, patch) => { setConfirming(false); setRefs(items => items.map(item => item.traffic_id === id ? { ...item, ...patch } : item)); };
+  const bind = async () => {
+    if (busy) return;
+    setBusy(true); setErr("");
+    try {
+      const result = await bindFindingTraffic(findingId, refs);
+      await onBound(result);
+      toast.success(`流量绑定已更新 · 证据版本 ${result.version}`);
+      onClose();
+    } catch (e) { setErr(e.message || "绑定失败"); }
+    finally { setBusy(false); }
+  };
+  return <Dialog.Root open={open} onOpenChange={value => { if (!value && !busy) onClose(); }}>
+    <Dialog.Content maxWidth="900px" style={{ maxHeight: "90vh", overflow: "auto" }}>
+      <Dialog.Title>为发现 #{findingId} 绑定真实流量</Dialog.Title>
+      <Dialog.Description>仅选择已有捕获记录，不会发送或重放请求。先点击请求查看预览，再加入待绑定清单；绑定会保存证据快照，可能使现有报告过期。</Dialog.Description>
+      <div style={{ height: "42vh", display: "flex", minHeight: 200 }}>
+        {open ? <TrafficPanel onPick={row => {
+          if (busy) return;
+          setConfirming(false); setErr("");
+          setRefs(items => items.some(item => item.traffic_id === String(row.id)) ? items
+            : [...items, { traffic_id: String(row.id), role: "supporting", note: "", label: `${row.method} ${row.url}` }]);
+        }} /> : null}
+      </div>
+      <Separator my="2" />
+      <Text size="2" weight="medium">待绑定 {refs.length} 条</Text>
+      <Text size="1" color="gray" as="div">基线：正常对照；证明：漏洞复现；验证：修复/复测核验；辅助：补充上下文。用途标签本身不等于已通过验证门。</Text>
+      {refs.map(ref => <div key={ref.traffic_id} className="cap-row">
+        <Text size="1" className="mono" as="div" style={{ overflowWrap: "anywhere" }}>{ref.label}</Text>
+        <Flex gap="2" wrap="wrap" align="center" mt="1">
+          <ThemeSelect value={ref.role} onValueChange={role => update(ref.traffic_id, { role })} options={TRAFFIC_ROLES} aria-label={`流量 ${ref.traffic_id} 用途`} disabled={busy} />
+          <RTextField.Root size="1" placeholder="证据说明（可选）" aria-label={`流量 ${ref.traffic_id} 说明`} value={ref.note} disabled={busy}
+            onChange={e => update(ref.traffic_id, { note: e.target.value })} style={{ flex: 1, minWidth: 140 }} />
+          <Button size="1" variant="ghost" disabled={busy} onClick={() => { setConfirming(false); setRefs(items => items.filter(item => item.traffic_id !== ref.traffic_id)); }}>移除</Button>
+        </Flex>
+      </div>)}
+      {confirming ? <Text size="1" color="amber" as="div">确认将上述 {refs.length} 条真实流量按所选用途绑定到发现 #{findingId}？已存在的相同快照不会重复添加，也不会更改已有用途。</Text> : null}
+      {err ? <Text size="1" color="red" as="div" role="alert">绑定失败：{err}。请核对所选记录是否仍存在及是否允许修改，再重试。</Text> : null}
+      <Flex gap="2" mt="3" justify="end">
+        <Button size="2" variant="soft" disabled={busy} onClick={onClose}>取消</Button>
+        {confirming ? <Button size="2" variant="solid" disabled={busy || !refs.length} onClick={bind}>{busy ? "绑定中…" : err ? "重试确认绑定" : "确认绑定"}</Button>
+          : <Button size="2" variant="solid" disabled={!refs.length} onClick={() => setConfirming(true)}>核对绑定清单</Button>}
+      </Flex>
+    </Dialog.Content>
+  </Dialog.Root>;
 }
 
 function SectionTitle({ children }) {

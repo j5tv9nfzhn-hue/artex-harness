@@ -5,7 +5,7 @@ import (
 	"fmt"
 
 	"github.com/Autumn-27/artex/db"
-	actool "github.com/Autumn-27/norma/tool"
+	actool "github.com/j5tv9nfzhn-hue/norma/tool"
 )
 
 const findingIDGuidance = "\n\n**漏洞编号约定**：finding_id 是独立漏洞记录 ID，就是 report_finding 返回的「finding recorded: <id>」里的数字。get_finding_traffic / bind_finding_traffic / update_finding_report 一律使用它。list_findings 的每行同时给出 finding_id 与历史任务的节点 id，两者不要混用；遇到编号错误时回到 list_findings 重新读取，不要猜测其他数字。"

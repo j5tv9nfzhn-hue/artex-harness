@@ -16,6 +16,35 @@
 | 许可证 | GNU AGPL-3.0（`LICENSE` 逐字节复制） |
 | 上游 Go module 路径 | `github.com/Autumn-27/artex`（**本仓库保持不变**，理由见下） |
 
+### 1.1 Norma 当前维护源（2026-12-12，ADR-0016）
+
+Norma 从现有 `third_party/norma/` 本地补丁快照独立建库：
+**https://github.com/j5tv9nfzhn-hue/norma**，模块为 `github.com/j5tv9nfzhn-hue/norma`，
+独立版本从 `v0.1.0` 开始。后续作为 Harness 核心独立开发，不与原作者仓库同步。
+这不改变 Harness 自身的 `github.com/Autumn-27/artex` 模块身份。
+
+原 Norma 来源为 https://github.com/Autumn-27/Norma，原模块身份
+`github.com/Autumn-27/norma`，许可为 Apache-2.0（Copyright 2026 Autumn-27）。
+原许可与版权已随快照保存在 `third_party/norma/LICENSES/Apache-2.0.txt` 和 `NOTICE`；
+包含 Harness 改动的派生分发沿用 AGPL-3.0，不覆盖原作者许可。
+
+快照版本/commit/校验和见 `third_party/norma.lock.json`；迁移前文件哈希见
+`third_party/norma/BASELINE.sha256`。新仓库不是旧版 `v0.4.3` 的原样镜像，
+也不声称拥有无法从源码包确认的原 Norma Git commit。下文保留历史阶段记录。
+
+### 1.2 宿主直接依赖与未发布本地核心（ADR-0017）
+
+2026-12-12 移除宿主 `agentsdk/` 同构类型与 `normabackend` 转换层，宿主直接使用
+自维护 Norma 的 `llm` / `agentcore` / `harness` 等接口。拒答判定迁至宿主
+`harness/refusal`；持久化 JSON、并行工具参数及核心快照身份由 `agent` 契约测试保护。
+该变更不移除 Anthropic、OpenAI Chat Completions 或 OpenAI Responses 协议。
+
+NOA 越窗等核心修复仅在独立 Norma 本机工作树进行，未提交、推送、打标签或发布。
+正式 `third_party/norma/` 与 `third_party/norma.lock.json` 仍保持已锁定 v0.1.0；
+其继承失败不能因本地修复测试通过而写成已消除。临时 modfile 指向本机核心仅用于
+兼容验证，不改变正式构建依赖。后续须获发布授权后再一起升级版本、快照与锁文件。
+详见 [ADR-0017](docs/adr/0017-direct-independent-norma.md)。
+
 ## 2. 复制范围
 
 **已复制**（`tar` 全量复制，除下表排除项）：
@@ -23,8 +52,8 @@
 - Go 后端全部包：`agent` `cmd` `config` `db` `enrich` `evidence` `guard` `intercept`
   `llmpool` `llmrec` `mcphttp` `notify` `report` `selfupdate` `server` `sidequestion`
   `traffic`（534 个 `.go` 文件）
-- 内置 SDK：`third_party/norma`（15 个包；上游仓库已被作者删除，故为本地可补丁副本，
-  `go.mod` 中以 `replace` 指向）
+- 内置 SDK：`third_party/norma`（最初作为本地补丁副本引入，`go.mod` 以 `replace` 指向；
+  2026-12-12 起的独立维护源及原许可见 §1.1）
 - 前端源码：`web/`（含 `src` `public` `media` 与 npm 锁文件）
 - 构建/部署：`build.sh` `install.sh` `update.sh` `dev.sh` `start.sh` `start.bat`
   `reset-password.sh` `Dockerfile` `docker-compose*.yml` `config.example.json`

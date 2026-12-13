@@ -51,18 +51,16 @@ func (s *Server) notifyConversationDelegation(key, text string) bool {
 	if err != nil || c == nil || c.Archived {
 		return false
 	}
+	// Publish the durable user card before making the note consumable. No queue
+	// lock crosses DB IO; if a boundary/teardown misses this arrival, the drain
+	// below still delivers it with the exact card ID instead of guessing a row.
+	activityID := s.appendDelegationNotice(c, text)
 	s.convNoteMu.Lock()
 	if s.convNotes == nil {
-		s.convNotes = map[int64][]string{}
+		s.convNotes = map[int64][]convNotice{}
 	}
-	s.convNotes[id] = append(s.convNotes[id], text)
+	s.convNotes[id] = append(s.convNotes[id], convNotice{Text: text, ActivityID: activityID})
 	s.convNoteMu.Unlock()
-	// Make the completion visible in the transcript NOW, even if a parent turn is
-	// still running: without this the console shows nothing until the parent turn
-	// ends (the notification used to exist only in the in-memory queue). The
-	// durable row is a user bubble carrying the raw block, which the console
-	// renders as the compact 「子代理完成通知」 card.
-	s.appendDelegationNotice(c, text)
 	s.drainConvQueues(id)
 	return true
 }
@@ -73,24 +71,43 @@ func (s *Server) notifyConversationDelegation(key, text string) bool {
 // to the model, so nothing is lost. Worker is the agent key (not "user"), the
 // same lane a human bubble uses, so the transcript stays single-lane; the
 // console keys the card off the `<task-notification>` prefix, not the worker.
-func (s *Server) appendDelegationNotice(c *db.Conversation, text string) {
+func (s *Server) appendDelegationNotice(c *db.Conversation, text string) int64 {
 	if s.m == nil || s.m.pg == nil || c == nil {
-		return
+		return 0
 	}
-	if _, err := s.m.pg.AppendConvActivity(c.ID, db.Activity{
+	id, err := s.m.pg.AppendConvActivityRev(c.ID, s.activeConvRevision(c.ID), db.Activity{
 		Worker: c.AgentKey, Kind: "user", Summary: firstLine(text, 200), Detail: text,
-	}); err != nil {
+		Metadata: (convTurnSource{Origin: "delegation"}).metadata(),
+	})
+	if err != nil {
 		// A concurrent DELETE can win between the existence check and this
-		// insert; the conversation is gone, so dropping the card is correct and
-		// not an error worth logging.
-		if cur, _ := s.m.pg.GetConversation(c.ID); cur == nil {
-			return
+		// insert; the conversation is gone, so dropping the card is correct.
+		if cur, checkErr := s.m.pg.GetConversation(c.ID); checkErr == nil && cur == nil {
+			return 0
 		}
 		log.Printf("[conv %d] 记录子代理完成通知失败: %v", c.ID, err)
-		return
+		return 0
 	}
 	// Keep the sidebar's recent-first ordering honest: a completion is activity.
 	_ = s.m.pg.TouchConversation(c.ID)
+	return id
+}
+
+type convNotice struct {
+	Text       string
+	ActivityID int64
+}
+
+func joinConvNotices(notes []convNotice) (string, []int64) {
+	parts := make([]string, 0, len(notes))
+	ids := make([]int64, 0, len(notes))
+	for _, n := range notes {
+		parts = append(parts, n.Text)
+		if n.ActivityID > 0 {
+			ids = append(ids, n.ActivityID)
+		}
+	}
+	return strings.Join(parts, "\n"), ids
 }
 
 // takeConvNotes drains and returns the queued completion blocks for a
@@ -98,7 +115,7 @@ func (s *Server) appendDelegationNotice(c *db.Conversation, text string) {
 // loop polls it at every tool-turn boundary, so a parent that is still working
 // reacts to a finished subagent immediately instead of waiting for its own turn
 // to end.
-func (s *Server) takeConvNotes(id int64) []string {
+func (s *Server) takeConvNotes(id int64) []convNotice {
 	s.convNoteMu.Lock()
 	defer s.convNoteMu.Unlock()
 	notes := s.convNotes[id]
@@ -177,26 +194,38 @@ func (s *Server) takeConvSteers(id int64, onlyMode string) []convSteer {
 // "precise transition" evidence: which turn (revision) saw the instruction and
 // whether it landed at a tool boundary or needed a fresh turn. Best-effort —
 // a failed write is logged, never swallowed.
-func (s *Server) ackConvSteers(id int64, steers []convSteer, boundary string) {
-	if s.m == nil || s.m.pg == nil || len(steers) == 0 {
-		return
-	}
-	ids := make([]int64, 0, len(steers))
+func steerSource(steers []convSteer) convTurnSource {
+	src := convTurnSource{Origin: "steer", Steers: steers}
 	for _, st := range steers {
-		ids = append(ids, st.UserActivityID)
+		src.SourceActivityIDs = append(src.SourceActivityIDs, st.UserActivityID)
 	}
-	detail, _ := json.Marshal(map[string]any{"ids": ids, "boundary": boundary})
+	return src
+}
+
+func steerAckActivity(rev int64, steers []convSteer, boundary string) db.Activity {
+	src := steerSource(steers)
+	// Keep the original detail contract; metadata additionally links the input
+	// rows and the actual consuming revision for clients that no longer parse it.
+	detail, _ := json.Marshal(map[string]any{"ids": src.SourceActivityIDs, "boundary": boundary})
+	var meta map[string]any
+	_ = json.Unmarshal(src.metadata(), &meta)
+	meta["boundary"], meta["revision"] = boundary, rev
+	metadata, _ := json.Marshal(meta)
 	summary := "插队指令已送达（工具边界），本轮已纳入执行"
 	if boundary == "new-turn" {
 		summary = "插队指令已作为新一轮执行"
 	}
-	rev, _ := s.m.pg.ConversationRevision(id)
-	if _, err := s.m.pg.AppendConvActivityRev(id, rev, db.Activity{
-		Worker:  "system",
-		Kind:    "steer_ack",
-		Summary: summary,
-		Detail:  string(detail),
-	}); err != nil {
+	return db.Activity{Revision: rev, Worker: "system", Kind: "steer_ack", Summary: summary, Detail: string(detail), Metadata: metadata}
+}
+
+func (s *Server) ackConvSteers(id, rev int64, steers []convSteer, boundary string) {
+	if s.m == nil || s.m.pg == nil || len(steers) == 0 {
+		return
+	}
+	if err := s.m.pg.LinkConvActivitySources(id, rev, steerSource(steers).SourceActivityIDs); err != nil {
+		log.Printf("[conv %d] 关联插队轮次失败: %v", id, err)
+	}
+	if _, err := s.m.pg.AppendConvActivityRev(id, rev, steerAckActivity(rev, steers, boundary)); err != nil {
 		log.Printf("[conv %d] 记录插队送达失败: %v", id, err)
 	}
 }
@@ -213,12 +242,31 @@ func (s *Server) convPendingNotes(sessionID string) []string {
 	var blocks []string
 	if steers := s.takeConvSteers(id, "steer"); len(steers) > 0 {
 		blocks = append(blocks, convSteerPreamble+joinSteerTexts(steers))
-		s.ackConvSteers(id, steers, "tool-boundary")
+		s.ackConvSteers(id, s.activeConvRevision(id), steers, "tool-boundary")
 	}
 	if notes := s.takeConvNotes(id); len(notes) > 0 {
-		blocks = append(blocks, convWakePreamble+strings.Join(notes, "\n"))
+		joined, ids := joinConvNotices(notes)
+		blocks = append(blocks, convWakePreamble+joined)
+		s.ackConvNotices(id, s.activeConvRevision(id), ids)
 	}
 	return blocks
+}
+
+// ackConvNotices links a durable notification card to the running turn that
+// actually consumed it; no extra user bubble is inserted by this bookkeeping.
+func (s *Server) ackConvNotices(id, rev int64, ids []int64) {
+	if s.m == nil || s.m.pg == nil || len(ids) == 0 {
+		return
+	}
+	if err := s.m.pg.LinkConvActivitySources(id, rev, ids); err != nil {
+		log.Printf("[conv %d] 关联通知轮次失败: %v", id, err)
+	}
+	src := convTurnSource{Origin: "delegation", SourceActivityIDs: ids, Reason: "tool-boundary"}
+	if _, err := s.m.pg.AppendConvActivityRev(id, rev, db.Activity{
+		Worker: "system", Kind: "delegation_ack", Summary: "子代理通知已送达（工具边界）", Metadata: src.metadata(),
+	}); err != nil {
+		log.Printf("[conv %d] 记录通知送达失败: %v", id, err)
+	}
 }
 
 // convWakePreamble 与任务侧 harnessWakePreamble 同义：通知到达即意味着
@@ -248,14 +296,16 @@ func (s *Server) drainConvNotifications(id int64) {
 		s.releaseConversation(id)
 		return
 	}
-	joined := strings.Join(notes, "\n")
+	joined, sourceIDs := joinConvNotices(notes)
 	// The transcript bubble was already written when the block arrived (see
 	// appendDelegationNotice); this path only starts the follow-up turn. The
 	// model gets the block behind a 「继续推进」 preamble — a bare XML block
 	// delivered in a user's voice makes the model thank-and-stop.
 	msg := convWakePreamble + joined
 	_ = s.m.pg.TouchConversation(c.ID)
-	s.runConversation(c, msg, s.convBusyKey(c.ID), joined)
+	s.runConversation(c, msg, s.convBusyKey(c.ID), convTurnSource{
+		Origin: "delegation", SourceActivityIDs: sourceIDs, ReviewText: joined,
+	})
 }
 
 // clearConversationNotes drops undeliverable blocks for a deleted or archived
@@ -299,12 +349,13 @@ func (s *Server) drainConvSteers(id int64) bool {
 		log.Printf("[conv %d] 丢弃 %d 条插队指令：会话不存在或已归档", id, len(steers))
 		return false
 	}
-	s.ackConvSteers(id, steers, "new-turn")
 	joined := joinSteerTexts(steers)
 	_ = s.m.pg.TouchConversation(c.ID)
 	// The human bubble was written at insert time; this turn only runs the
 	// instruction. Pass the text as the draft label so the live preview matches.
-	s.runConversation(c, joined, s.convBusyKey(c.ID), joined)
+	src := steerSource(steers)
+	src.ReviewText = joined
+	s.runConversation(c, joined, s.convBusyKey(c.ID), src)
 	return true
 }
 

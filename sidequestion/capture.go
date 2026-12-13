@@ -11,10 +11,8 @@ import (
 	"sync"
 	"time"
 
-	"github.com/Autumn-27/artex/agentsdk"
-	"github.com/Autumn-27/artex/agentsdk/normabackend"
-	"github.com/Autumn-27/norma/harness"
-	nllm "github.com/Autumn-27/norma/llm"
+	"github.com/j5tv9nfzhn-hue/norma/harness"
+	"github.com/j5tv9nfzhn-hue/norma/llm"
 )
 
 type Parent struct {
@@ -46,20 +44,20 @@ type Model struct {
 }
 
 type Snapshot struct {
-	Parent     Parent                     `json:"parent"`
-	RunID      int64                      `json:"run_id"`
-	Version    int64                      `json:"version"`
-	CapturedAt time.Time                  `json:"captured_at"`
-	Model      Model                      `json:"model"`
-	Request    agentsdk.CompletionRequest `json:"request"`
+	Parent     Parent                `json:"parent"`
+	RunID      int64                 `json:"run_id"`
+	Version    int64                 `json:"version"`
+	CapturedAt time.Time             `json:"captured_at"`
+	Model      Model                 `json:"model"`
+	Request    llm.CompletionRequest `json:"request"`
 }
 
-func CloneRequest(req agentsdk.CompletionRequest) (agentsdk.CompletionRequest, error) {
+func CloneRequest(req llm.CompletionRequest) (llm.CompletionRequest, error) {
 	b, err := json.Marshal(req)
 	if err != nil {
-		return agentsdk.CompletionRequest{}, err
+		return llm.CompletionRequest{}, err
 	}
-	var out agentsdk.CompletionRequest
+	var out llm.CompletionRequest
 	err = json.Unmarshal(b, &out)
 	return out, err
 }
@@ -84,59 +82,31 @@ type Capture struct {
 
 // Attach uses QueryDeps rather than a global provider hook so compaction and
 // other auxiliary completions cannot replace the main conversation checkpoint.
-func Attach(ctx context.Context, parent Parent, deps harness.QueryDeps, provider agentsdk.Provider) (context.Context, harness.QueryDeps) {
+func Attach(ctx context.Context, parent Parent, deps harness.QueryDeps, provider llm.Provider) (context.Context, harness.QueryDeps) {
 	publish, _ := ctx.Value(publisherKey{}).(Publisher)
 	if publish == nil {
 		return ctx, deps
 	}
 	c := &Capture{parent: parent, runID: time.Now().UnixNano(), publish: publish}
-	// deps 的 CallModel(CallModelSync) 是 norma 类型(func 值)，provider 是
-	// agentsdk 类型：两个方向各在边界转换一次（normabackend），捕获逻辑本身
-	// 只在 agentsdk 类型上工作。
-	var stream func(context.Context, agentsdk.CompletionRequest) iter.Seq2[agentsdk.StreamEvent, error]
-	if deps.CallModel != nil {
-		src := deps.CallModel
-		stream = func(ctx context.Context, req agentsdk.CompletionRequest) iter.Seq2[agentsdk.StreamEvent, error] {
-			nseq := src(ctx, normabackend.ToNormaRequest(req))
-			return func(yield func(agentsdk.StreamEvent, error) bool) {
-				for ev, err := range nseq {
-					if !yield(normabackend.FromNormaStreamEvent(ev), err) {
-						return
-					}
-				}
-			}
-		}
-	} else {
+	// Capture and the execution loop now share Norma's request/event types.
+	stream := deps.CallModel
+	if stream == nil {
 		stream = provider.Stream
 	}
-	var complete func(context.Context, agentsdk.CompletionRequest) (agentsdk.Message, string, agentsdk.Usage, error)
-	if deps.CallModelSync != nil {
-		src := deps.CallModelSync
-		complete = func(ctx context.Context, req agentsdk.CompletionRequest) (agentsdk.Message, string, agentsdk.Usage, error) {
-			m, stop, u, err := src(ctx, normabackend.ToNormaRequest(req))
-			return normabackend.FromNormaMessage(m), stop, normabackend.FromNormaUsage(u), err
-		}
-	} else {
+	complete := deps.CallModelSync
+	if complete == nil {
 		complete = provider.Complete
 	}
-	deps.CallModel = func(ctx context.Context, req nllm.CompletionRequest) iter.Seq2[nllm.StreamEvent, error] {
-		sdkSeq := stream(context.WithValue(ctx, attemptKey{}, c), normabackend.FromNormaRequest(req))
-		return func(yield func(nllm.StreamEvent, error) bool) {
-			for ev, err := range sdkSeq {
-				if !yield(normabackend.ToNormaStreamEvent(ev), err) {
-					return
-				}
-			}
-		}
+	deps.CallModel = func(ctx context.Context, req llm.CompletionRequest) iter.Seq2[llm.StreamEvent, error] {
+		return stream(context.WithValue(ctx, attemptKey{}, c), req)
 	}
-	deps.CallModelSync = func(ctx context.Context, req nllm.CompletionRequest) (nllm.Message, string, nllm.Usage, error) {
-		m, stop, u, err := complete(context.WithValue(ctx, attemptKey{}, c), normabackend.FromNormaRequest(req))
-		return normabackend.ToNormaMessage(m), stop, normabackend.ToNormaUsage(u), err
+	deps.CallModelSync = func(ctx context.Context, req llm.CompletionRequest) (llm.Message, string, llm.Usage, error) {
+		return complete(context.WithValue(ctx, attemptKey{}, c), req)
 	}
 	return context.WithValue(ctx, captureKey{}, c), deps
 }
 
-func (c *Capture) save(req agentsdk.CompletionRequest, model Model) {
+func (c *Capture) save(req llm.CompletionRequest, model Model) {
 	copy, err := CloneRequest(req)
 	if err != nil {
 		return
@@ -151,7 +121,7 @@ func (c *Capture) save(req agentsdk.CompletionRequest, model Model) {
 
 // Finish adds tool results that landed after the final model request. Norma's
 // first API message is its host reminder, absent from Terminal.Messages.
-func Finish(ctx context.Context, messages []agentsdk.Message) {
+func Finish(ctx context.Context, messages []llm.Message) {
 	c, _ := ctx.Value(captureKey{}).(*Capture)
 	if c == nil {
 		return
@@ -163,26 +133,26 @@ func Finish(ctx context.Context, messages []agentsdk.Message) {
 		return
 	}
 	req := s.Request
-	var prefix []agentsdk.Message
+	var prefix []llm.Message
 	if len(req.Messages) > 0 && strings.HasPrefix(req.Messages[0].Text(), "<system-reminder>") {
 		prefix = append(prefix, req.Messages[0])
 	}
-	req.Messages = append(prefix, agentsdk.MessagesForAPI(messages)...)
+	req.Messages = append(prefix, llm.MessagesForAPI(messages)...)
 	c.save(req, s.Model)
 }
 
 type boundProvider struct {
-	inner agentsdk.Provider
+	inner llm.Provider
 	model Model
 }
 
 // Bind belongs immediately around a concrete provider, inside any routing pool.
-func Bind(inner agentsdk.Provider, model Model) agentsdk.Provider {
+func Bind(inner llm.Provider, model Model) llm.Provider {
 	return &boundProvider{inner, model}
 }
 
-func (p *boundProvider) Stream(ctx context.Context, req agentsdk.CompletionRequest) iter.Seq2[agentsdk.StreamEvent, error] {
-	return func(yield func(agentsdk.StreamEvent, error) bool) {
+func (p *boundProvider) Stream(ctx context.Context, req llm.CompletionRequest) iter.Seq2[llm.StreamEvent, error] {
+	return func(yield func(llm.StreamEvent, error) bool) {
 		c, _ := ctx.Value(attemptKey{}).(*Capture)
 		if c == nil {
 			for ev, err := range p.inner.Stream(ctx, req) {
@@ -193,7 +163,7 @@ func (p *boundProvider) Stream(ctx context.Context, req agentsdk.CompletionReque
 			return
 		}
 		c.save(req, p.model)
-		acc := agentsdk.NewAccumulator()
+		acc := llm.NewAccumulator()
 		failed := false
 		complete := false
 		for ev, err := range p.inner.Stream(ctx, req) {
@@ -201,7 +171,7 @@ func (p *boundProvider) Stream(ctx context.Context, req agentsdk.CompletionReque
 				failed = true
 			} else {
 				acc.Add(ev)
-				if ev.Type == agentsdk.SEMessageStop {
+				if ev.Type == llm.SEMessageStop {
 					complete = true
 				}
 			}
@@ -220,20 +190,20 @@ func (p *boundProvider) Stream(ctx context.Context, req agentsdk.CompletionReque
 		}
 		if !failed && complete && ctx.Err() == nil {
 			msg := acc.Message()
-			req.Messages = agentsdk.MessagesForAPI(append(append([]agentsdk.Message{}, req.Messages...), msg))
+			req.Messages = llm.MessagesForAPI(append(append([]llm.Message{}, req.Messages...), msg))
 			c.save(req, p.model)
 		}
 	}
 }
 
-func (p *boundProvider) Complete(ctx context.Context, req agentsdk.CompletionRequest) (agentsdk.Message, string, agentsdk.Usage, error) {
+func (p *boundProvider) Complete(ctx context.Context, req llm.CompletionRequest) (llm.Message, string, llm.Usage, error) {
 	c, _ := ctx.Value(attemptKey{}).(*Capture)
 	if c != nil {
 		c.save(req, p.model)
 	}
 	msg, stop, usage, err := p.inner.Complete(ctx, req)
 	if c != nil && err == nil && ctx.Err() == nil {
-		req.Messages = agentsdk.MessagesForAPI(append(append([]agentsdk.Message{}, req.Messages...), msg))
+		req.Messages = llm.MessagesForAPI(append(append([]llm.Message{}, req.Messages...), msg))
 		c.save(req, p.model)
 	}
 	return msg, stop, usage, err

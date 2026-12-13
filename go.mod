@@ -3,9 +3,9 @@ module github.com/Autumn-27/artex
 go 1.26.3
 
 require (
-	github.com/Autumn-27/norma v0.4.3
 	github.com/golang-jwt/jwt/v5 v5.3.1
 	github.com/google/uuid v1.6.0
+	github.com/j5tv9nfzhn-hue/norma v0.1.0
 	github.com/jackc/pgx/v5 v5.10.0
 	github.com/klauspost/compress v1.18.6
 	github.com/lqqyt2423/go-mitmproxy v1.9.2
@@ -61,6 +61,7 @@ require (
 	modernc.org/memory v1.11.0 // indirect
 )
 
-// 本地补丁版 norma：Windows 下 shell 能力探测（Git Bash/busybox/pwsh）+ 覆盖钩子。
-// 见 third_party/norma/tool/shell.go 与 task.go 的 shellCmd。
-replace github.com/Autumn-27/norma => ./third_party/norma
+// 独立维护的 Harness 核心：https://github.com/j5tv9nfzhn-hue/norma。
+// third_party/norma 是固定版本源码快照；来源见 third_party/norma.lock.json。
+// 不再从原作者仓库同步或解析旧模块路径。
+replace github.com/j5tv9nfzhn-hue/norma => ./third_party/norma

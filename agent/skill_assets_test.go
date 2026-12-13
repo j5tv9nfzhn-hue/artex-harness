@@ -5,7 +5,7 @@ import (
 	"strings"
 	"testing"
 
-	"github.com/Autumn-27/norma/skill"
+	"github.com/j5tv9nfzhn-hue/norma/skill"
 )
 
 // 内置技能库资产纪律（ADR-0010）：仓库 skills/ 下每个技能必须可被运行时

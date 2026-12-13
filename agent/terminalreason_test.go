@@ -3,14 +3,13 @@ package agent
 import (
 	"context"
 	"errors"
-	"github.com/Autumn-27/artex/agentsdk/normabackend"
 	"strings"
 	"testing"
 	"time"
 	"unicode/utf8"
 
-	"github.com/Autumn-27/artex/agentsdk"
-	"github.com/Autumn-27/norma/harness"
+	"github.com/j5tv9nfzhn-hue/norma/harness"
+	"github.com/j5tv9nfzhn-hue/norma/llm"
 )
 
 func TestReasonHintCoversEveryTerminalReason(t *testing.T) {
@@ -72,7 +71,7 @@ func TestTerminalTextAbortedNamesCauseAndHangingTool(t *testing.T) {
 		Reason: harness.ReasonAbortedTools,
 		Err:    context.Canceled,
 		Turns:  7,
-		Usage:  normabackend.ToNormaUsage(agentsdk.Usage{InputTokens: 1200, OutputTokens: 340}),
+		Usage:  llm.Usage{InputTokens: 1200, OutputTokens: 340},
 	}
 	summary, detail := terminalText(ctx, term, trace)
 	if !strings.Contains(summary, "规划者") || strings.Contains(summary, "\n") {

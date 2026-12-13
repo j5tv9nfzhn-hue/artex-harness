@@ -10,5 +10,5 @@ export function useActivityFeed(convId) {
   const feed = useMemo(() => createActivityFeed({ id: convId }), [convId]);
   const state = useSyncExternalStore(feed.subscribe, feed.getSnapshot, feed.getSnapshot);
   useEffect(() => { feed.start(); return feed.stop; }, [feed]);
-  return useMemo(() => ({ ...state, retry: feed.retry, reset: feed.reset }), [state, feed]);
+  return useMemo(() => ({ ...state, retry: feed.retry, reset: feed.reset, ensureActivity: feed.ensureActivity }), [state, feed]);
 }

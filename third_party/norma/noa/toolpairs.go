@@ -1,3 +1,6 @@
+// Modified for the independent artex-harness Norma core (2026-12-12).
+// Original Norma portions: Apache-2.0; derived distribution: AGPL-3.0. See NOTICE.
+
 package noa
 
 // AdjustBoundariesForToolPairs widens [start, end] so no tool exchange is cut

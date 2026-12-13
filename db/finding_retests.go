@@ -30,6 +30,9 @@ type FindingRetest struct {
 	CreatedAt      time.Time       `json:"created_at"`
 	StartedAt      *time.Time      `json:"started_at"`
 	FinishedAt     *time.Time      `json:"finished_at"`
+	// InitialActivityID is returned only by CreateFindingRetest, which wrote the
+	// exact triggering row in the same transaction. It is not a stored field.
+	InitialActivityID int64 `json:"-"`
 }
 
 const retestCols = `id, finding_id, conversation_id, status, verdict, notes, summary, evidence, error, created_at, started_at, finished_at`
@@ -112,8 +115,9 @@ func (d *DB) CreateFindingRetest(ctx context.Context, findingID int64, notes str
 		return nil, nil, false, err
 	}
 	msg := r.InitialMessage()
-	_, err = tx.ExecContext(ctx, `INSERT INTO conversation_activities(conversation_id,worker,kind,summary,detail) VALUES ($1,$2,'user',$3,$4)`,
-		c.ID, FindingRetestAgentKey, fmt.Sprintf("请复测漏洞 #%d", findingID), msg)
+	err = tx.QueryRowContext(ctx, `INSERT INTO conversation_activities(conversation_id,worker,kind,summary,detail,metadata)
+VALUES ($1,$2,'user',$3,$4,'{"origin":"system","reason":"retest"}'::jsonb) RETURNING id`,
+		c.ID, FindingRetestAgentKey, fmt.Sprintf("请复测漏洞 #%d", findingID), msg).Scan(&r.InitialActivityID)
 	if err != nil {
 		return nil, nil, false, err
 	}

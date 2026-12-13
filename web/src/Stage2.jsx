@@ -5,7 +5,7 @@
 //   GET /api/traffic?host=&method=&status=&q=&page=&size=
 //       {enabled, proxy, count, total, exchanges[{id,ts,host,method,url,status,content_type,resp_len}]}
 //   GET /api/traffic/exchange?id=         {req, resp}
-import { useCallback, useEffect, useState } from "react";
+import { useCallback, useEffect, useRef, useState } from "react";
 import ThemeSelect from "./ThemeSelect.jsx";
 import { Badge, Box, Button, Code, Flex, IconButton, ScrollArea, Text, TextField as RTextField } from "./ui.jsx";
 import { CheckCircle2, Copy, Download, Play, RefreshCw, XCircle } from "lucide-react";
@@ -86,7 +86,7 @@ function statusClass(status) {
 }
 
 // --- F12 traffic table + replay ----------------------------------------
-export function TrafficPanel() {
+export function TrafficPanel({ onPick }) {
   const [host, setHost] = useState("");
   const [method, setMethod] = useState("");
   const [status, setStatus] = useState("");
@@ -97,8 +97,13 @@ export function TrafficPanel() {
   const [busy, setBusy] = useState(false);
   const [selected, setSelected] = useState(null);
   const [detail, setDetail] = useState(null);
+  const [detailErr, setDetailErr] = useState("");
+  const detailEpoch = useRef(0);
+  const listEpoch = useRef(0);
+  useEffect(() => () => { detailEpoch.current++; listEpoch.current++; }, []);
 
   const load = useCallback(async (p) => {
+    const mine = ++listEpoch.current;
     setBusy(true); setErr("");
     try {
       const qs = new URLSearchParams({ page: String(p), size: "50" });
@@ -106,19 +111,22 @@ export function TrafficPanel() {
       if (method) qs.set("method", method);
       if (status) qs.set("status", status);
       if (q.trim()) qs.set("q", q.trim());
-      setData(await apiJSON(`/api/traffic?${qs.toString()}`));
-      setPage(p);
-    } catch (e) { setErr(e.message); }
-    finally { setBusy(false); }
+      const result = await apiJSON(`/api/traffic?${qs.toString()}`);
+      if (mine !== listEpoch.current) return;
+      setData(result); setPage(p);
+    } catch (e) { if (mine === listEpoch.current) setErr(e.message); }
+    finally { if (mine === listEpoch.current) setBusy(false); }
   }, [host, method, status, q]);
 
-  useEffect(() => { setSelected(null); setDetail(null); load(0); }, [load]);
+  useEffect(() => { detailEpoch.current++; setSelected(null); setDetail(null); setDetailErr(""); load(0); }, [load]);
 
   const openExchange = async (row) => {
-    setSelected(row); setDetail(null);
+    const mine = ++detailEpoch.current;
+    setSelected(row); setDetail(null); setDetailErr("");
     try {
-      setDetail(await apiJSON(`/api/traffic/exchange?id=${encodeURIComponent(row.id)}`));
-    } catch (e) { setErr(e.message); }
+      const result = await apiJSON(`/api/traffic/exchange?id=${encodeURIComponent(row.id)}`);
+      if (mine === detailEpoch.current) setDetail(result);
+    } catch (e) { if (mine === detailEpoch.current) setDetailErr(e.message); }
   };
 
   return (
@@ -175,7 +183,9 @@ export function TrafficPanel() {
               <Text size="1" weight="medium">选中请求</Text>
               <Badge size="1" variant="soft" color={statusTone(selected.status)}>{selected.status} · {statusClass(selected.status)}</Badge>
               <Box style={{ marginLeft: "auto" }} />
+              {onPick ? <Button size="1" variant="soft" disabled={!detail || !!detailErr} onClick={() => onPick(selected)}>选择此流量</Button> : null}
             </Flex>
+            {detailErr ? <Text size="1" color="red" role="alert">预览失败：{detailErr} <Button size="1" variant="soft" onClick={() => openExchange(selected)}>重试预览</Button></Text> : !detail ? <Text size="1" color="gray">正在读取预览…</Text> : null}
             {detail ? (
               <>
                 <Text size="1" weight="medium" style={{ display: "block", margin: "6px 0 4px" }}>请求</Text>

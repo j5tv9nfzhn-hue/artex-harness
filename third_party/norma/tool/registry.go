@@ -1,6 +1,9 @@
+// Modified for the independent artex-harness Norma core (2026-12-12).
+// Original Norma portions: Apache-2.0; derived distribution: AGPL-3.0. See NOTICE.
+
 package tool
 
-import "github.com/Autumn-27/norma/llm"
+import "github.com/j5tv9nfzhn-hue/norma/llm"
 
 // Registry is an ordered, name-indexed collection of tools (FR-04.3).
 type Registry struct {

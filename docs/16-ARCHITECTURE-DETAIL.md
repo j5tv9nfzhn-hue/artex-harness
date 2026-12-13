@@ -49,9 +49,9 @@
 | `traffic/` | 4.6k / 12 文件 | mitmproxy 流量记录与取证 | 业务决策 |
 | `notify/` | 5.1k / 26 文件 | 通知渠道与投递重试 | 任务逻辑 |
 | `selfupdate/` | 1.6k / 6 文件 | 自更新与回滚（退出码是协议的一部分） | — |
-| `agentsdk/refusal/` `llmrec/` `sidequestion/` `evidence/` `mcphttp/` | 0.2–1.4k；合计 22 文件 | 拒答检测 / LLM 原文录制 / 旁路问答 / 证据绑定 / MCP 客户端 | — |
+| `harness/refusal/` `llmrec/` `sidequestion/` `evidence/` `mcphttp/` | 0.2–1.4k；合计 22 文件 | 拒答检测 / LLM 原文录制 / 旁路问答 / 证据绑定 / MCP 客户端 | — |
 | `web/` | 12.3k / 54 文件 | React 19 + Vite 控制台（src + tests），产物写 `server/console-app/` | 业务规则 |
-| `third_party/norma/` | 37.9k / 205 文件 | vendored agent SDK（本地打过补丁） | 本项目代码 |
+| `third_party/norma/` | 37.9k / 205 文件 | 自维护 Norma 核心固定源码快照（本地打过补丁） | 本项目代码 |
 | `eval/` | — | 评测与取证（`harness-gate` CLI） | 运行时代码 |
 
 > 口径说明：上表行数**含 `_test.go`**（`server` 28.1k 里约 7.2k 是测试；只看非测试代码是 21.0k / 62 文件）。
@@ -106,18 +106,18 @@
 **关键事实（都从 import 语句里数出来的，不是画的）：**
 
 - `server` 依赖 `db`(67) > `agent`(27) > `intercept`(7) > `traffic`(6) > `evidence`(5)。
-- `agent` 依赖 `db`(26) > `agentsdk`(19) > `llmrec`/`harness/delegation`(各 4) > `sidequestion`/`intercept`(各 3)。
+- `agent` 直接依赖自维护 `norma/llm` 与 `norma/agentcore`，并装配 `db`、`llmrec`、`harness/delegation`、`sidequestion` 与 `intercept`；ADR-0017 已移除 agentsdk 镜像及双向转换，旧 import 计数不再适用。
 - `guard` 依赖 `db`(4) + `intercept`(2) + `harness/sandbox`(2)：它是 hook 的唯一否决点，不碰 HTTP。
 - `harness/*` 只依赖 `db`(3)，**不反向依赖** `server`/`agent`——所以这些包可以单独测。
 - `db` 反向依赖 `notify`(3) 与 `sidequestion`(2)：投递记录/旁路会话的种类由对应层定义，避免两处各写一份枚举。
-- `agentsdk/refusal` / `notify` / `selfupdate` / `traffic` 之间无互相依赖，是叶节点。
+- `harness/refusal` / `notify` / `selfupdate` / `traffic` 之间无互相依赖，是叶节点。
 - **没有循环依赖**；`db` 是唯一的共享底座。
 
 ### 3.2 外部依赖（`go.mod` 直接依赖）
 
 | 依赖 | 用途 |
 |---|---|
-| `Autumn-27/norma` | agent 内核（`replace` 到 `third_party/norma`，本地补丁：Windows shell 探测 + 覆盖钩子） |
+| `j5tv9nfzhn-hue/norma` | 我方独立维护的 Harness 核心（`replace` 到固定源码快照 `third_party/norma`；版本/commit 见 `third_party/norma.lock.json`，不再与原作者同步；ADR-0016） |
 | `jackc/pgx/v5` | PostgreSQL 驱动 |
 | `golang-jwt/v5` | 鉴权令牌 |
 | `go-mitmproxy` | 流量记录代理 |

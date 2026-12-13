@@ -1,3 +1,6 @@
+// Modified for the independent artex-harness Norma core (2026-12-12).
+// Original Norma portions: Apache-2.0; derived distribution: AGPL-3.0. See NOTICE.
+
 // Package tool defines the CoreTool contract and the built-in file/shell tools
 // that give the agent its hands. Every tool is self-describing: a name and
 // description for the model, a JSON-Schema input, behavioral flags used by the
@@ -9,8 +12,8 @@ import (
 	"context"
 	"encoding/json"
 
-	"github.com/Autumn-27/norma/llm"
-	"github.com/Autumn-27/norma/permission"
+	"github.com/j5tv9nfzhn-hue/norma/llm"
+	"github.com/j5tv9nfzhn-hue/norma/permission"
 )
 
 // ProgressInfo is an incremental progress update emitted during a long tool run.

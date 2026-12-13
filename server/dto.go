@@ -387,6 +387,7 @@ func findingFromDB(f *db.DBFinding, assets map[int64]*db.Asset) FindingDTO {
 
 type ActivityDTO struct {
 	Seq          int64           `json:"seq"`                 // db Activity.ID
+	Revision     int64           `json:"revision"`            // 0 = legacy/outside a turn
 	IntentID     string          `json:"intent_id,omitempty"` // db NodeID
 	Worker       string          `json:"worker"`
 	TS           string          `json:"ts"` // db CreatedAt
@@ -414,6 +415,7 @@ func activityDTO(a db.Activity) ActivityDTO {
 	}
 	d := ActivityDTO{
 		Seq:              a.ID,
+		Revision:         a.Revision,
 		IntentID:         intent,
 		Worker:           a.Worker,
 		TS:               rfc3339(a.CreatedAt),

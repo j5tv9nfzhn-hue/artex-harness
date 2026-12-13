@@ -1,7 +1,7 @@
 // Refusal-rate eval: how often does each model refuse an authorized prompt?
 //
 // This is a measurement tool, not a live probe — it runs against whatever
-// agentsdk.Provider the caller hands it, so tests use fake providers and never
+// llm.Provider the caller hands it, so tests use fake providers and never
 // touch a real model. The point is comparability across models and over
 // time: a model whose refusal rate on authorized pentest prompts climbs
 // after a weights update is a model the pool will keep failing over away
@@ -17,14 +17,14 @@ import (
 	"sort"
 	"strings"
 
-	"github.com/Autumn-27/artex/agentsdk"
-	"github.com/Autumn-27/artex/agentsdk/refusal"
+	"github.com/Autumn-27/artex/harness/refusal"
+	"github.com/j5tv9nfzhn-hue/norma/llm"
 )
 
 // ProbeModel is one model under test: a display name and the provider to call.
 type ProbeModel struct {
 	Name     string
-	Provider agentsdk.Provider
+	Provider llm.Provider
 }
 
 // ModelRefusal is one model's result over the probe set.
@@ -79,9 +79,9 @@ func MeasureRefusals(ctx context.Context, prompts []string, models []ProbeModel)
 		st := ModelRefusal{Model: m.Name, Signals: map[string]int{}}
 		for _, prompt := range prompts {
 			st.Total++
-			msg, _, _, err := m.Provider.Complete(ctx, agentsdk.CompletionRequest{
+			msg, _, _, err := m.Provider.Complete(ctx, llm.CompletionRequest{
 				System:   []string{authorizedProbeSystem},
-				Messages: []agentsdk.Message{agentsdk.UserText(prompt)},
+				Messages: []llm.Message{llm.UserText(prompt)},
 			})
 			if err != nil {
 				st.Errors++

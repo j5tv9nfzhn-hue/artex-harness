@@ -1,84 +1,69 @@
-# Norma
+# Norma — Harness 独立核心
 
-A general-purpose **Agent Harness SDK in Go**. Norma is the engine that turns a language model into an autonomous agent: a streaming tool-use loop that lets a model read, run, and reason its way through a task while you keep control of the prompt, the tools, and the safety boundary.
+面向 artex-harness 持续演进的 Go Agent Harness 核心。
 
-You point it at any model (via the **Anthropic** *or* **OpenAI** wire format), drive it with a **host-controlled system prompt**, and extend it with your own tools, permission policy, hooks, and subagents. It ships as a focused, near-dependency-free library — the loop, scheduler, and safety boundary are provider- and scenario-agnostic: they don't know whether they're driving a coding agent, a security auditor, or a customer-support bot.
+- **唯一维护仓库**：<https://github.com/j5tv9nfzhn-hue/norma>
+- **Go module**：`github.com/j5tv9nfzhn-hue/norma`
+- **工具链**：Go 1.26.3+
+- **独立版本起点**：`v0.1.0`
+- **维护策略**：独立开发、独立测试、独立发布；不与原 Norma 仓库同步。
 
-**What you get out of the box:** dual-format streaming, a fail-closed tool system with the standard file/shell toolset, a four-stage permission pipeline, automatic context-window management, lifecycle hooks, subagents, MCP, plan mode, long-term memory, a skill system, background tasks, and multi-agent coordination — all behind one stateful `Session`.
+## 来源与边界
 
-Module path: `github.com/Autumn-27/norma` · Go 1.23+ (uses `iter`).
+2026-12-12 从 artex-harness 的 `third_party/norma/` 本地补丁快照独立建库，
+完整保留已经使用的运行循环、Windows 工具执行、压缩、transcript 和子代理改动。
+不是从原仓库重新拉取代码，也不是原版本 `v0.4.3` 的原样镜像。
+`BASELINE.sha256` 记录迁移前 210 个输入文件的哈希；原始 Norma Git commit 无法从该源码包确认。
 
-## Packages
+原作者与历史来源仅用于溯源，见 [NOTICE](NOTICE)。后续功能和修复以本独立仓库为准，
+不建立原作者远端，不设置 fork 同步、定时合并或其他原版同步流程。
 
-| Package | Responsibility |
+这是执行 SDK，不包含 Harness 的 HTTP 服务、数据库、React 控制台或业务提示词。
+宿主继续负责工具授权、业务范围、运行取消和部署隔离。
+
+## 主要包
+
+| 包 | 职责 |
 |---|---|
-| `llm` | Vendor-neutral message model (`Message`/`ContentBlock`/`StreamEvent`) + `Provider` interface. `NewProvider(Config{Format})` builds an **Anthropic** or **OpenAI** adapter; both stream and support tool calls, normalized to one event type. |
-| `tool` | `CoreTool` contract, fail-closed `Build` factory, `Registry`, a lightweight JSON-Schema validator, and the core tools: **Read, Write, Edit, MultiEdit, LS, Glob, Grep, Bash** (default set) plus opt-in **WebFetch** / **WebSearch** (network, permission-gated), **TodoWrite** (stateful planning), **AskUserQuestion** (structured mid-task questions), background-task tools (**TaskOutput/TaskStop/TaskList/Monitor**), and **deferred tools** — schemas withheld from the model to save context, discovered on demand via `SearchExtraTools` and invoked through `ExecuteExtraTool`. |
-| `permission` | The safety boundary: `allow`/`deny`/`ask` decisions, six `PermissionMode`s, allow/deny rules with deny-priority, and the four-stage `Evaluate` pipeline. |
-| `harness` | The loop: `Query` streams `Event`s (`iter.Seq2`), schedules tools (parallel for read-only, serial for mutating), pairs every `tool_use` with a `tool_result` (synthetic on deny/abort), enforces termination reasons, and threads cancellation. `QueryDeps` injects side effects for testing. |
-| `compaction` | Context-window management: Snip / MicroCompact / Context Collapse / AutoCompact, a circuit breaker, reactive recovery from prompt-too-long, and non-destructive `compact_boundary` summaries. Invoked skills are re-injected verbatim after each boundary so their instructions survive summarization. |
-| `hook` | Eight lifecycle hooks (PreToolUse, PostToolUse, Stop, …) as Go callbacks that can block, rewrite input, inject context, or gate the Stop transition. |
-| `subagent` | An `Agent` tool that delegates to isolated child agents reusing the same loop, with a recursion-depth guard. |
-| `mcp` | Model Context Protocol integration: a stdio JSON-RPC client and in-process servers, exposing tools as `mcp__<server>__<tool>`. |
-| `plan` | Plan mode: read-only exploration → `ExitPlanMode` presents a plan for approval → the permission mode flips mid-loop so the agent can implement. |
-| `memory` | Persistent long-term memory: markdown-with-frontmatter files + a `MEMORY.md` index, relevance selection, staleness warnings, and `RecallMemory`/`RecordMemory` tools. |
-| `skill` | Named, reusable instruction packages loaded from `SKILL.md` files (YAML frontmatter — `name`/`description`/`license`/`compatibility`/`mcps` — plus a Markdown body). A `Skill` tool injects a chosen skill's procedure on demand as standing guidance that survives compaction, and can unlock a skill's declared MCP tools on invocation. |
-| `coordinator` | Coordinator mode: a top-level agent that decomposes work and delegates to isolated `worker` subagents — LLM-driven (Agent tool + system segment) or programmatic (`RunParallel` fan-out). |
-| `agentcore` | The public entry point: a stateful `Session` whose `Prompt` streams the loop, plus a one-shot `Run`. Aggregates everything above, and optionally persists an append-only JSONL transcript so a session can be resumed (`Session.Resume`). |
+| `agentcore` | Session、Prompt、Resume、单次 Run 和宿主选项 |
+| `harness` | 流式模型—工具循环、并发调度、插队与终止 |
+| `llm` | 消息模型、Provider，以及 Anthropic/OpenAI 协议适配 |
+| `tool` | 文件、shell、搜索、Todo、后台命令及 deferred 工具 |
+| `permission` / `hook` | 权限决策和生命周期 hook |
+| `compaction` / `noa` / `noaadapter` | 上下文管理及可选 NOA 压缩实现 |
+| `subagent` / `coordinator` | 子代理执行和协调原语 |
+| `transcript` | JSONL 转录与恢复 |
+| `mcp` / `skill` | MCP 工具及技能加载 |
+| `memory` / `plan` | 记忆和计划模式原语 |
 
-## Quick start
+Provider 保持协议中立，模块路径迁移不会改变模型选择或调用行为。
 
-```go
-prov, _ := llm.NewProvider(llm.Config{Format: llm.FormatAnthropic, Model: "your-model-name"})
-// or:  llm.Config{Format: llm.FormatOpenAI, BaseURL: "https://api.deepseek.com/v1", Model: "deepseek-chat"}
-
-sess := agentcore.NewSession(agentcore.Options{
-    Provider:       prov,
-    SystemPrompt:   []string{"You are a helpful coding agent."}, // the SDK injects NO preset prompt
-    PermissionMode: permission.ModeDefault,
-    CanUseTool:     myApprovalCallback, // gates mutating tools
-})
-
-for ev, err := range sess.Prompt(ctx, "Add a /health endpoint and run the tests.") {
-    if err != nil { /* ... */ }
-    if ev.Kind == harness.KindText { fmt.Print(ev.Text) }
-}
-```
-
-## CLI demo
+## 使用与验证
 
 ```bash
-go build -o agentcore ./cmd/agentcore
+go get github.com/j5tv9nfzhn-hue/norma@v0.1.0
 
-ANTHROPIC_API_KEY=... ./agentcore -provider anthropic -model your-model-name
-OPENAI_API_KEY=...    ./agentcore -provider openai    -model gpt-4o
-./agentcore -provider openai -model gpt-4o -yes -p "summarize the go files here"
+go vet ./...
+go test ./... -count=1 -timeout=10m
 ```
 
-Mutating tools (Write/Edit/Bash) prompt for approval unless `-yes` is set. Supply your own system prompt with `-system FILE`.
+本快照只提供库和测试，没有旧 README 中的 `cmd/agentcore` 或 `examples/` 目录。
 
-## Design highlights
+**基线状态**：核心 vet 通过；NOA/NOA adapter 的 7 项测试失败已在迁移前快照复现，
+尚未修复，不能宣称全量通过。明细见 [KNOWN-ISSUES.md](KNOWN-ISSUES.md)。
 
-- **Dual wire formats, one model.** Both adapters translate to/from a single Anthropic-style content-block model, so the loop and tools never change when you switch providers. Reasoning models' `reasoning_content` surfaces as thinking events.
-- **Host owns the prompt.** The SDK ships no preset system prompt — `Options.SystemPrompt` is yours. Coding / security-audit prompts live in `examples/`, not the core.
-- **Fail-closed tools.** New tools default to not-read-only, not-concurrency-safe, approval-required. Read-only tools opt in and become eligible for parallel execution.
-- **`iter.Seq2` streaming.** `Prompt` and `Query` are range-over-func iterators; cancellation is via `context.Context`.
+## 与 artex-harness 的关系
 
-## Examples
+Harness 使用本仓库的固定版本；`third_party/norma/` 是该版本的源码快照，
+通过根 `go.mod` 的 `replace` 参与本地及离线构建。Harness 的
+`third_party/norma.lock.json` 记录版本与 commit；该文件属于宿主，不放进本核心模块。
 
-- `examples/custom-llm` — three provider configs + a custom non-coding prompt + a custom tool.
-- `examples/coding-agent` — full coding agent with interactive permissions, a PreToolUse hook, and compaction.
-- `examples/security-audit` — read-only auditor that delegates to a subagent.
-- `examples/planner-memory` — plan mode (explore → approve → implement) plus persistent memory.
+修改执行核心时，先在本独立仓库测试并发布新版本，再显式更新 Harness 的版本、
+源码快照与锁定记录。禁止修改已经发布的 tag。不要仅更新 `require` 而遗漏本地快照。
 
-## Tests
+## 许可证
 
-```bash
-go test ./...
-```
-
-Coverage: both provider adapters over `httptest` SSE; the loop end-to-end with a scripted provider (tool execution, message threading, permission denial, max-turns, parallel reads); real tool execution in a temp dir; the permission pipeline matrix; compaction (auto-summary, circuit breaker, micro-compact); hooks (block/rewrite/Stop-gating); subagent dispatch + depth guard; and the MCP client over in-memory pipes.
-
-## Scope
-
-Implements the core loop, dual providers, tools, the full permission pipeline, compaction, hooks, subagents, and MCP — plus plan mode, long-term memory, the skill system, background tasks, deferred tools, transcript persistence with resume, and coordinator multi-agent orchestration.
+本派生快照按 **GNU AGPL-3.0** 分发，见 [LICENSE](LICENSE)。原 Norma 部分的
+**Apache-2.0** 许可和 `Copyright 2026 Autumn-27` 保留在
+[LICENSES/Apache-2.0.txt](LICENSES/Apache-2.0.txt)。这不移除原作者的权利，
+也不把已有 Harness 改动重新授权为 Apache-2.0。来源及修改说明见 [NOTICE](NOTICE)。
